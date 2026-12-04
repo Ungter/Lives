@@ -5,6 +5,9 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import net from "node:net";
 import { AccountId, PrivateKey } from "@hiero-ledger/sdk";
+import { createPublicClient, http } from "viem";
+import { CHAINLINK_FEEDS, createChainlinkPriceSource } from "../../src/watcher/chainlink.js";
+import { PYTH_FEED_IDS } from "../../src/watcher/feeds.js";
 
 type Level = "ok" | "warn" | "fail";
 const results: { level: Level; area: string; msg: string }[] = [];
@@ -195,7 +198,44 @@ assocReport("mainnet operator tokens", mOp, [["USDC", env("USDC_TOKEN_MAINNET") 
     }
   }
 }
-for (const v of ["SODAX_API_KEY", "PYTH_API_KEY"]) add(env(v) ? "ok" : "fail", "keys", `${v} ${env(v) ? "set (not validated)" : "not set"}`);
+add(env("SODAX_API_KEY") ? "ok" : "fail", "keys", `SODAX_API_KEY ${env("SODAX_API_KEY") ? "set (not validated)" : "not set"}`);
+
+// ---------------------------------------------------------------- prices
+// Pyth grants are per market, so list which mapped feeds the key reads. The runtime falls back to Chainlink on Hedera for the rest.
+{
+  const network = env("NETWORK") === "mainnet" ? "mainnet" : "testnet";
+  const chainlink = CHAINLINK_FEEDS[network];
+  const key = env("PYTH_API_KEY");
+  const base = (env("PYTH_HERMES_URL") ?? "https://hermes.pyth.network").replace(/\/$/, "");
+  if (!key) add("fail", "prices", "PYTH_API_KEY not set");
+  else {
+    const entitled: string[] = [];
+    const denied: string[] = [];
+    let rejected = 0;
+    for (const [pair, id] of Object.entries(PYTH_FEED_IDS)) {
+      const r = await getJson(`${base}/v2/updates/price/latest?ids[]=${id}&parsed=true`, { headers: { authorization: `Bearer ${key}` } });
+      if (r.status === 200) entitled.push(pair);
+      else if (r.status === 403 && /not entitled/i.test(String(r.body))) denied.push(pair);
+      else { rejected = r.status; break; }
+    }
+    if (rejected) add("fail", "prices", `Pyth key rejected (HTTP ${rejected})`);
+    else {
+      add(entitled.length ? "ok" : "fail", "prices", `Pyth entitled: ${entitled.join(", ") || "none"}`);
+      if (denied.length) {
+        const covered = denied.filter((p) => chainlink[p]);
+        const uncovered = denied.filter((p) => !chainlink[p]);
+        add(uncovered.length ? "warn" : "ok", "prices", `Pyth not entitled: ${denied.join(", ")}; Chainlink ${network} serves ${covered.join(", ") || "none"}${uncovered.length ? `, no source for ${uncovered.join(", ")}` : ""}`);
+      }
+    }
+  }
+  const rpcUrl = (network === "mainnet" ? env("HEDERA_MAINNET_RPC_URL") : env("HEDERA_TESTNET_RPC_URL")) ?? `https://${network}.hashio.io/api`;
+  try {
+    const tick = await createChainlinkPriceSource({ network, rpc: createPublicClient({ transport: http(rpcUrl) }) }).latest("HBAR/USD");
+    add("ok", "prices", `Chainlink ${network} HBAR/USD ${tick.price}`);
+  } catch (err) {
+    add("fail", "prices", `Chainlink ${network} HBAR/USD read failed: ${String(err).split("\n")[0]}`);
+  }
+}
 
 // ---------------------------------------------------------------- report
 const icon = { ok: "[ok]  ", warn: "[warn]", fail: "[FAIL]" };
