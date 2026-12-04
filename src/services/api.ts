@@ -1,0 +1,53 @@
+// API service: the HTTP API with every default replaced by the runtime's real collaborators.
+import { compileThesis } from "../agent/thesis/index.js";
+import { planBasket } from "../agent/planner/index.js";
+import { createLogger } from "../lib/log.js";
+import { getProfile, retrieve } from "../memory/index.js";
+import type { ExecutorPort } from "../shared/ports.js";
+import type { CompileThesisInput } from "../shared/schemas.js";
+import { startApi, type ApiDeps, type ApiServer } from "../api/index.js";
+import type { Runtime } from "./runtime.js";
+
+/** Lessons relevant to the take, rendered for the thesis prompt. Best effort: no embeddings or a failed call means no memories. */
+export async function memoriesFor(rt: Pick<Runtime, "db" | "embeddings" | "userId" | "logger">, text: string): Promise<string[]> {
+  if (!rt.embeddings) return [];
+  try {
+    const hits = await retrieve({ db: rt.db, embeddings: rt.embeddings }, { userId: rt.userId, query: text, k: 5 });
+    return hits.map((h) => `[${h.memory.kind}${h.memory.provenance === "untrusted_source" ? ", untrusted" : ""}] ${h.memory.text}`);
+  } catch (err) {
+    rt.logger.warn("memory retrieval failed; compiling without memories", { err: String(err) });
+    return [];
+  }
+}
+
+/**
+ * ApiDeps over the runtime. `executor` may be a wrapped executor (see agent.ts: seeds the evidence graph when a take opens).
+ * The planner gets the policy engine, so a leg the engine would deny is noted and dropped at proposal time, not at execution time.
+ */
+export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort } = {}): ApiDeps {
+  return {
+    env: rt.env,
+    db: rt.db,
+    executor: overrides.executor ?? rt.executor,
+    events: rt.events,
+    hcs: rt.hcs,
+    llm: rt.llm,
+    mirror: rt.mirror,
+    network: rt.network,
+    userId: rt.userId,
+    logger: createLogger("api"),
+    getProfile: (userId) => getProfile(rt.db, userId),
+    saveProfile: (profile) => rt.saveProfile(profile),
+    compileThesis: async (input: CompileThesisInput) =>
+      compileThesis(
+        { ...input, memories: input.memories.length > 0 ? input.memories : await memoriesFor(rt, input.text) },
+        { llm: rt.llm, catalog: rt.catalog },
+      ),
+    planBasket: (input) => planBasket(input, { llm: rt.llm, catalog: rt.catalog, venues: rt.venues, policy: rt.policy }),
+    ...(rt.env.WEB_ORIGIN ? { webOrigins: rt.env.WEB_ORIGIN.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
+  };
+}
+
+export async function startApiService(rt: Runtime, options: { executor?: ExecutorPort; port?: number } = {}): Promise<ApiServer> {
+  return startApi(buildApiDeps(rt, { executor: options.executor }), { port: options.port ?? rt.env.API_PORT });
+}

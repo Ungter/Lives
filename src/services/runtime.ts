@@ -1,0 +1,214 @@
+// Composition root: builds every collaborator once and wires the lanes together.
+//   planner <-> policy engine (each leg dry-evaluated at postNormalize)       executor <-> venue adapters + HCS + policy
+//   API <-> thesis / planner / executor / memory / evidence / HCS reader       watcher <-> executor.exitTake + graph events
+//   liquidation monitor <-> flash <-> policy + sender
+// Everything defaults to dry-run: nothing is sent unless LIVE_TX=1.
+import { getCatalog } from "../catalog/index.js";
+import { loadEnv, operatorFor, type Env } from "../config/env.js";
+import { createPool, type Db } from "../db/client.js";
+import { createExecutor, type ExecutorHandle, type TxSender, createSdkSender } from "../executor/index.js";
+import { executeFlash, planFlash, readBonzoState, type FlashDeps } from "../flash/index.js";
+import { createHcsPublisherFromEnv } from "../hcs/index.js";
+import { createLogger, type Logger } from "../lib/log.js";
+import { mirrorClientFor, type MirrorClient } from "../lib/mirror.js";
+import { createRpcClient, evmAddressFromPrivateKey, type HederaPublicClient } from "../lib/rpc.js";
+import { createLlmClient, createOpenRouterEmbeddings } from "../llm/index.js";
+import { createPgGraphEvents, createGraphEvents, type GraphEventHub } from "../agent/evidence/index.js";
+import { getProfile, saveProfile } from "../memory/index.js";
+import { allowedContractsFromEnv, createPolicyEngine, type PolicyEngineHandle } from "../policy/index.js";
+import type { Clock, Embeddings, HcsPublisher, LlmClient, PriceSource, VenueAdapter } from "../shared/ports.js";
+import type { Catalog, Network, Profile } from "../shared/schemas.js";
+import type { FlashPort } from "../tools/index.js";
+import { createBonzoAdapter } from "../tools/index.js";
+import { getVenueAdapters } from "../venues/index.js";
+import { createPythPriceSource, pythOptionsFromEnv, type HealthFactorReader } from "../watcher/index.js";
+import { createFlashExecutorDecoder, createStaderDecoder, type CalldataDecoder } from "./decoders.js";
+
+export interface RuntimeOptions {
+  env?: Env;
+  network?: Network;
+  db?: Db;
+  mirror?: MirrorClient;
+  rpc?: HederaPublicClient;
+  llm?: LlmClient;
+  embeddings?: Embeddings;
+  prices?: PriceSource;
+  hcs?: HcsPublisher;
+  sender?: TxSender;
+  clock?: Clock;
+  logger?: Logger;
+  /** Single dev user (profile, takes). Default "default". */
+  userId?: string;
+  /** Bridge graph events through Postgres LISTEN/NOTIFY so separate API and watcher processes see each other. Default true for a pool made here. */
+  pgEvents?: boolean;
+  /** Extra adapters, appended to the registry (tests). */
+  extraAdapters?: readonly VenueAdapter[];
+}
+
+export interface Runtime {
+  env: Env;
+  network: Network;
+  userId: string;
+  db: Db;
+  mirror: MirrorClient;
+  rpc: HederaPublicClient;
+  llm: LlmClient;
+  embeddings?: Embeddings;
+  prices: PriceSource;
+  hcs: HcsPublisher;
+  events: GraphEventHub;
+  catalog: Catalog;
+  venues: VenueAdapter[];
+  policy: PolicyEngineHandle;
+  executor: ExecutorHandle;
+  /** EVM address that sends and receives (the operator's ECDSA alias), when an operator key is configured. */
+  account?: string;
+  /** Flash client deps (testnet only). */
+  flashDeps?: FlashDeps;
+  flash?: FlashPort;
+  healthFactors?: HealthFactorReader;
+  decoders: CalldataDecoder[];
+  logger: Logger;
+  getProfile(): Promise<Profile>;
+  saveProfile(profile: Profile): Promise<Profile>;
+  /** Stops the event bridge and closes the pool when this runtime created it. */
+  close(): Promise<void>;
+}
+
+/** An LlmClient that fails with a clear message on first use, so services that never call a model start without an API key. */
+function lazyLlm(env: Env): LlmClient {
+  let client: LlmClient | undefined;
+  const get = (): LlmClient => (client ??= createLlmClient({ env }));
+  return {
+    generateObject: (options) => get().generateObject(options),
+    generateText: (options) => get().generateText(options),
+  };
+}
+
+export async function createRuntime(options: RuntimeOptions = {}): Promise<Runtime> {
+  const env = options.env ?? loadEnv();
+  const network = options.network ?? env.NETWORK;
+  const logger = options.logger ?? createLogger("services");
+  const userId = options.userId ?? "default";
+  const ownsPool = !options.db;
+  const db = options.db ?? createPool(env.DATABASE_URL);
+  const mirror = options.mirror ?? mirrorClientFor(env, network);
+  const rpc = options.rpc ?? createRpcClient(env, network);
+  const llm = options.llm ?? lazyLlm(env);
+  const embeddings = options.embeddings ?? (env.OPENROUTER_API_KEY ? createOpenRouterEmbeddings(env) : undefined);
+  const prices = options.prices ?? createPythPriceSource({ ...pythOptionsFromEnv(env), logger: createLogger("pyth") });
+  const hcs = options.hcs ?? createHcsPublisherFromEnv(env, { network, db, logger: createLogger("hcs") });
+  const catalog = getCatalog(network);
+
+  let events: GraphEventHub;
+  let stopEvents: (() => Promise<void>) | undefined;
+  if (options.pgEvents ?? ownsPool) {
+    const pg = createPgGraphEvents({ pool: db, logger: createLogger("events") });
+    events = pg;
+    stopEvents = () => pg.stop();
+    void pg.ready().catch((err: unknown) => logger.warn("graph event bridge not ready", { err: String(err) }));
+  } else {
+    events = createGraphEvents();
+  }
+
+  const operator = operatorFor(env, network);
+  const account = operator ? evmAddressFromPrivateKey(operator.privateKeyHex) : undefined;
+
+  const venues = getVenueAdapters(network, {
+    env,
+    mirror,
+    rpc,
+    clock: options.clock,
+    extraAdapters: [...(network === "testnet" ? [createBonzoAdapter({ env, catalog })] : []), ...(options.extraAdapters ?? [])],
+  });
+
+  const flashAddress = env.FLASH_EXECUTOR_TESTNET;
+  const sender = options.sender ?? (operator ? createSdkSender(env, network, mirror) : undefined);
+  const flashDeps: FlashDeps | undefined =
+    network === "testnet"
+      ? { env, mirror, rpc, db, hcs, prices, logger: createLogger("flash"), clock: options.clock, ...(flashAddress ? { executorAddress: flashAddress } : {}), ...(sender ? { sender } : {}), ...(account ? { operatorAddress: account } : {}) }
+      : undefined;
+
+  const decoders: CalldataDecoder[] = [createStaderDecoder()];
+  if (flashAddress) decoders.push(createFlashExecutorDecoder(flashAddress));
+
+  const policy = createPolicyEngine({
+    network,
+    profile: () => getProfile(db, userId),
+    db,
+    prices,
+    catalog,
+    clock: options.clock,
+    hcs,
+    allowedContracts: allowedContractsFromEnv(env, network, [...(flashAddress ? [flashAddress] : [])]),
+    ...(account ? { allowedRecipients: [account, ...(operator ? [operator.accountId] : [])] } : {}),
+    decoders,
+    logger: createLogger("policy"),
+  });
+
+  // The planner dry-evaluates every leg against this same engine (see planner deps in ./api.ts), and the executor gates every step with it.
+  const executor = createExecutor({
+    env,
+    network,
+    db,
+    venues,
+    policy,
+    hcs,
+    mirror,
+    rpc,
+    events,
+    prices,
+    catalog,
+    ...(account ? { account } : {}),
+    ...(sender ? { sender } : {}),
+    clock: options.clock,
+    logger: createLogger("executor"),
+  });
+
+  const flash: FlashPort | undefined = flashDeps
+    ? {
+        planFlash: (request) => planFlash(flashDeps, request),
+        executeFlash: (plan, opts) => executeFlash(flashDeps, plan, opts),
+      }
+    : undefined;
+
+  const healthFactors: HealthFactorReader | undefined =
+    flashDeps && account
+      ? {
+          async read() {
+            const state = await readBonzoState(flashDeps, account);
+            return state.healthFactor;
+          },
+        }
+      : undefined;
+
+  return {
+    env,
+    network,
+    userId,
+    db,
+    mirror,
+    rpc,
+    llm,
+    ...(embeddings ? { embeddings } : {}),
+    prices,
+    hcs,
+    events,
+    catalog,
+    venues,
+    policy,
+    executor,
+    ...(account ? { account } : {}),
+    ...(flashDeps ? { flashDeps } : {}),
+    ...(flash ? { flash } : {}),
+    ...(healthFactors ? { healthFactors } : {}),
+    decoders,
+    logger,
+    getProfile: () => getProfile(db, userId),
+    saveProfile: (profile) => saveProfile(db, profile),
+    async close() {
+      await stopEvents?.().catch(() => undefined);
+      if (ownsPool) await db.end().catch(() => undefined);
+    },
+  };
+}

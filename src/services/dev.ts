@@ -1,0 +1,70 @@
+// `npm run dev`: API + kill-condition watcher + evidence agent (+ liquidation monitor with LIQUIDATION_MONITOR=1) in one process.
+// `--only=api|watcher` starts just one half (npm run dev:api / dev:watcher); graph events then travel through Postgres LISTEN/NOTIFY.
+import { pathToFileURL } from "node:url";
+import { loadEnv } from "../config/env.js";
+import { getProfile } from "../memory/index.js";
+import { createLogger } from "../lib/log.js";
+import { migrate } from "../db/migrate.js";
+import { startApiService } from "./api.js";
+import { createEvidenceAgent, withEvidenceSeeding } from "./agent.js";
+import { createRuntime } from "./runtime.js";
+import { startWatcherServices } from "./watcher.js";
+
+export type DevPart = "api" | "watcher" | "all";
+
+export function parseOnly(argv: readonly string[]): DevPart {
+  const arg = argv.find((a) => a.startsWith("--only="))?.slice("--only=".length);
+  if (arg === undefined) return "all";
+  if (arg === "api" || arg === "watcher") return arg;
+  throw new Error(`--only must be api or watcher (got "${arg}")`);
+}
+
+export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
+  const log = createLogger("dev");
+  const part = parseOnly(argv);
+  const env = loadEnv();
+  const rt = await createRuntime({ env });
+  await migrate(rt.db);
+
+  const agent = createEvidenceAgent({
+    db: rt.db,
+    llm: rt.llm,
+    hcs: rt.hcs,
+    events: rt.events,
+    executor: rt.executor,
+    getProfile: (userId) => getProfile(rt.db, userId),
+  });
+  const stops: (() => Promise<void>)[] = [];
+
+  if (part !== "watcher") {
+    const api = await startApiService(rt, { executor: withEvidenceSeeding(rt.executor, agent) });
+    stops.push(() => api.stop());
+    log.info("api up", { port: api.port, network: rt.network, liveTx: env.LIVE_TX });
+  }
+  if (part !== "api") {
+    const services = startWatcherServices(rt, { agent });
+    stops.push(() => services.stop());
+    log.info("watcher up", { network: rt.network, liquidation: services.liquidation !== undefined, liveTx: env.LIVE_TX });
+  }
+  if (env.LIVE_TX) log.warn("LIVE_TX=1: transactions will be sent");
+  else log.info("dry-run mode (LIVE_TX unset): nothing is sent to Hedera");
+
+  let stopping = false;
+  const shutdown = async (signal: string): Promise<void> => {
+    if (stopping) return;
+    stopping = true;
+    log.info("shutting down", { signal });
+    await Promise.allSettled(stops.map((s) => s()));
+    await rt.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", () => void shutdown("SIGINT"));
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  main().catch((err: unknown) => {
+    process.stderr.write(`dev failed: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  });
+}
