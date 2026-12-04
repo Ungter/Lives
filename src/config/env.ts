@@ -1,0 +1,177 @@
+// Zod-validated environment loader. Never logs values. '0.0.' and '0x' placeholders (as in env.example) and blanks count as unset.
+import { z } from "zod";
+import { EvmAddressSchema, HederaIdSchema, type Network } from "../shared/schemas.js";
+
+const PLACEHOLDERS = new Set(["", "0.0.", "0x"]);
+
+/** Blank, whitespace, '0.0.' and '0x' become undefined so optional/default rules apply. */
+function unsetIfPlaceholder(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  return PLACEHOLDERS.has(trimmed) ? undefined : trimmed;
+}
+
+const optional = <T extends z.ZodTypeAny>(schema: T) => z.preprocess(unsetIfPlaceholder, schema.optional());
+const withDefault = <T extends z.ZodTypeAny>(schema: T, fallback: z.input<T>) =>
+  z.preprocess(unsetIfPlaceholder, schema.default(fallback));
+
+const flag = z.preprocess(
+  (v) => {
+    const u = unsetIfPlaceholder(v);
+    return typeof u === "string" ? u.toLowerCase() : u;
+  },
+  z.enum(["1", "true", "yes", "on", "0", "false", "no", "off"]).default("0").transform((v) => ["1", "true", "yes", "on"].includes(v)),
+);
+
+const hexKey = z
+  .string()
+  .regex(/^(0x)?[0-9a-fA-F]{64}$/, "expected a 64-character hex ECDSA private key");
+const contractRef = z.union([EvmAddressSchema, HederaIdSchema]);
+const url = z.string().url();
+const effort = z.enum(["low", "medium", "high", "xhigh", "max"]);
+
+export const EnvSchema = z.object({
+  NETWORK: withDefault(z.enum(["testnet", "mainnet"]), "testnet"),
+  /** Sending any transaction requires LIVE_TX=1; everything else is dry-run. */
+  LIVE_TX: flag,
+  /** Gates live read-only tests (mirror node, RPC, Hermes, SaucerSwap REST). */
+  LIVE_READ: flag,
+
+  HEDERA_TESTNET_OPERATOR_ID: optional(HederaIdSchema),
+  HEDERA_TESTNET_OPERATOR_KEY: optional(hexKey),
+  HEDERA_TESTNET_BORROWER_ID: optional(HederaIdSchema),
+  HEDERA_TESTNET_BORROWER_KEY: optional(hexKey),
+  HEDERA_MAINNET_OPERATOR_ID: optional(HederaIdSchema),
+  HEDERA_MAINNET_OPERATOR_KEY: optional(hexKey),
+
+  ANTHROPIC_API_KEY: optional(z.string().min(1)),
+  AGENT_MODEL: withDefault(z.string().min(1), "claude-sonnet-5-5"),
+  AGENT_EFFORT: withDefault(effort, "medium"),
+  SMALL_MODEL: withDefault(z.string().min(1), "claude-haiku-5-5"),
+  SMALL_EFFORT: withDefault(effort, "high"),
+  SODAX_API_KEY: optional(z.string().min(1)),
+  PYTH_API_KEY: optional(z.string().min(1)),
+
+  EMBEDDINGS_PROVIDER: withDefault(z.enum(["openrouter"]), "openrouter"),
+  OPENROUTER_API_KEY: optional(z.string().min(1)),
+  EMBEDDINGS_MODEL: withDefault(z.string().min(1), "google/gemini-embedding-2"),
+  EMBEDDINGS_DIMENSIONS: withDefault(z.coerce.number().int().positive().max(2000), 1536),
+
+  SAUCERSWAP_API_KEY: optional(z.string().min(1)),
+
+  HEDERA_TESTNET_RPC_URL: withDefault(url, "https://testnet.hashio.io/api"),
+  HEDERA_MAINNET_RPC_URL: withDefault(url, "https://mainnet.hashio.io/api"),
+  HEDERA_TESTNET_MIRROR_URL: withDefault(url, "https://testnet.mirrornode.hedera.com"),
+  HEDERA_MAINNET_MIRROR_URL: withDefault(url, "https://mainnet-public.mirrornode.hedera.com"),
+  PYTH_HERMES_URL: withDefault(url, "https://hermes.pyth.network"),
+
+  DATABASE_URL: withDefault(z.string().min(1), "postgres://postgres:dev@localhost:5432/postgres"),
+
+  HCS_AGENT_TOPIC_ID: optional(HederaIdSchema),
+
+  SAUCERSWAP_V1_ROUTER_TESTNET: optional(HederaIdSchema),
+  SAUCERSWAP_V2_SWAP_ROUTER_TESTNET: optional(HederaIdSchema),
+  SAUCERSWAP_V2_QUOTER_TESTNET: optional(HederaIdSchema),
+  WHBAR_TOKEN_TESTNET: optional(HederaIdSchema),
+  SAUCE_TOKEN_TESTNET: optional(HederaIdSchema),
+  USDC_TOKEN_TESTNET: optional(HederaIdSchema),
+  // Bonzo contracts may be given as 0x EVM addresses (env.example) or Hedera contract IDs (handoff.md); lib/rpc.ts converts.
+  BONZO_LENDING_POOL_TESTNET: optional(contractRef),
+  BONZO_ADDRESSES_PROVIDER_TESTNET: optional(contractRef),
+  BONZO_DATA_PROVIDER_TESTNET: optional(contractRef),
+  USDC_TOKEN_MAINNET: optional(HederaIdSchema),
+});
+
+export type Env = z.infer<typeof EnvSchema>;
+
+export class EnvError extends Error {
+  /** Names of the offending variables only; values are never included. */
+  readonly variables: string[];
+  constructor(variables: string[], details: string[]) {
+    super(`Invalid environment: ${details.join("; ")}`);
+    this.name = "EnvError";
+    this.variables = variables;
+  }
+}
+
+/** Parses a plain env map. Issue messages carry variable names and rule text, never values. */
+export function parseEnv(source: Record<string, string | undefined> = process.env): Env {
+  const result = EnvSchema.safeParse(source);
+  if (result.success) return result.data;
+  const names = new Set<string>();
+  const details = result.error.issues.map((issue) => {
+    const name = String(issue.path[0] ?? "?");
+    names.add(name);
+    return `${name}: ${issue.message}`;
+  });
+  throw new EnvError([...names], details);
+}
+
+let cached: Env | undefined;
+let dotenvTried = false;
+
+/** Loads .env once (if present), validates process.env and caches the result. */
+export function loadEnv(): Env {
+  if (cached) return cached;
+  if (!dotenvTried) {
+    dotenvTried = true;
+    try {
+      process.loadEnvFile();
+    } catch {
+      // no .env file: rely on the process environment
+    }
+  }
+  cached = parseEnv(process.env);
+  return cached;
+}
+
+/** Test helper: forget the cached env (and allow .env to be re-read). */
+export function resetEnvCache(): void {
+  cached = undefined;
+  dotenvTried = false;
+}
+
+export interface OperatorCredentials {
+  accountId: string;
+  /** 64-hex ECDSA key without the 0x prefix. Never log. */
+  privateKeyHex: string;
+}
+
+function stripHexPrefix(key: string): string {
+  return key.replace(/^0x/i, "");
+}
+
+/** Operator account for a network, or undefined when the ID or key is unset. */
+export function operatorFor(env: Env, network: Network): OperatorCredentials | undefined {
+  const accountId = network === "mainnet" ? env.HEDERA_MAINNET_OPERATOR_ID : env.HEDERA_TESTNET_OPERATOR_ID;
+  const key = network === "mainnet" ? env.HEDERA_MAINNET_OPERATOR_KEY : env.HEDERA_TESTNET_OPERATOR_KEY;
+  if (!accountId || !key) return undefined;
+  return { accountId, privateKeyHex: stripHexPrefix(key) };
+}
+
+export function requireOperator(env: Env, network: Network): OperatorCredentials {
+  const operator = operatorFor(env, network);
+  if (!operator) {
+    const n = network.toUpperCase();
+    throw new EnvError([`HEDERA_${n}_OPERATOR_ID`, `HEDERA_${n}_OPERATOR_KEY`], [
+      `HEDERA_${n}_OPERATOR_ID and HEDERA_${n}_OPERATOR_KEY are required for ${network}`,
+    ]);
+  }
+  return operator;
+}
+
+/** Testnet borrower (the M11 liquidation target). */
+export function borrowerFor(env: Env): OperatorCredentials | undefined {
+  if (!env.HEDERA_TESTNET_BORROWER_ID || !env.HEDERA_TESTNET_BORROWER_KEY) return undefined;
+  return { accountId: env.HEDERA_TESTNET_BORROWER_ID, privateKeyHex: stripHexPrefix(env.HEDERA_TESTNET_BORROWER_KEY) };
+}
+
+/** Which variables are set, as booleans. Safe to log. */
+export function envPresence(env: Env): Record<string, boolean> {
+  return Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v !== undefined && v !== false && v !== ""]));
+}
+
+/** True when transactions may actually be sent (LIVE_TX=1). */
+export function liveTxEnabled(env: Env): boolean {
+  return env.LIVE_TX;
+}
