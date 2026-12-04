@@ -1,0 +1,26 @@
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+libs = ["lib"]
+solc_version = "0.8.26"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+via_ir = false
+# Hedera's JSON-RPC relay and fork tests need a stable fs layout.
+fs_permissions = [{ access = "read", path = "./" }]
+remappings = [
+  "forge-std/=lib/forge-std/src/",
+  "halmos-cheatcodes/=lib/halmos-cheatcodes/src/",
+  "hedera-forking/=lib/hedera-forking/contracts/",
+]
+[profile.default.fuzz]
+runs = 512
+
+[profile.default.invariant]
+runs = 64
+depth = 32
+
+# Halmos (symbolic) settings live in halmos.toml; `forge test` ignores check_* functions (it only runs test*).

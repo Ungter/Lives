@@ -1,0 +1,14 @@
+{
+  "lib\\forge-std": {
+    "tag": {
+      "name": "v1.17.0",
+      "rev": "f3dae6e6ee381f25eb6a246f7da9b85c91a68219"
+    }
+  },
+  "lib\\hedera-forking": {
+    "tag": {
+      "name": "v0.1.2",
+      "rev": "1de85d382e44170f974cb6de2ff211fecbc88b37"
+    }
+  }
+}
