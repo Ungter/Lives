@@ -11,11 +11,29 @@
     "doctor": "tsx scripts/setup/doctor.ts"
   },
   "dependencies": {
-    "@hiero-ledger/sdk": "^2.91.0"
+    "@ai-sdk/anthropic": "^4.0.114",
+    "@bonzofinancelabs/hak-bonzo-plugin": "^1.0.1",
+    "@hashgraph/hedera-agent-kit": "^4.1.0",
+    "@hashgraph/hedera-agent-kit-ai-sdk": "^2.0.0",
+    "@hiero-ledger/sdk": "^2.91.0",
+    "@hono/node-server": "^2.1.11",
+    "@pythnetwork/hermes-client": "^3.1.0",
+    "@sodax/sdk": "^2.3.0",
+    "ai": "^7.1.0",
+    "hak-saucerswap-plugin": "^2.1.1",
+    "hono": "^4.13.23",
+    "pg": "^8.23.1",
+    "pg-boss": "^12.41.0",
+    "pgvector": "^0.3.1",
+    "viem": "^2.58.8",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "fast-check": "^4.11.0",
     "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   }
 }
