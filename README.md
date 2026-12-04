@@ -1,0 +1,219 @@
+# Living Takes
+
+A Hedera DeFi agent prototype. You type a *take* ("HBAR is going to the moon", $50, risk dial 1). The agent turns it into a falsifiable
+**thesis with machine-checkable kill conditions**, builds a **basket** of positions on Hedera venues (SaucerSwap, Stader, SODAX, Bonzo),
+runs every step through a **four-stage policy engine** and a **mirror-node simulation**, executes it as an **idempotent saga**, and writes
+every decision to an **HCS audit trail**. A **watcher** exits the position automatically when a kill condition fires; an **evidence graph**
+with a code-scored **conviction** decides hold / trim / exit as new findings arrive. The spec is [PROPOSAL.md](PROPOSAL.md) (this build
+covers the must-have tier M1–M11, §12).
+
+> **Nothing here sends a Hedera transaction by default.** Every sender (swaps, vault calls, flash runs, HCS submits, SODAX intents) is
+> dry-run unless `LIVE_TX=1`. The prototype has never been run live; see [Known gaps](#known-gaps-and-verify-items).
+
+## Status (M1–M11)
+
+| | Module | Status | Key files |
+|---|---|---|---|
+| M1 | Take intake (web + API) | implemented; HashPack / X OAuth binding missing (single dev user) | `src/api`, `web/` |
+| M2 | Thesis compiler, mandatory kill conditions | implemented | `src/agent/thesis`, `src/catalog` |
+| M3 | Basket planner over venues (SaucerSwap V1/V2, Stader, SODAX, Bonzo) | implemented; live quotes read-only; SODAX needs a wallet-bound gateway to submit | `src/agent/planner`, `src/venues`, `src/tools/bonzo.ts` |
+| M4 | Execution engine: simulation, sagas, idempotency | implemented; **dry-run only** until a live testnet step | `src/executor` |
+| M5 | Guardrails: HAK v4 policies and hooks, router | implemented | `src/policy`, `src/router`, `src/tools`, `src/services/toolkit.ts` |
+| M6 | HCS audit trail | implemented; **dry-run only** (envelopes logged and indexed in `hcs_messages`) | `src/hcs` |
+| M7 | Kill-condition watcher, automatic exit, entry triggers | implemented; needs an entitled Pyth key for live prices | `src/watcher`, `src/services/watcher.ts`, `src/services/triggers.ts` |
+| M8 | Evidence graph, conviction, live UI | implemented | `src/agent/evidence`, `src/services/agent.ts`, `web/` |
+| M9 | Profile and hybrid-retrieval memory | implemented | `src/memory` |
+| M10 | This README | done | `README.md`, `docs/modules.md` |
+| M11 | Flash executor on Bonzo testnet + liquidation monitor | contract, Halmos checks, client and monitor implemented; **needs a live testnet step** (deploy, seed reserves, delegation) | `contracts/`, `src/flash`, `src/watcher/liquidation` |
+
+"Dry-run only" means: simulated against the mirror node, logged, never sent. "Needs a live testnet step" means an operator action is
+required before it can run for real (listed in [Going live](#going-live-testnet)).
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Web["web/ (Next.js)"]
+    UI[Composer · review · take detail · evidence graph · profile]
+  end
+  subgraph API["src/api (Hono)"]
+    R[routes + SSE]
+    SVC[take service]
+  end
+  subgraph Agent["src/agent"]
+    TH[thesis compiler]
+    PL[basket planner]
+    EV[evidence graph + conviction]
+  end
+  subgraph Services["src/services"]
+    RT[runtime: composition root]
+    AG[evidence agent]
+    WS[watcher service]
+    TR[entry triggers]
+  end
+  subgraph Exec["execution"]
+    POL[policy engine<br/>preTool · postNormalize · postCore · postTool]
+    EX[executor: simulate → send → saga]
+    VEN[venue adapters<br/>SaucerSwap · Stader · SODAX · Bonzo]
+    FL[flash client + FlashExecutor.sol]
+  end
+  subgraph Watch["src/watcher"]
+    KW[kill-condition watcher]
+    LQ[liquidation monitor]
+    PY[Pyth Hermes price source]
+  end
+  UI -->|HTTP + SSE| R --> SVC
+  SVC --> TH --> PL
+  PL -->|dry-evaluates each leg| POL
+  SVC -->|confirm| EX
+  EX -->|every stage| POL
+  EX --> VEN
+  EX -->|LEG_EXECUTED · TAKE_OPENED · EXIT| HCS[(HCS topics)]
+  EX -->|mirror /contracts/call| MIR[(mirror node)]
+  PY --> KW -->|exitTake| EX
+  PY --> LQ --> FL --> POL
+  AG --> EV -->|EVIDENCE · CONVICTION| HCS
+  AG -->|exit / trim| EX
+  KW -->|decision node| AG
+  TR -->|armed take fires| EX
+  EV --> DB[(Postgres + pgvector)]
+  EX --> DB
+  RT -.wires.-> API & Agent & Exec & Watch
+```
+
+The lanes only touch through `src/shared/schemas.ts` (zod), `src/shared/ports.ts` (interfaces) and each module's `index.ts`
+([docs/modules.md](docs/modules.md)); `src/services/runtime.ts` is the one place that wires them together.
+
+## Directory map
+
+| Path | What |
+|---|---|
+| `src/shared` | zod schemas and the port interfaces every module codes against |
+| `src/config`, `src/lib`, `src/db`, `src/llm`, `src/hcs` | env loader and capability matrix, hash/http/mirror/rpc helpers, Postgres client and migrations, AI SDK models and embeddings, HCS envelopes, publisher and reader |
+| `src/catalog` | per-network asset allowlist with keyword search |
+| `src/venues` | SaucerSwap V1/V2, Stader HBARX, SODAX adapters and the registry |
+| `src/agent/thesis`, `planner`, `evidence` | thesis compiler, basket planner, evidence graph with conviction scoring |
+| `src/policy`, `src/router`, `src/tools` | four-stage policy engine and HAK v4 hooks, phase × network tool router, policy-gated HAK tools and the Bonzo adapter |
+| `src/executor` | plan DAG, simulation, idempotent ledger, sagas, SDK sender, exit and trim |
+| `src/watcher` | Pyth price source, kill-condition engine, mirror poller; `watcher/liquidation` is the Bonzo liquidation monitor |
+| `src/flash` | Bonzo reads, flash strategy planner and gated executor |
+| `src/memory` | profile store and hybrid (BM25 + vector + recency + outcome) memory retrieval |
+| `src/api` | Hono HTTP API, SSE graph stream, Postgres repository |
+| `src/services` | composition root, evidence agent, watcher and API services, entry triggers, HAK toolkit, `dev.ts` |
+| `contracts` | Foundry project: `FlashExecutor.sol`, unit, fork and Halmos tests |
+| `web` | standalone Next.js app (own `package.json`) |
+| `scripts/demo` | `dry-run.ts`, the end-to-end dry-run demo |
+| `scripts/setup`, `scripts/dev` | HCS topic creation, `doctor`, the Foundry/uv PATH wrapper |
+
+## Setup
+
+1. **Node 22+** and npm.
+2. **Postgres with pgvector** (container `lives-pg`, e.g. `docker run -d --name lives-pg -e POSTGRES_PASSWORD=... -p 5432:5432 pgvector/pgvector:pg17`);
+   put the URL in `DATABASE_URL`.
+3. **Foundry** (`foundryup`) and **Halmos** (`uv tool install halmos`). `scripts/dev/with-foundry.mjs` finds both even when the PATH of an
+   open terminal does not have them yet. Contract libraries are git submodules: `git submodule update --init --recursive`.
+4. **Environment:** copy `env.example` to `.env` and fill it in (accounts, API keys, topic ID). `.env` is gitignored; never commit it.
+5. Install and migrate:
+   ```
+   npm install
+   npm --prefix web install
+   npm run db:migrate
+   npm run doctor
+   ```
+   `npm run doctor` checks tools, database, accounts, balances, contracts, tokens and API keys, and never prints secret values.
+
+## Running
+
+| Command | What |
+|---|---|
+| `npm run dev` | API (`:8787`) + kill-condition watcher + evidence agent + entry triggers in one process (+ liquidation monitor with `LIQUIDATION_MONITOR=1`) |
+| `npm run dev:api` / `npm run dev:watcher` | one half only; graph events cross processes through Postgres `LISTEN/NOTIFY` |
+| `npm run dev:web` | the Next.js app on `:3000` (`NEXT_PUBLIC_API_URL`, default `http://localhost:8787`) |
+| `npm run demo:dry` | the end-to-end dry-run demo; `-- --mock-llm` scripts the model (no paid calls); also `--text=`, `--amount=`, `--risk=` |
+
+`npm run demo:dry` runs, on testnet, in a throwaway Postgres schema: take → thesis → basket (every leg dry-evaluated by the policy engine)
+→ mirror-node simulation → dry-run execution → HCS envelopes (printed, never sent) → a synthetic price crosses the kill level → the
+watcher fires → dry-run exit. It forces `LIVE_TX=0`.
+
+## Decision pipeline
+
+1. **Take** (`POST /takes`): text is sanitized (`<graph>`/`<node` markup stripped), the user's profile and relevant memories are loaded.
+2. **Thesis + kill conditions** (`compileThesis`): the model proposes exposures, horizon, assumptions and kill conditions; code enforces
+   catalog-only assets, bearish inversion, and at least one machine-checkable condition (defaults: `timeAfter(horizon)` and
+   `drawdownBelow(profile.maxDrawdownBps)`).
+3. **Basket** (`planBasket`): candidates per instrument allowed by the risk dial, quoted on live venues; the model only proposes weights;
+   a deterministic normalizer applies the profile caps; each leg gets a committed **exit route**; each leg is dry-evaluated by the policy engine.
+4. **Four-stage policy** (`src/policy`): `preTool` (phase, banned/allowed assets) → `postNormalize` (caps, slippage, impact, leverage) →
+   `postCore` (decoded calldata: target allowlist, recipients, amounts) → `postTool` (spend tracking, audit). Rules are deterministic; a
+   violation is a `deny`, or `needs_approval` above the autonomy threshold. The same engine backs the HAK hooks the LLM-facing tools run under.
+5. **Simulation** (`mirror /contracts/call`): every EVM step is simulated from the funded sender before anything is sent; a revert aborts.
+6. **Saga execution** (`src/executor`): DAG order, `executions` row claimed by idempotency key *before* sending, compensation on failure,
+   `LEG_EXECUTED` / `TAKE_OPENED` published. Dry-run unless `LIVE_TX=1`.
+7. **HCS** (`src/hcs`): canonical-JSON envelopes with recomputable hashes (`THESIS`, `PLAN`, `LEG_EXECUTED`, `EVIDENCE`, `CONVICTION`,
+   `EXIT`, `TOOL_AUDIT`, ...), indexed locally in `hcs_messages`.
+8. **Watcher / evidence / conviction** (`src/watcher`, `src/services/agent.ts`): the watcher evaluates kill conditions on Pyth ticks and a
+   timer; findings are labelled by the model (polarity, strength, hypotheses) but **scored in code**, which updates conviction and decides
+   hold / trim (`conviction < tauTrim`) / exit (`< tauExit`). Decisions above the autonomy threshold are parked for owner approval.
+9. **Exit** (`exitTake`): unwinds through the committed exit routes, exactly once per take (claim in `watcher_state`), publishes `EXIT`.
+
+## Verification
+
+`npm run check` = `tsc` → `vitest run` → `forge test` → `halmos` → `next build` (web). Individual pieces:
+
+| Command | What |
+|---|---|
+| `npm run typecheck` | strict TypeScript over `src`, `scripts` |
+| `npm test` | vitest; DB tests use the local Postgres in an isolated schema and skip when it is unreachable |
+| `npm run contracts:test` | Foundry unit tests with mocks (fork tests skip without `FORK_TESTS`) |
+| `npm run contracts:fork` | read-only fork tests against Bonzo testnet |
+| `npm run contracts:halmos` | symbolic `check_*` properties (several minutes) |
+| `npm run web:build` | web typecheck, lint and production build |
+| `set LIVE_READ=1&& npx vitest run src/venues src/flash` | live read-only tests (mirror node, JSON-RPC, SaucerSwap, Hermes); Windows cmd syntax |
+
+## Safety switches
+
+- `LIVE_TX` (default `0`): the only way a transaction is sent. Without it the executor simulates and logs, the HCS publisher logs
+  envelopes with synthetic sequence numbers (`dry_run` rows), SODAX submission and flash execution refuse, and the demo forces it to `0`.
+- Policy defaults are conservative (per-tx $250, per-day $500, 100 bps slippage, autonomy threshold $100, `ask` / `threshold` / `auto`
+  per user); hard-rule changes to a stored profile need `ownerSig`.
+- Calldata the policy engine cannot decode needs approval instead of being guessed (Stader and FlashExecutor have decoders in
+  `src/services/decoders.ts`).
+- Idempotency keys (`<takeId>:<stepId>`) on every step, SODAX intents included; a crashed send is reconciled from the mirror node, never re-sent.
+- Tests never hit paid APIs or send transactions; live read tests are gated by `LIVE_READ=1`.
+
+## Going live (testnet)
+
+None of this has been done; each item needs an operator.
+
+1. Set `LIVE_TX=1` for a single run of `npm run dev`; fund the testnet operator (done: ~999 HBAR) and keep takes small.
+2. Deploy the flash executor (`contracts/script/DeployFlashExecutor.s.sol`, see `contracts/README.md`), set `FLASH_EXECUTOR_TESTNET`,
+   seed the Bonzo testnet reserves (wrap HBAR → WHBAR → deposit; USDC), grant `approveDelegation` on the variable debt token, open the
+   borrower's position, then set `LIQUIDATION_MONITOR=1`.
+3. Provide an entitled `PYTH_API_KEY` (Hermes currently answers 403 "Not entitled" for the key in `.env`).
+4. Mainnet (SODAX, Stader, real SaucerSwap prices) only with a small float and a wallet-bound SODAX gateway.
+
+## Known gaps and [verify] items
+
+- **No live transaction has ever been sent.** The send paths (`createSdkSender`, HCS transport, flash executor, SODAX submit) are unit-tested
+  with mocks; the first live run is the real test.
+- **Pyth:** the configured key gets 403 on price reads; SAUCE and HBARX have no Pyth feed, so kill conditions on those pairs are undecidable
+  and USD normalization falls back to declared values. The demo uses a manual price source.
+- **SODAX:** the default gateway has no wallet, so intents cannot be submitted even with `LIVE_TX=1`; bridge-in/out are planned and quoted
+  only. The per-asset minimum notional is a planning floor, not the solver's value; the bridge fee is assumed 0.
+- **Testnet funding:** the operator holds HBAR only, so testnet takes are funded in HBAR (`Runtime.fundingAsset`). The planner builds no leg
+  for the funding asset itself, so an HBAR take on testnet becomes the HBAR/USDC LP leg alone. Mainnet takes are funded in USDC.
+- **Dry-run fidelity:** dependent steps cannot be simulated honestly without the earlier steps' effects; with `dryRunDependentReverts` (set by
+  the services) their revert is recorded as `simulationUnverified`. Independent steps always gate.
+- **Mainnet V2 quotes** go through the mirror node (Hashio blacklists the mainnet QuoterV2) and the public mirror rate-limits
+  `/contracts/call` (HTTP 429): use a private mirror or RPC endpoint for mainnet.
+- **Bonzo:** the HAK Bonzo plugin is v3-era (no hooks), so `src/tools/bonzo.ts` reimplements the pool calls. Supply and repay need an ERC-20
+  approve step in the plan. Health factors are read for the operator account only.
+- **Flash:** `FlashExecutor` is not deployed; `check_ceilDiv_isCeiling` is proven only below 2^24 (fuzz-covered above); only some `reach_*` /
+  `checkBroken_*` Halmos functions were run (commands in `contracts/README.md`).
+- **Identity and approval:** one dev user; no HashPack or X OAuth binding; owner approval is an API-level flag, `ownerSig` is checked for presence,
+  not verified. Intake state (entry condition, approval, clarifications) lives in `watcher_state` under `api:intake:<id>` (no migration).
+- **Not built (Should/Could tiers):** on-chain rule modules and the take vault, ERC-8004, Polymarket, x402 data purchases, Supra, HCS-driven
+  X mentions. Capabilities marked `[verify]` in PROPOSAL §11 (Stader testnet, HLiquity, ERC-8004) are `false` in `src/config/networks.ts`.
+- **`web/`** pins TypeScript 5.9 (Next compatibility); the root uses TypeScript 7.
+- **[verify] markers in code:** Bonzo reserve list on testnet, SaucerSwap fee tier 1500 tick spacing, SODAX bridge fee and money-market rates,
+  Stader contract IDs (plugin defaults confirmed by a live `isStakePaused()` read).
