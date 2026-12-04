@@ -108,6 +108,11 @@ export function lendingVenue(adapters: readonly VenueAdapter[], network: Network
   return undefined;
 }
 
+/** Aave-style pools (Bonzo) hold WHBAR, not native HBAR; SODAX's money market takes native HBAR. */
+export function lendingAsset(venue: VenueId, assetId: string): string {
+  return venue === "bonzo" && assetId === "HBAR" ? "WHBAR" : assetId;
+}
+
 function lendingListsAsset(venue: VenueId, assetId: string, catalog: Catalog): boolean {
   const asset = findAsset(catalog, assetId);
   if (!asset?.venues.includes(venue)) return false;
@@ -187,23 +192,27 @@ export function enumerateCandidates(args: EnumerateArgs): { candidates: Candidat
           }
           case "lendingYield": {
             if (asset.kind === "stable" && assetId !== "USDC") break;
-            if (!lender || !lendingListsAsset(lender, assetId, catalog)) break;
-            add("lendingYield", ex, assetId, "supply", [lender], `Supplying ${assetId} to ${lender} earns lending yield on top of the ${assetId} exposure.`);
+            if (!lender) break;
+            const held = lendingAsset(lender, assetId);
+            if (!lendingListsAsset(lender, held, catalog)) break;
+            add("lendingYield", ex, held, "supply", [lender], `Supplying ${held} to ${lender} earns lending yield on top of the ${assetId} exposure.`);
             break;
           }
           case "shortBorrow": {
             if (assetId === "USDC") break;
-            if (!lender || !lendingListsAsset(lender, assetId, catalog) || !lendingListsAsset(lender, "USDC", catalog) || !supports(adapterFor(adapters, lender), "borrow")) {
+            const held = lender ? lendingAsset(lender, assetId) : assetId;
+            if (!lender || !lendingListsAsset(lender, held, catalog) || !lendingListsAsset(lender, "USDC", catalog) || !supports(adapterFor(adapters, lender), "borrow")) {
               if (exposure.sign === -1) rejected.push({ id, reason: `no lending venue can borrow ${assetId} against USDC on ${network}` });
               break;
             }
-            add("shortBorrow", ex, assetId, "borrow", [lender], `Borrow ${assetId} against USDC collateral and sell it to express the bearish "${exposure.factor}" view.`);
+            add("shortBorrow", ex, held, "borrow", [lender], `Borrow ${held} against USDC collateral and sell it to express the bearish "${exposure.factor}" view.`);
             break;
           }
           case "leverage": {
             if (profile.maxLeverage <= 1 || assetId === "USDC" || exposure.sign !== 1) break;
-            if (!lender || !lendingListsAsset(lender, assetId, catalog) || !lendingListsAsset(lender, "USDC", catalog) || !supports(adapterFor(adapters, lender), "borrow")) break;
-            add("leverage", ex, assetId, "leverage", [lender], `Loop borrowed USDC into ${assetId} (up to ${profile.maxLeverage}x) to amplify the "${exposure.factor}" exposure.`);
+            const held = lender ? lendingAsset(lender, assetId) : assetId;
+            if (!lender || !lendingListsAsset(lender, held, catalog) || !lendingListsAsset(lender, "USDC", catalog) || !supports(adapterFor(adapters, lender), "borrow")) break;
+            add("leverage", ex, held, "leverage", [lender], `Loop borrowed USDC into ${held} (up to ${profile.maxLeverage}x) to amplify the "${exposure.factor}" exposure.`);
             break;
           }
         }

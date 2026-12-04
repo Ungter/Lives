@@ -193,7 +193,7 @@ describe("risk dial x instrument table (PROPOSAL 6.3)", () => {
     expect(candidates.map((c) => c.instrument).sort()).toEqual([...expected].sort());
     for (const c of candidates) expect(c.signOk).toBe(true);
     if (sign === -1) expect(rejected.some((r) => r.reason.startsWith("sign check failed"))).toBe(true);
-    if (sign === 1 && dial >= 3) expect(rejected.some((r) => r.id === "shortBorrow:HBAR" && r.reason.startsWith("sign check failed"))).toBe(true);
+    if (sign === 1 && dial >= 3) expect(rejected.some((r) => r.id.startsWith("shortBorrow:") && r.reason.startsWith("sign check failed"))).toBe(true);
   });
 
   it("sign check: instruments gain in the right direction only", () => {
@@ -470,25 +470,27 @@ describe("planBasket on testnet", () => {
   });
 
   it("lending yield leg (dial 2): swap then supply through the lender adapter", async () => {
-    const w = testnetWorld({ objects: [weights([["lendingYield:HBAR", 0.4]])] });
+    const w = testnetWorld({ objects: [weights([["lendingYield:WHBAR", 0.4]])] });
     const r = await planBasket(inputFor("testnet", 2, [{ factor: "HBAR", sign: 1, assets: ["HBAR"] }]), { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock });
     assertPlanInvariants(r);
-    expect(r.legs[0]).toMatchObject({ venue: "bonzo", action: "supply", asset: "HBAR" });
+    // Bonzo's Aave pool holds WHBAR, so the leg buys and supplies WHBAR for the HBAR exposure
+    expect(r.legs[0]).toMatchObject({ venue: "bonzo", action: "supply", asset: "WHBAR" });
+    expect(r.plan.steps[0]!.params).toMatchObject({ assetOut: "WHBAR" });
     expect(r.plan.steps.map((s) => s.action)).toEqual(["swap", "supply"]);
     expect(r.plan.steps[1]!.compensation.action).toBe("unwind");
   });
 
   it("short leg (dial 3): collateral, borrow, sell; borrowed share within the leverage cap", async () => {
-    const w = testnetWorld({ objects: [weights([["shortBorrow:HBAR", 0.4]])] });
+    const w = testnetWorld({ objects: [weights([["shortBorrow:WHBAR", 0.4]])] });
     const input = inputFor("testnet", 3, [{ factor: "HBAR price", sign: -1, assets: ["HBAR"] }], { maxLeverage: 1 });
     const r = await planBasket(input, { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock });
     assertPlanInvariants(r);
-    expect(r.legs[0]).toMatchObject({ venue: "bonzo", action: "borrow", asset: "HBAR" });
+    expect(r.legs[0]).toMatchObject({ venue: "bonzo", action: "borrow", asset: "WHBAR" });
     expect(r.plan.steps.map((s) => s.action)).toEqual(["supply", "borrow", "swap"]);
     const [supply, borrow, sell] = r.plan.steps;
     expect(borrow!.dependsOn).toEqual([supply!.id]);
     expect(sell!.dependsOn).toEqual([borrow!.id]);
-    expect(sell!.params).toMatchObject({ assetIn: "HBAR", assetOut: "USDC" });
+    expect(sell!.params).toMatchObject({ assetIn: "WHBAR", assetOut: "USDC" });
     expect(supply!.usdValue).toBeCloseTo(r.legs[0]!.amountUsd!, 4);
     expect(borrow!.usdValue! / supply!.usdValue!).toBeLessThanOrEqual(1 + 1e-9); // <= maxLeverage (1x)
     expect(borrow!.usdValue! / supply!.usdValue!).toBeLessThanOrEqual(0.6 + 1e-9); // and <= the LTV bound
@@ -496,7 +498,7 @@ describe("planBasket on testnet", () => {
   });
 
   it("leverage leg (dial 3, maxLeverage 2): five chained steps, effective leverage <= the profile cap", async () => {
-    const w = testnetWorld({ objects: [weights([["leverage:HBAR", 0.4]])] });
+    const w = testnetWorld({ objects: [weights([["leverage:WHBAR", 0.4]])] });
     const input = inputFor("testnet", 3, [{ factor: "HBAR", sign: 1, assets: ["HBAR"] }], { maxLeverage: 2 });
     const policy: PolicyEngine = { evaluate: vi.fn(async (stage) => PolicyDecisionSchema.parse({ stage, outcome: "allow", reasons: [] })), recordSpend: vi.fn() };
     const r = await planBasket(input, { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock, policy });
