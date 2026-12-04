@@ -20,7 +20,7 @@ covers the must-have tier M1–M11, §12).
 | M4 | Execution engine: simulation, sagas, idempotency | implemented; **dry-run only** until a live testnet step | `src/executor` |
 | M5 | Guardrails: HAK v4 policies and hooks, router | implemented | `src/policy`, `src/router`, `src/tools`, `src/services/toolkit.ts` |
 | M6 | HCS audit trail | implemented; **dry-run only** (envelopes logged and indexed in `hcs_messages`) | `src/hcs` |
-| M7 | Kill-condition watcher, automatic exit, entry triggers | implemented; needs an entitled Pyth key for live prices | `src/watcher`, `src/services/watcher.ts`, `src/services/triggers.ts` |
+| M7 | Kill-condition watcher, automatic exit, entry triggers | implemented; live prices from Pyth (entitled markets) with Chainlink-on-Hedera fallback | `src/watcher`, `src/services/watcher.ts`, `src/services/triggers.ts` |
 | M8 | Evidence graph, conviction, live UI | implemented | `src/agent/evidence`, `src/services/agent.ts`, `web/` |
 | M9 | Profile and hybrid-retrieval memory | implemented | `src/memory` |
 | M10 | This README | done | `README.md`, `docs/modules.md` |
@@ -60,7 +60,7 @@ flowchart LR
   subgraph Watch["src/watcher"]
     KW[kill-condition watcher]
     LQ[liquidation monitor]
-    PY[Pyth Hermes price source]
+    PY[price chain<br/>Pyth Hermes → Chainlink on Hedera]
   end
   UI -->|HTTP + SSE| R --> SVC
   SVC --> TH --> PL
@@ -95,7 +95,7 @@ The lanes only touch through `src/shared/schemas.ts` (zod), `src/shared/ports.ts
 | `src/agent/thesis`, `planner`, `evidence` | thesis compiler, basket planner, evidence graph with conviction scoring |
 | `src/policy`, `src/router`, `src/tools` | four-stage policy engine and HAK v4 hooks, phase × network tool router, policy-gated HAK tools and the Bonzo adapter |
 | `src/executor` | plan DAG, simulation, idempotent ledger, sagas, SDK sender, exit and trim |
-| `src/watcher` | Pyth price source, kill-condition engine, mirror poller; `watcher/liquidation` is the Bonzo liquidation monitor |
+| `src/watcher` | price sources (Pyth Hermes, Chainlink on Hedera, fallback chain), kill-condition engine, mirror poller; `watcher/liquidation` is the Bonzo liquidation monitor |
 | `src/flash` | Bonzo reads, flash strategy planner and gated executor |
 | `src/memory` | profile store and hybrid (BM25 + vector + recency + outcome) memory retrieval |
 | `src/api` | Hono HTTP API, SSE graph stream, Postgres repository |
@@ -151,7 +151,7 @@ watcher fires → dry-run exit. It forces `LIVE_TX=0`.
    `LEG_EXECUTED` / `TAKE_OPENED` published. Dry-run unless `LIVE_TX=1`.
 7. **HCS** (`src/hcs`): canonical-JSON envelopes with recomputable hashes (`THESIS`, `PLAN`, `LEG_EXECUTED`, `EVIDENCE`, `CONVICTION`,
    `EXIT`, `TOOL_AUDIT`, ...), indexed locally in `hcs_messages`.
-8. **Watcher / evidence / conviction** (`src/watcher`, `src/services/agent.ts`): the watcher evaluates kill conditions on Pyth ticks and a
+8. **Watcher / evidence / conviction** (`src/watcher`, `src/services/agent.ts`): the watcher evaluates kill conditions on price ticks and a
    timer; findings are labelled by the model (polarity, strength, hypotheses) but **scored in code**, which updates conviction and decides
    hold / trim (`conviction < tauTrim`) / exit (`< tauExit`). Decisions above the autonomy threshold are parked for owner approval.
 9. **Exit** (`exitTake`): unwinds through the committed exit routes, exactly once per take (claim in `watcher_state`), publishes `EXIT`.
@@ -168,7 +168,7 @@ watcher fires → dry-run exit. It forces `LIVE_TX=0`.
 | `npm run contracts:fork` | read-only fork tests against Bonzo testnet |
 | `npm run contracts:halmos` | symbolic `check_*` properties (several minutes) |
 | `npm run web:build` | web typecheck, lint and production build |
-| `set LIVE_READ=1&& npx vitest run src/venues src/flash` | live read-only tests (mirror node, JSON-RPC, SaucerSwap, Hermes); Windows cmd syntax |
+| `set LIVE_READ=1&& npx vitest run src/venues src/flash src/watcher` | live read-only tests (mirror node, JSON-RPC, SaucerSwap, Hermes, Chainlink); Windows cmd syntax |
 
 ## Safety switches
 
@@ -189,15 +189,18 @@ None of this has been done; each item needs an operator.
 2. Deploy the flash executor (`contracts/script/DeployFlashExecutor.s.sol`, see `contracts/README.md`), set `FLASH_EXECUTOR_TESTNET`,
    seed the Bonzo testnet reserves (wrap HBAR → WHBAR → deposit; USDC), grant `approveDelegation` on the variable debt token, open the
    borrower's position, then set `LIQUIDATION_MONITOR=1`.
-3. Provide an entitled `PYTH_API_KEY` (Hermes currently answers 403 "Not entitled" for the key in `.env`).
+3. Optional: add HBAR/USD to the `PYTH_API_KEY` grants for streaming HBAR prices; until then HBAR/USD comes from Chainlink (`npm run doctor`
+   lists which feeds the key reads).
 4. Mainnet (SODAX, Stader, real SaucerSwap prices) only with a small float and a wallet-bound SODAX gateway.
 
 ## Known gaps and [verify] items
 
 - **No live transaction has ever been sent.** The send paths (`createSdkSender`, HCS transport, flash executor, SODAX submit) are unit-tested
   with mocks; the first live run is the real test.
-- **Pyth:** the configured key gets 403 on price reads; SAUCE and HBARX have no Pyth feed, so kill conditions on those pairs are undecidable
-  and USD normalization falls back to declared values. The demo uses a manual price source.
+- **Prices:** Pyth grants are per market. The key reads USDC, USDT, BTC, ETH and SOL; HBAR, DAI and LINK get 403 "Not entitled" and fall
+  back to Chainlink on Hedera (polled every 15 s, the deviation band as confidence). SAUCE has no feed on either, so kill conditions on it are
+  undecidable and USD normalization falls back to declared values; HBARX/USD is derived from Chainlink on mainnet only. The demo uses a
+  manual price source.
 - **SODAX:** the default gateway has no wallet, so intents cannot be submitted even with `LIVE_TX=1`; bridge-in/out are planned and quoted
   only. The per-asset minimum notional is a planning floor, not the solver's value; the bridge fee is assumed 0.
 - **Testnet funding:** the operator holds HBAR only, so testnet takes are funded in HBAR (`Runtime.fundingAsset`). The planner builds no leg
