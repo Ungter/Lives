@@ -1,30 +1,43 @@
 // STUB (lane C, M8 backend): replaced by the evidence graph + conviction engine.
 import type { GraphEvents } from "../../shared/ports.js";
-import type { ActionDecision, ConvictionInput, GraphOp, GraphState, Profile } from "../../shared/schemas.js";
+import type { ActionDecision, ConvictionInput, Profile } from "../../shared/schemas.js";
 
-export interface ApplyGraphOpsResult {
-  state: GraphState;
-  applied: GraphOp[];
-  rejected: { op: GraphOp; reason: string }[];
-}
-
-/**
- * Extracts and validates <graph>...</graph> edit ops from the MODEL'S OWN output only (never from untrusted text).
- * Malformed ops are dropped, not thrown.
- */
-export function parseGraphOps(modelOutput: string): GraphOp[] {
-  throw new Error(`not implemented: lane C (evidence) parseGraphOps(${modelOutput.length} chars)`);
-}
-
-/** Strips <graph> and <node markup (and similar control markup) from untrusted posts, news and web text. */
-export function sanitizeUntrusted(text: string): string {
-  throw new Error(`not implemented: lane C (evidence) sanitizeUntrusted(${text.length} chars)`);
-}
-
-/** Pure reducer: applies add/edit/link/remove/fold/unfold to a graph state; invalid ops are returned in `rejected`. */
-export function applyGraphOps(state: GraphState, ops: readonly GraphOp[]): ApplyGraphOpsResult {
-  throw new Error(`not implemented: lane C (evidence) applyGraphOps(${state.takeId}, ${ops.length} ops)`);
-}
+export { parseGraphOps, sanitizeUntrusted, wrapUntrusted } from "./parse.js";
+export {
+  applyGraphOps,
+  emptyGraphState,
+  graphSnapshotHash,
+  hypothesisStatus,
+  serializeGraph,
+  snapshotOf,
+  MAX_NODE_CONTENT,
+  type ApplyGraphOpsResult,
+  type ApplyOptions,
+} from "./graph.js";
+export {
+  appendTurn,
+  foldOldTurns,
+  foldTurn,
+  isBulky,
+  loadHistory,
+  renderHistory,
+  renderTurn,
+  stubFor,
+  summarizeTurn,
+  unfoldTurn,
+  unfoldTurns,
+  type HistoryTurn,
+} from "./history.js";
+export {
+  convictionSeries,
+  latestConviction,
+  loadGraphState,
+  persistGraphOps,
+  recordConviction,
+  DEFAULT_CONVICTION,
+  type PersistOptions,
+  type PersistResult,
+} from "./store.js";
 
 /**
  * conviction_t = clamp(conviction_{t-1} + sum(w_i * p_i * s_i) * k, 0, 1), w from a fixed per-source-type table (6.10).
