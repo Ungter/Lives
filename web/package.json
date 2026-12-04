@@ -1,0 +1,29 @@
+{
+  "name": "lives-web",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Living Takes web app: take composer, review, live evidence graph",
+  "scripts": {
+    "dev": "next dev --port 3000",
+    "build": "next build",
+    "start": "next start --port 3000",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "node --import tsx --test src/lib/graph.test.ts"
+  },
+  "dependencies": {
+    "@xyflow/react": "^13.0.3",
+    "next": "^16.5.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "eslint": "^9.0.0",
+    "eslint-config-next": "^16.5.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.0"
+  }
+}
