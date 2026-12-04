@@ -20,9 +20,9 @@ import type { Clock, Embeddings, HcsPublisher, LlmClient, PriceSource, VenueAdap
 import type { Catalog, Network, Profile } from "../shared/schemas.js";
 import type { FlashPort } from "../tools/index.js";
 import { createBonzoAdapter } from "../tools/index.js";
-import { getVenueAdapters } from "../venues/index.js";
+import { getVenueAdapters, saucerSwapAddresses, STADER_MAINNET } from "../venues/index.js";
 import { createPythPriceSource, pythOptionsFromEnv, type HealthFactorReader } from "../watcher/index.js";
-import { createFlashExecutorDecoder, createStaderDecoder, type CalldataDecoder } from "./decoders.js";
+import { createFlashExecutorDecoder, createSaucerSwapPositionDecoder, createStaderDecoder, type CalldataDecoder } from "./decoders.js";
 
 export interface RuntimeOptions {
   env?: Env;
@@ -41,6 +41,8 @@ export interface RuntimeOptions {
   userId?: string;
   /** Bridge graph events through Postgres LISTEN/NOTIFY so separate API and watcher processes see each other. Default true for a pool made here. */
   pgEvents?: boolean;
+  /** Catalog asset the takes are funded in. Default: HBAR on testnet (the operator holds HBAR only), USDC on mainnet. */
+  fundingAsset?: string;
   /** Extra adapters, appended to the registry (tests). */
   extraAdapters?: readonly VenueAdapter[];
 }
@@ -49,6 +51,7 @@ export interface Runtime {
   env: Env;
   network: Network;
   userId: string;
+  fundingAsset: string;
   db: Db;
   mirror: MirrorClient;
   rpc: HederaPublicClient;
@@ -129,8 +132,18 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
       ? { env, mirror, rpc, db, hcs, prices, logger: createLogger("flash"), clock: options.clock, ...(flashAddress ? { executorAddress: flashAddress } : {}), ...(sender ? { sender } : {}), ...(account ? { operatorAddress: account } : {}) }
       : undefined;
 
-  const decoders: CalldataDecoder[] = [createStaderDecoder()];
+  const saucer = saucerSwapAddresses(env, network);
+  const decoders: CalldataDecoder[] = [createStaderDecoder(), createSaucerSwapPositionDecoder(saucer.positionManager)];
   if (flashAddress) decoders.push(createFlashExecutorDecoder(flashAddress));
+  // Venue contracts the agent may call or approve (the env-derived list covers testnet tokens, Bonzo and the routers named in env).
+  const venueContracts = [
+    saucer.v1Router,
+    saucer.v2Router,
+    saucer.positionManager,
+    saucer.whbar,
+    ...(network === "mainnet" ? [STADER_MAINNET.stakingContractId, STADER_MAINNET.undelegationContractId, STADER_MAINNET.hbarxTokenId] : []),
+    ...(flashAddress ? [flashAddress] : []),
+  ];
 
   const policy = createPolicyEngine({
     network,
@@ -140,7 +153,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     catalog,
     clock: options.clock,
     hcs,
-    allowedContracts: allowedContractsFromEnv(env, network, [...(flashAddress ? [flashAddress] : [])]),
+    allowedContracts: allowedContractsFromEnv(env, network, venueContracts),
     ...(account ? { allowedRecipients: [account, ...(operator ? [operator.accountId] : [])] } : {}),
     decoders,
     logger: createLogger("policy"),
@@ -162,6 +175,8 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     ...(account ? { account } : {}),
     ...(sender ? { sender } : {}),
     clock: options.clock,
+    // Dependent steps cannot be simulated honestly in a dry run (earlier steps are not sent); live runs stay strict.
+    dryRunDependentReverts: true,
     logger: createLogger("executor"),
   });
 
@@ -186,6 +201,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     env,
     network,
     userId,
+    fundingAsset: options.fundingAsset ?? (network === "testnet" ? "HBAR" : "USDC"),
     db,
     mirror,
     rpc,

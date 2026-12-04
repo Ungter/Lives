@@ -12,5 +12,6 @@ export {
   type RawEvidence,
 } from "./agent.js";
 export { startWatcherServices, type WatcherServices, type WatcherServiceOptions } from "./watcher.js";
-export { createFlashExecutorDecoder, createStaderDecoder, type CalldataDecoder } from "./decoders.js";
+export { createFlashExecutorDecoder, createSaucerSwapPositionDecoder, createStaderDecoder, type CalldataDecoder } from "./decoders.js";
+export { createManualPriceSource, type ManualPriceSource } from "./prices.js";
 export { createAgentToolkit, createToolDeps, toolkitConfiguration } from "./toolkit.js";

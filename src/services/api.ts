@@ -43,7 +43,7 @@ export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort }
         { ...input, memories: input.memories.length > 0 ? input.memories : await memoriesFor(rt, input.text) },
         { llm: rt.llm, catalog: rt.catalog },
       ),
-    planBasket: (input) => planBasket(input, { llm: rt.llm, catalog: rt.catalog, venues: rt.venues, policy: rt.policy }),
+    planBasket: (input) => planBasket({ ...input, fundingAsset: rt.fundingAsset }, { llm: rt.llm, catalog: rt.catalog, venues: rt.venues, policy: rt.policy }),
     ...(rt.env.WEB_ORIGIN ? { webOrigins: rt.env.WEB_ORIGIN.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
   };
 }

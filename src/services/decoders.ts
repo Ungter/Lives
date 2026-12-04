@@ -4,6 +4,7 @@ import { decodeFunctionData, parseAbi, type Hex } from "viem";
 import { flashExecutorAbi } from "../flash/abis.js";
 import { toEvmAddress } from "../lib/rpc.js";
 import type { DecodedCall } from "../policy/abis.js";
+import { positionManagerAbi } from "../venues/saucerswap/abis.js";
 import { STADER_MAINNET } from "../venues/stader/abi.js";
 
 export type CalldataDecoder = (target: string, calldata: `0x${string}`) => DecodedCall | undefined;
@@ -48,6 +49,44 @@ export function createStaderDecoder(
         return undefined;
     }
   };
+}
+
+/** SaucerSwap V2 NonfungiblePositionManager: `multicall([mint, refundETH])` as built by the V2 adapter (LP entry), or a bare `mint`. */
+export function createSaucerSwapPositionDecoder(positionManager: string): CalldataDecoder {
+  const address = toEvmAddress(positionManager).toLowerCase();
+  const decodeOne = (calldata: Hex): DecodedCall | undefined => {
+    let decoded: { functionName: string; args?: readonly unknown[] };
+    try {
+      decoded = decodeFunctionData({ abi: positionManagerAbi, data: calldata }) as typeof decoded;
+    } catch {
+      return undefined;
+    }
+    const call = base(decoded.functionName, calldata.slice(0, 10).toLowerCase() as Hex);
+    if (decoded.functionName === "refundETH") return call;
+    if (decoded.functionName === "mint") {
+      const p = decoded.args?.[0] as Tuple;
+      call.tokens.push(lower(p.token0), lower(p.token1));
+      call.amountsIn.push({ token: lower(p.token0), amount: big(p.amount0Desired) }, { token: lower(p.token1), amount: big(p.amount1Desired) });
+      call.recipients.push(lower(p.recipient));
+      call.usesNativeValue = true; // the HBAR-denominated mint fee (and an HBAR side) travel as msg.value
+      return call;
+    }
+    if (decoded.functionName === "multicall") {
+      const merged = base("multicall", call.selector);
+      for (const inner of decoded.args?.[0] as Hex[]) {
+        const sub = decodeOne(inner);
+        if (!sub || sub.functionName === "multicall") return undefined;
+        merged.tokens.push(...sub.tokens);
+        merged.amountsIn.push(...sub.amountsIn);
+        merged.recipients.push(...sub.recipients);
+        merged.contracts.push(...sub.contracts);
+        merged.usesNativeValue ||= sub.usesNativeValue;
+      }
+      return merged;
+    }
+    return undefined;
+  };
+  return (target, calldata) => (target.toLowerCase() === address ? decodeOne(calldata) : undefined);
 }
 
 type Tuple = Record<string, unknown>;
