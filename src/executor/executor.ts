@@ -393,15 +393,26 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     if (core) return fail(core);
 
     let gas = DEFAULT_GAS;
+    let unverified: string | undefined;
     if (tx) {
       const sim = await simulate(tx);
-      if (!sim.ok) return fail(sim.error);
-      gas = sim.gas;
+      if (!sim.ok) {
+        // A dry run sends nothing, so the balances and allowances that earlier steps would have produced do not exist on chain: a
+        // revert of a dependent step cannot be blamed on the step itself. It is recorded as unverified, never as simulated-ok.
+        if (deps.dryRunDependentReverts && env_.dryRun && step.dependsOn.length > 0 && sim.error.startsWith("simulation_failed")) unverified = sim.error;
+        else return fail(sim.error);
+      } else gas = sim.gas;
     }
 
     if (env_.dryRun) {
       const amounts = simulatedAmounts(step, quote, native);
-      const receipt: JsonObject = compact({ dryRun: true, simulated: tx !== undefined, gasEstimate: tx ? gas : undefined, amounts });
+      const receipt: JsonObject = compact({
+        dryRun: true,
+        simulated: tx !== undefined && unverified === undefined,
+        gasEstimate: tx && unverified === undefined ? gas : undefined,
+        simulationUnverified: unverified ? `depends on ${step.dependsOn.join(", ")}, which a dry run does not send: ${unverified}` : undefined,
+        amounts,
+      });
       await ledger.update(step.idempotencyKey, { status: "simulated", receipt, dryRun: true });
       return StepResultSchema.parse({ stepId: step.id, status: "simulated", dryRun: true, amounts, receipt });
     }

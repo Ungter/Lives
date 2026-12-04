@@ -195,6 +195,30 @@ describe.skipIf(!db)("simulation gate", () => {
     expect(await takeStatus()).toBe("rejected");
   });
 
+  it("dry run: a revert of a step that depends on an unsent step is recorded as unverified, not failed; the first step still gates", async () => {
+    const plan = planOf([swapStep({ id: "s1" }), swapStep({ id: "s2", dependsOn: ["s1"] })]);
+    const t = build(true, { dryRunDependentReverts: true });
+    let simulations = 0;
+    t.mirror.simulate = () => (simulations++ === 0 ? { ok: true, result: "0x", gasEstimate: 100_000n } : { ok: false, error: "CONTRACT_REVERT_EXECUTED" });
+    const report = await t.executor.executePlan(TAKE_ID, plan, { dryRun: true });
+    expect(report.steps.map((s) => s.status)).toEqual(["simulated", "simulated"]);
+    expect(report.steps[1]?.receipt).toMatchObject({ simulated: false });
+    expect(String((report.steps[1]?.receipt as { simulationUnverified?: string }).simulationUnverified)).toMatch(/depends on s1.*simulation_failed: CONTRACT_REVERT_EXECUTED/);
+    expect(t.sender.sends()).toBe(0);
+
+    // the independent first step is never excused, and without the option nothing is
+    const t2 = build(true, { dryRunDependentReverts: true });
+    t2.mirror.simulate = () => ({ ok: false, error: "CONTRACT_REVERT_EXECUTED" });
+    const rejected = await t2.executor.executePlan(TAKE_ID, plan, { dryRun: true });
+    expect(rejected.steps[0]).toMatchObject({ status: "failed" });
+
+    const strict = build(true);
+    let n = 0;
+    strict.mirror.simulate = () => (n++ === 0 ? { ok: true, result: "0x", gasEstimate: 1n } : { ok: false, error: "CONTRACT_REVERT_EXECUTED" });
+    const strictReport = await strict.executor.executePlan(TAKE_ID, plan, { dryRun: true });
+    expect(strictReport.steps.map((s) => s.status)).toEqual(["compensated", "failed"]);
+  });
+
   it("a mirror outage also aborts (fail closed), and the step can be retried because nothing was sent", async () => {
     const t = build(true);
     t.mirror.simulate = () => Promise.reject(new Error("mirror down"));

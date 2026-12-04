@@ -88,6 +88,12 @@ export interface ExecutorDeps {
   poll?: Partial<PollOptions>;
   /** Gas multiplier applied to the mirror estimate. Default 1.2. */
   gasBuffer?: number;
+  /**
+   * Dry runs only: a simulation revert of a step that depends on an earlier step is recorded as "unverified" (receipt.simulationUnverified)
+   * instead of failing the plan. A dry run sends nothing, so balances and allowances that earlier steps would create do not exist and
+   * the revert cannot be attributed to the dependent step. Steps without dependencies always gate. Default false (strict).
+   */
+  dryRunDependentReverts?: boolean;
   /** Use the oracle price (minus maxSlippageBps) as exit minOut when prices and catalog exist. Default true. */
   oracleMinOut?: boolean;
   /** Maps a token ID / "HBAR" in receipts to a catalog asset key. Default: HBAR stays, others unchanged (catalog lookup when given). */
