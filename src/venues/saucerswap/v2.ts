@@ -190,6 +190,7 @@ export function createSaucerSwapV2Adapter(deps: VenueDeps): VenueAdapter {
         path,
         fees: route.fees,
         tokens: [...route.tokens],
+        router: saucerSwapAddresses(deps.env, network).v2Router,
         quoterGasEstimate: route.gasEstimate.toString(),
         native: tokenIn.native ? "in" : tokenOut.native ? "out" : "none",
         slippageBps: slippage,
@@ -255,6 +256,8 @@ export function createSaucerSwapV2Adapter(deps: VenueDeps): VenueAdapter {
         nativeSide: tokenIn.native ? "in" : tokenOut.native ? "out" : "none",
         mintFeeTinybar: mintFee === undefined ? null : mintFee.toString(),
         mintFeeKnown: mintFee !== undefined,
+        // Token allowances for the mint go to the position manager; the LP NFT token must be associated with the recipient.
+        spender: saucerSwapAddresses(deps.env, network).positionManager,
         lpNftTokenId: saucerSwapAddresses(deps.env, network).ids.lpNftTokenId,
         slippageBps: slippage,
       },

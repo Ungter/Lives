@@ -57,6 +57,37 @@ describe.skipIf(!live)("live (read-only): SaucerSwap quotes and calldata simulat
     expect(r.assets).toEqual(["SAUCE", "WHBAR", "USDC"]);
   }, 60_000);
 
+  it("testnet planner end to end: real quotes through V1/V2, mocked model weights", async () => {
+    const { getVenueAdapters } = await import("./index.js");
+    const { getCatalog } = await import("../catalog/index.js");
+    const { planBasket } = await import("../agent/planner/index.js");
+    const { createMockLlm } = await import("../llm/index.js");
+    const { ProfileSchema, ThesisSchema } = await import("../shared/schemas.js");
+    const { makeTakeId } = await import("../shared/ids.js");
+    const llm = createMockLlm({ objects: [{ legs: [{ id: "spot:HBAR", weight: 0.5, rationale: "core" }, { id: "spot:SAUCE", weight: 0.3, rationale: "beta" }], summary: "" }] });
+    const result = await planBasket(
+      {
+        takeId: makeTakeId("live-read-test"),
+        thesis: ThesisSchema.parse({
+          direction: "long",
+          exposures: [{ factor: "Hedera ecosystem", sign: 1, assets: ["HBAR", "SAUCE"] }],
+          horizonDays: 7,
+          confidence: 0.5,
+          assumptions: ["ecosystem rallies"],
+          killConditions: [{ kind: "drawdownBelow", bps: 1500 }],
+        }),
+        profile: ProfileSchema.parse({ riskDial: 0, caps: { maxPriceImpactBps: 1000 } }),
+        riskDial: 0,
+        network: "testnet",
+        amountUsd: 20,
+      },
+      { llm, catalog: getCatalog("testnet"), venues: getVenueAdapters("testnet", { env }) },
+    );
+    console.info("testnet plan", result.legs.map((l) => ({ asset: l.asset, venue: l.venue, weight: l.weight, usd: l.amountUsd, exit: l.exitRoute?.assets })), result.diagnostics.rejected);
+    expect(result.legs.length).toBeGreaterThan(0);
+    expect(result.plan.steps.every((s) => s.requiresSimulation)).toBe(true);
+  }, 120_000);
+
   it("mainnet V1: HBAR -> USDC quote (HBAR ~ USD price sanity)", async () => {
     const v1 = createSaucerSwapV1Adapter({ env });
     const q = await v1.quote({ network: "mainnet", action: "swap", assetIn: "HBAR", assetOut: "USDC", amountIn: (100n * HBAR).toString() });
