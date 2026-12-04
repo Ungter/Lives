@@ -13,5 +13,6 @@ export {
 } from "./agent.js";
 export { startWatcherServices, type WatcherServices, type WatcherServiceOptions } from "./watcher.js";
 export { createFlashExecutorDecoder, createSaucerSwapPositionDecoder, createStaderDecoder, type CalldataDecoder } from "./decoders.js";
+export { createPgTriggerStore, startEntryTriggers, type EntryTriggers, type TriggerStore } from "./triggers.js";
 export { createManualPriceSource, type ManualPriceSource } from "./prices.js";
 export { createAgentToolkit, createToolDeps, toolkitConfiguration } from "./toolkit.js";

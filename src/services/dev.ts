@@ -36,13 +36,14 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   });
   const stops: (() => Promise<void>)[] = [];
 
+  const executor = withEvidenceSeeding(rt.executor, agent);
   if (part !== "watcher") {
-    const api = await startApiService(rt, { executor: withEvidenceSeeding(rt.executor, agent) });
+    const api = await startApiService(rt, { executor });
     stops.push(() => api.stop());
     log.info("api up", { port: api.port, network: rt.network, liveTx: env.LIVE_TX });
   }
   if (part !== "api") {
-    const services = startWatcherServices(rt, { agent });
+    const services = startWatcherServices(rt, { agent, executor });
     stops.push(() => services.stop());
     log.info("watcher up", { network: rt.network, liquidation: services.liquidation !== undefined, liveTx: env.LIVE_TX });
   }

@@ -1,6 +1,9 @@
 // Watcher service: kill-condition watcher (rule exits through executor.exitTake) + market sampler (oracle evidence) + the Bonzo
 // liquidation monitor (flash liquidation, dry-run unless LIVE_TX=1).
-import type { Stoppable } from "../shared/ports.js";
+import { createPgTakeRepo } from "../api/repo.pg.js";
+import { getProfile } from "../memory/index.js";
+import type { ExecutorPort, Stoppable } from "../shared/ports.js";
+import { createPgTriggerStore, startEntryTriggers } from "./triggers.js";
 import { startLiquidationMonitor } from "../watcher/liquidation/index.js";
 import type { LiquidationMonitor } from "../watcher/liquidation/index.js";
 import { startWatcher, type Watcher } from "../watcher/index.js";
@@ -15,6 +18,8 @@ export interface WatcherServices extends Stoppable {
 export interface WatcherServiceOptions {
   /** Evidence agent: woken when a rule fires (decision node) and fed oracle findings by the sampler. */
   agent?: EvidenceAgent;
+  /** Executor used for armed takes whose entry fired (default: the runtime's; pass the seeding wrapper so the graph is seeded). */
+  executor?: ExecutorPort;
   /** Start the market sampler (default: when an agent is given). */
   sampler?: boolean;
   samplerIntervalMs?: number;
@@ -47,6 +52,19 @@ export function startWatcherServices(rt: Runtime, options: WatcherServiceOptions
     });
     stops.push(() => sampler.stop());
   }
+
+  // Conditional takes: armed by the API, fired here when their entry condition crosses.
+  const triggers = startEntryTriggers({
+    repo: createPgTakeRepo(rt.db),
+    store: createPgTriggerStore(rt.db, rt.network),
+    prices: rt.prices,
+    executor: options.executor ?? rt.executor,
+    events: rt.events,
+    getProfile: (userId) => getProfile(rt.db, userId),
+    liveTx: rt.env.LIVE_TX,
+    intervalMs: rt.env.WATCHER_INTERVAL_MS,
+  });
+  stops.push(() => triggers.stop());
 
   let liquidation: LiquidationMonitor | undefined;
   if (rt.env.LIQUIDATION_MONITOR && rt.flashDeps) {
