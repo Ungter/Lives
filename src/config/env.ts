@@ -37,6 +37,8 @@ export const EnvSchema = z.object({
   LIVE_TX: flag,
   /** Gates live read-only tests (mirror node, RPC, Hermes, SaucerSwap REST). */
   LIVE_READ: flag,
+  /** Read directly by lib/log.ts as well. */
+  LOG_LEVEL: withDefault(z.enum(["debug", "info", "warn", "error", "silent"]), "info"),
 
   HEDERA_TESTNET_OPERATOR_ID: optional(HederaIdSchema),
   HEDERA_TESTNET_OPERATOR_KEY: optional(hexKey),

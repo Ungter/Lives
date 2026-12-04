@@ -1,0 +1,242 @@
+# Module contract
+
+The shared contract for the Must-have tier (M1–M11, PROPOSAL.md §12). Lanes reach each other **only** through
+`src/shared/schemas.ts` (zod schemas and types), `src/shared/ports.ts` (interfaces) and the entry modules
+(`index.ts`) listed below. Extend these files; never break a signature. Written by the foundation node.
+
+## 1. Ground rules
+
+- **Dry-run first.** Anything that sends a Hedera transaction (HCS submit, swap, vault call, flash run, x402 payment,
+  topic creation) must run only when `env.LIVE_TX` is true (`LIVE_TX=1`), and take an explicit `dryRun` default of `true`.
+  Dry-run simulates (mirror `/contracts/call`, quotes) and logs; it never sends. Tests never send.
+- **Config** comes from `loadEnv()` (`src/config/env.ts`), which loads `.env` once and caches. In tests use `parseEnv({...})`.
+  Never log values; `registerSecrets` makes `lib/log.ts` mask key material by value. `.env` is never committed.
+- **Network capability matrix** (`src/config/networks.ts`, PROPOSAL §11): `venueAvailable(network, venue)`, `venuesOn(network)`,
+  `resolveNetwork(env, network)` for RPC/mirror URLs. Stader testnet, Supra and mainnet ERC-8004 are `false` (unverified).
+- **Units** (`src/lib/rpc.ts`, PROPOSAL §10): `TxRequest.value` and every `*Tinybar` value is **tinybars (8 dp)**; JSON-RPC sends
+  need weibar (`tinybarToWeibar`, ×10^10); WHBAR is 8 dp (`parseWhbar`/`formatWhbar`). Token amounts in schemas are
+  `Amount` = non-negative integer **strings in base units** (no floats, no bigint in JSON).
+- **IDs** (`src/shared/ids.ts`): `makeTakeId(seed)` = `0x`+sha256 (bytes32); X takes seed with `takeSeedForPost(postId)` so a retried
+  mention maps to the same take. `idempotencyKey(takeId, stepId)` = `"<takeId>:<stepId>"` for `executions.idempotency_key`.
+- **Hashing** (`src/lib/hash.ts`): `hashJson(v)` = `"sha256:<hex>"` over canonical JSON (sorted keys, no whitespace). Use it for
+  thesis/plan/graph/policy hashes so anyone can recompute them from HCS.
+- **Hedera long-zero vs real addresses:** `hederaIdToEvmAddress("0.0.N")` gives the long-zero address, valid as a call target. Contracts
+  created via CREATE2/proxies also have a different "real" EVM address (e.g. Bonzo pool `0.0.4999355` = `0xf67d…EbC2`), and event
+  `address` fields show the real one. Resolve through the mirror node (`/contracts/{id}` → `evm_address`) when you need to match logs.
+- **Tests:** vitest, colocated `*.test.ts`; fast-check for property tests. DB tests use `createTestDb()` (`src/db/testing.ts`): an
+  isolated, migrated schema on the local Postgres, or `undefined` when unreachable, so `describe.skipIf(!db)` skips cleanly. Live
+  read-only tests are gated by `LIVE_READ=1`. LLM calls in tests use `createMockLlm`; embeddings use `createFakeEmbeddings`; HCS uses
+  `createMockHcsPublisher`; time uses `createManualClock`.
+- **Typecheck:** `npx tsc -p tsconfig.json` (strict, NodeNext: import with `.js` suffixes). **zod is 3.25.x**
+  (`import { z } from "zod"`) because HAK v4, the AI SDK and the plugins peer on it.
+
+## 2. Ownership
+
+| Path | Owner | Notes |
+|---|---|---|
+| package.json, package-lock.json, tsconfig.json, vitest.config.ts, env.example, .gitignore, scripts/dev/ | foundation (later integrate/fix) | |
+| src/config, src/shared, src/db, src/hcs, src/llm, src/lib, docs/modules.md | foundation | **shared files: ask via "Needs from others", do not edit** |
+| src/catalog, src/venues (saucerswap, stader, sodax, index.ts), src/agent/thesis, src/agent/planner | lane A (M2, M3) | |
+| src/policy, src/tools, src/executor, src/router | lane B (M4, M5) | |
+| src/watcher (except liquidation), src/agent/evidence, src/memory | lane C (M7, M8 backend, M9) | |
+| contracts/, .gitmodules, src/flash, src/watcher/liquidation | lane D (M11) | |
+| src/api, web/ | lane E (M1, M8 UI) | web/ is its own npm package |
+| src/services, scripts/demo, README.md, docs/ (other than modules.md) | integrate | `src/services/dev.ts` is the `npm run dev` entry |
+
+Each lane directory started as a **stub** that throws `not implemented: <lane>`. Replace the stub body; keep the exported names and
+signatures below (adding optional fields/params is fine).
+
+## 3. Shared building blocks (foundation, done)
+
+| Module | Exports (see file for details) |
+|---|---|
+| `src/shared/schemas.ts` | `NetworkSchema`, `AssetIdSchema`, `RiskDialSchema`, `ThesisSchema`, `KillConditionSchema`, `ExposureSchema`, `ProfileSchema`/`defaultProfile`, `CapsSchema`, `LegSchema`, `ExitRouteSchema`, `PlanSchema`/`PlanStepSchema`, `BasketPlanSchema`, `TakeSchema`/`TakeStatusSchema`, `GraphNodeSchema`, `GraphOpSchema`, `GraphEventSchema`, `HcsEnvelopeSchema`/`HcsMessageTypeSchema`, `PolicyStageSchema`/`PolicyDecisionSchema`/`PolicyContextSchema`, `QuoteSchema`, `TxRequestSchema`, `PriceTickSchema`, `KillSnapshotSchema`/`KillEvaluationSchema`, memory, flash and execution schemas, plus the lane input types |
+| `src/shared/ports.ts` | `LlmClient`, `VenueAdapter`, `PolicyEngine`, `ExecutorPort`, `HcsPublisher`, `PriceSource`, `Embeddings`, `GraphEvents`, `Clock`, `Stoppable`, `Unsubscribe` |
+| `src/config/env.ts` | `loadEnv`, `parseEnv`, `resetEnvCache`, `operatorFor`, `requireOperator`, `borrowerFor`, `envPresence`, `EnvError` |
+| `src/config/networks.ts` | `NETWORKS`, `networkInfo`, `chainIdFor`, `venueAvailable`, `venuesOn`, `resolveNetwork` |
+| `src/lib/hash.ts` | `canonicalJson`, `hashJson`, `hashBytes`, `sha256Hex` |
+| `src/lib/http.ts` | `fetchWithRetry`, `fetchJson` (zod `schema` option), `fetchText`, `HttpError`, `HttpTimeoutError` |
+| `src/lib/mirror.ts` | `createMirrorClient(baseUrl)` / `mirrorClientFor(env, network)`: `getAccount`, `getTokenBalance`, `getToken`, `getTopic`, `getContractLogs` (paginated), `getTopicMessages` (paginated, base64-decoded), `getTransaction`, `callContract` (POST `/contracts/call`, `estimate`, returns `{ok:false,error,detail,revertData}` on reverts) |
+| `src/lib/rpc.ts` | `createRpcClient(env, network)` (viem public client), `hederaIdToEvmAddress`, `evmAddressToHederaId`, `toEvmAddress`, `isLongZeroAddress`, `evmAddressFromPrivateKey`, `tinybarToWeibar`, `weibarToTinybar`, `hbarToTinybar`, `tinybarToHbar`, `parseWhbar`, `formatWhbar`, `parseUnitsString`, `formatUnitsString` |
+| `src/lib/hedera.ts` | `createHederaClient(env, network)` → `{client, accountId, privateKey}` (`@hiero-ledger/sdk`, ECDSA), `tryCreateHederaClient`, `parseEcdsaKey` |
+| `src/lib/log.ts` | `createLogger(scope)`, `log`, `redact`, `redactString`, `registerSecrets` (silent under vitest unless `LOG_LEVEL` is set) |
+| `src/lib/clock.ts` | `systemClock`, `createManualClock` |
+| `src/db/client.ts` | `getPool`, `createPool`, `closePool`, `withTransaction`, `isDatabaseReachable`, `vectorToSql`/`vectorFromSql` (pgvector literal for `$n::vector`) |
+| `src/db/migrate.ts` | `migrate(pool)`; `npm run db:migrate` applies `src/db/migrations/*.sql` (add `002_*.sql` for new tables; never edit `001_init.sql`) |
+| `src/db/testing.ts` | `createTestDb()` → `{pool, schema, drop()}` or `undefined` |
+| `src/hcs/*` (M6) | `buildEnvelope`, `serializeEnvelope`, `envelopeHash`, `parseEnvelope`, `verifyHashes`, `createHcsPublisher`, `createHcsPublisherFromEnv(env, {db})`, `createSdkTransport`, `readTopicTimeline`, `reassemble`, `createMockHcsPublisher` |
+| `src/llm/*` | `agentModel`, `smallModel`, `createLlmClient`, `createMockLlm`, `createOpenRouterEmbeddings`, `createFakeEmbeddings` |
+
+### 3.1 Postgres (`001_init.sql`)
+
+Every PROPOSAL §8 table exists: `users, profiles, vaults, takes, theses, kill_conditions, legs, executions (unique idempotency_key),
+rule_modules, flash_runs, bonzo_positions, poly_orders, bridge_transfers, graph_nodes, graph_ops, history_turns,
+memories (embedding vector(1536) + HNSW cosine index, generated tsv + GIN), memory_diffs, skills, mentions (unique post_id),
+x402_payments, hcs_messages`. Support tables: `conviction_history`, `spend_records` (policy spend tracking), `watcher_state`
+(poller cursors), `schema_migrations`. `takes.id` is the bytes32 hex string (`0x`+64 hex). `hcs_messages.dry_run` rows carry synthetic
+sequence numbers and are excluded from the `(topic, seq)` unique index. Money columns are `numeric` (strings in node-pg). To add a table
+or column, add `src/db/migrations/002_<name>.sql` (foundation owns the directory; send the SQL in "Needs from others" or, for a lane's
+own tables, put it in a new numbered file and tell integrate).
+
+### 3.2 HCS (M6): publisher semantics
+
+- `publish(envelope, {topicId?})` routes: explicit `topicId` → the take's topic (`takes.hcs_topic`, set by `createTakeTopic`) → agent
+  topic `HCS_AGENT_TOPIC_ID` (envelopes without `takeId`). A `takeId` with no known topic throws `HcsRouteError`.
+- Messages are canonical JSON (`serializeEnvelope`), chunked by the SDK above 1,024 B (max 20 chunks, `EnvelopeTooLargeError` beyond;
+  put big payloads off-chain and publish `hashes`). Every publish inserts an `hcs_messages` row (when `db` is given).
+- Dry-run (default): `topicId` from `syntheticTopicId(takeId)` (`0.0.9xxxxxxxxx`), `seq` = `9_000_000 + n`, `dryRun: true`, the envelope is logged.
+- Body conventions (not enforced by schema): `LEG_EXECUTED` body `{stepId, legId?, status: "settled"|"failed"|"partial", txId?, amounts?}` (a saga
+  `partial` state is recorded here); `EXIT` body `{reason, source: "agent"|"owner"|"rule", txIds?}`; `FLASH_EXECUTED` body
+  `{strategy, amounts, premium, hfBefore, hfAfter, profit?}`; `EVIDENCE`/`CONVICTION` carry `hashes.graph`.
+- HAK's `HcsAuditTrailHook` **sends transactions directly** with its own client and ignores `LIVE_TX`. Do not use it as is; write a hook
+  that calls `HcsPublisher.publish` instead (§6).
+
+## 4. Entry-point signatures (stubs now; lanes implement)
+
+All types are in `src/shared/schemas.ts` unless noted. `Deps` types live next to the function in the lane's `index.ts`.
+
+### Lane A
+
+- `src/catalog/index.ts`
+  - `getCatalog(network: Network): Catalog` — fixed allowlist (`CatalogAsset`: id, symbol, kind, decimals, `tokenIds` per network,
+    `pythFeedId`, `venues`, `minRiskDial`). Omits assets/venues absent on the network (§11). Testnet must include HBAR, WHBAR, SAUCE, USDC (`0.0.5449`); mainnet HBAR, USDC (`0.0.456858`), HBARX, SAUCE.
+  - `searchCatalog(network: Network, query: string, limit = 8): CatalogAsset[]` — keyword (BM25-style), not embeddings.
+- `src/venues/index.ts` — `getVenueAdapters(network: Network, deps: VenueDeps): VenueAdapter[]` (`VenueDeps = {env, mirror?, rpc?, fetchImpl?}`).
+  Returns saucerswap_v1/v2, stader, sodax (and bonzo when lane B/D provide it) for venues available on `network`.
+  - `VenueAdapter` (ports.ts): `id`, `networks`, `actions`, `executionKind: "evm" | "asyncIntent"`, `quote(QuoteRequest): Promise<Quote>`,
+    `buildTx(BuildTxRequest): Promise<TxRequest>` (pure encoding `{target, calldata, value in tinybars}`), `exitRoute(leg, network): Promise<ExitRoute>`,
+    optional `intent.submit/status` for async venues (SODAX).
+- `src/agent/thesis/index.ts` — `compileThesis(input: CompileThesisInput, deps: {llm, catalog, clock?}): Promise<ThesisResult>`:
+  `{ok:true, thesis}` | `{ok:false, needsClarification:{questions}}` | `{ok:false, rejected:{reason}}`. Validates with `ThesisSchema` (retry then reject),
+  catalog-only assets, ≥1 kill condition, bearish inversion, default `timeAfter(horizon)` + `drawdownBelow(profile.maxDrawdownBps)`.
+- `src/agent/planner/index.ts` — `planBasket(input: PlanBasketInput, deps: {llm, catalog, venues, clock?}): Promise<BasketPlan>` = `{plan: Plan, legs: Leg[]}`.
+  Deterministic weight normalizer (`profile.caps.maxLegWeight/maxVenueWeight`, reserve), risk-dial instrument gating, `exitRoute` on every leg, step
+  `idempotencyKey = idempotencyKey(takeId, stepId)`, EVM steps `requiresSimulation: true`.
+
+### Lane B
+
+- `src/policy/index.ts`
+  - `createPolicyEngine(deps: {network, profile | () => Promise<Profile>, db?, prices?, catalog?, clock?}): PolicyEngine`
+    - `evaluate(stage: PolicyStage, ctx: PolicyContext): Promise<PolicyDecision>` — stages `preTool | postNormalize | postCore | postTool`; returns
+      `{stage, outcome: "allow"|"deny"|"needs_approval", reasons, adjustedParams?}`; never throws for a rule violation.
+    - `recordSpend(record: SpendRecord): Promise<void>` — writes `spend_records`.
+  - `createHakHooks(engine: PolicyEngine, options?: {relevantTools?, hcsTopicId?}): AbstractHook[]` — HAK v4 hooks for `Context.hooks` (§6).
+  - `compileProfileToPolicy(profile: Profile, network: Network): PolicyParams` — pure; `hash` is `hashJson` of the params, published as `POLICY_SET`.
+- `src/executor/index.ts` — `createExecutor(deps: ExecutorDeps): ExecutorPort`; `ExecutorDeps = {env, network, db, venues, policy, hcs, mirror, rpc?, events?, clock?, logger?}`.
+  - `ExecutorPort.executePlan(takeId, plan, {dryRun?, signal?, resume?}): Promise<ExecutionReport>` — DAG order, simulate every `evm` step first
+    (`mirror.callContract({estimate:true})`; the `from` account must be funded, HIP-1217), insert `executions` row by `idempotency_key` before sending,
+    compensate on failure, publish `LEG_EXECUTED` (+ `PLAN`/`TAKE_OPENED`), set take status `open`/`partial`. `dryRun` defaults to `!env.LIVE_TX`.
+  - `exitTake(takeId, reason, source: "agent"|"owner"|"rule"): Promise<ExecutionReport>` — unwinds via committed exit routes, publishes `EXIT`.
+  - `status(takeId): Promise<TakeStatusReport>`.
+- `src/router/index.ts` — `toolsForPhase(phase: ToolPhase, network: Network): ToolDescriptor[]` (§6.6 phase table; filtered by `venueAvailable`).
+- `src/tools/` — lane B's registry of custom `BaseTool` plugins (saucerswap, stader, sodax, bonzo, vault). No stub; export whatever `router` needs.
+
+### Lane C
+
+- `src/watcher/index.ts`
+  - `startWatcher(deps: {network, db, prices: PriceSource, executor: ExecutorPort, hcs, mirror?, events?, clock?, logger?}): Stoppable`
+  - `evaluateKillConditions(conditions: readonly KillCondition[], snapshot: KillSnapshot): KillEvaluation[]` — pure. Stale/missing input ⇒ `decidable:false`, never `triggered`.
+    `priceCross` uses `snapshot.prices[pair]` only if `now - publishTime <= maxPriceAgeSec`.
+- `src/agent/evidence/index.ts`
+  - `parseGraphOps(modelOutput: string): GraphOp[]` (from `<graph>` JSON in the model's own output; drop invalid ops),
+    `sanitizeUntrusted(text: string): string` (strip `<graph>`/`<node` markup),
+    `applyGraphOps(state: GraphState, ops): {state, applied, rejected}` (pure), `scoreConviction(previous, inputs: ConvictionInput[], k?): number`
+    (clamped 0..1; weight table per `FindingSourceType`), `decideAction(conviction, profile): ActionDecision`, `createGraphEvents(): GraphEvents`.
+- `src/memory/index.ts` — `getProfile(db, userId): Promise<Profile>` (default profile when none), `saveProfile(db, profile): Promise<Profile>`,
+  `remember(deps: {db, embeddings, clock?}, input: MemoryInput): Promise<Memory>`, `retrieve(deps, query: RetrieveQuery): Promise<ScoredMemory[]>`
+  (hybrid score, `valid_to IS NULL`, parts exposed). Embeddings from `Embeddings` (1536 dims); tests use `createFakeEmbeddings`.
+
+### Lane D
+
+- `src/flash/index.ts` (testnet only; `FlashDeps = {env, mirror, rpc, db?, hcs?, policy?, prices?, logger?}`)
+  - `readBonzoState(deps, account: string): Promise<BonzoAccountState>`; `planFlash(deps, request: FlashRequest): Promise<FlashPlan>`;
+    `executeFlash(deps, plan: FlashPlan, {dryRun?}): Promise<FlashRun>` (dry-run unless `LIVE_TX=1`; records `flash_runs`, publishes `FLASH_EXECUTED`).
+- `src/watcher/liquidation/index.ts` — `startLiquidationMonitor(deps: {flash, db, mirror, prices, minProfit, clock?, logger?}): Stoppable`.
+- Bonzo env: `BONZO_LENDING_POOL_TESTNET`, `BONZO_ADDRESSES_PROVIDER_TESTNET`, `BONZO_DATA_PROVIDER_TESTNET` accept 0x addresses or Hedera IDs (`toEvmAddress`).
+
+### Lane E
+
+- `src/api/index.ts` — `createApi(deps: ApiDeps): Hono`, `startApi(deps, {port?}): Promise<{port, stop()}>`;
+  `ApiDeps = {env, db, executor, events: GraphEvents, hcs, llm, mirror, logger?}` (extend as needed; integrate wires it in `src/services`).
+
+## 5. Ports (summary)
+
+`LlmClient.generateObject({schema, system, prompt, tier?: "agent"|"small", maxRetries?})` validates with zod and retries with the error fed back,
+else throws `LlmSchemaError`. `generateText(...)`. `HcsPublisher.createTakeTopic(takeId)`, `.publish(envelope, {topicId?}) → {topicId, seq, dryRun}`.
+`PriceSource.latest(pair) → PriceTick {price, confidence, publishTime (unix s), source}`, `.subscribe(pairs, onTick, onError?) → Unsubscribe`.
+`GraphEvents.publish/subscribe(takeId, handler)/replay?`. `Clock {now() ms, sleep(ms, signal?)}`. `Embeddings {dimensions, embed(texts)}`.
+`PolicyEngine`, `ExecutorPort`, `VenueAdapter` as above. Implementations of `PriceSource` (Pyth Hermes, `@pythnetwork/hermes-client`) belong to
+lane C (watcher) — the port is shared; a mock is trivial to write in tests.
+
+## 6. Hedera Agent Kit v4 API notes (for lane B)
+
+Installed: `@hashgraph/hedera-agent-kit@4.1.0` (npm latest is 4.2.0; the lockfile resolved 4.1.0), `@hashgraph/hedera-agent-kit-ai-sdk@2.0.0`,
+peer `@hiero-ledger/sdk`. Subpath exports: `/plugins` (core plugins), `/hooks`, `/policies`. Typings: `dist/esm/*.d.mts`
+(`configuration-*.d.mts` has `BaseTool`, hooks params, `Context`, `AgentMode`).
+
+- **`Context`** `{ accountId?, accountPublicKey?, mode?: AgentMode, transactionStrategy?, mirrornodeService?, hooks?: AbstractHook[] }`;
+  `Configuration` `{ tools?: string[], plugins?: Plugin[], context?: Context }`. `AgentMode`: `AUTONOMOUS` ("autonomous"), `RETURN_BYTES`, `CUSTOM_EXECUTE_TX`,
+  `CUSTOM_RETURN_BYTES`. `Plugin = { name, version?, description?, tools: (context) => Tool[] }`.
+- **AI SDK toolkit:** `new HederaAIToolkit({ client, configuration })` (from `@hashgraph/hedera-agent-kit-ai-sdk`); `.getTools()` returns
+  `{ [name]: AI-SDK Tool & { toolType } }` ready for `generateText({ tools })`. Our custom plugins go in `configuration.plugins`.
+- **`BaseTool<TParams, TNormalised>`** (abstract): `method` (the string hooks match on), `name`, `description`, `parameters: z.ZodObject`,
+  `normalizeParams(params, context, client)`, `coreAction(normalised, context, client)` (builds the tx/result; for transaction tools it forms
+  the `Transaction` without sending), optional `shouldSecondaryAction(coreResult, context)` and `secondaryAction(coreResult, client, context)`
+  (sends via the mode's strategy: `handleTransaction`/`ExecuteStrategy`/`ReturnBytesStrategy`), `outputParser`, `toolType: "query"|"transaction"|"other"`.
+  `BaseTransactionTool`/`BaseQueryTool` set `toolType`. **Execution order in `execute()`**: `preToolExecutionHook({context, rawParams, client, toolType})`
+  → `normalizeParams` → `postParamsNormalizationHook({…, normalisedParams})` → `coreAction` → `postCoreActionHook({…, coreActionResult})`
+  → `secondaryAction` (if `shouldSecondaryAction`) → `postToolExecutionHook({…, toolResult})`. Any throw is caught by `handleError`, which returns
+  `{raw:{status:"ERROR", error}, humanMessage}` — a blocked tool **returns an error result, it does not throw to the caller**.
+- **Hooks:** subclass `AbstractHook` (`name`, `description?`, `relevantTools: string[]`; `"*"` matches every tool). Override
+  `preToolExecutionHook`, `postParamsNormalizationHook`, `postCoreActionHook`, `postToolExecutionHook`, each `(params, method)`; always begin with
+  `if (!this.appliesToMethod(method)) return;`. Hooks are invoked in `context.hooks` order. Mapping to PROPOSAL §6.5 stages: pre-tool = `preTool`,
+  post-parameter-normalization = `postNormalize`, post-core-action (tx formed, not sent) = `postCore`, post-tool = `postTool`.
+- **Policies:** `AbstractPolicy extends AbstractHook` (`@hashgraph/hedera-agent-kit` root export): implement `shouldBlockPreToolExecution`,
+  `shouldBlockPostParamsNormalization`, `shouldBlockPostCoreAction`, `shouldBlockPostSecondaryAction` (return `true` to block; may be async). A block
+  throws `Action <method> blocked by policy: <name>`. Built-ins in `/policies`: `RejectToolPolicy(tools)`, `MaxRecipientsPolicy(max, tools?, strategies?)`.
+  Normalised HBAR amounts can be `Hbar | Long | number | string`; do not compare with `>` directly.
+- **Adapter plan for `createHakHooks`:** one `AbstractPolicy` subclass per stage that builds a `PolicyContext` from the hook params
+  (`rawParams`/`normalisedParams`/decoded tx) and calls `engine.evaluate(stage, ctx)`; `deny` ⇒ return `true`; `needs_approval` ⇒ block and surface a schedule
+  (approval flow is nice-to-have N7). A post-tool `AbstractHook` calls `engine.recordSpend` and publishes through **our** `HcsPublisher`.
+- **`HcsAuditTrailHook(relevantTools, hcsTopicId, loggingClient?)`** (`/hooks`) posts audit messages with `TopicMessageSubmitTransaction` itself, ignores
+  `LIVE_TX`, and throws in `RETURN_BYTES` modes. Use it only when `LIVE_TX=1`; for dry-run/mocked flows use a custom post-tool hook over `HcsPublisher`.
+  `HolAuditTrailHook` is the HOL-standard variant (not needed).
+- **Core tool names** (`/plugins`, `core*PluginToolNames`): account `transfer_hbar_tool, create_account_tool, sign_schedule_transaction_tool, schedule_delete_tool, …`;
+  token `associate_token_tool, dissociate_token_tool, transfer_fungible_token_tool, airdrop_fungible_token_tool, …`;
+  consensus `create_topic_tool, submit_topic_message_tool, …`; queries `get_hbar_balance_query_tool, get_account_token_balances_query_tool,
+  get_topic_messages_query_tool, get_transaction_record_query_tool, get_exchange_rate_tool, get_contract_info_query_tool, …`.
+- **`hak-saucerswap-plugin@2.1.1`** is a v4 plugin (`saucerswapPlugin`, `saucerswapPluginToolNames`): `saucerswap_get_swap_quote, saucerswap_swap_tokens, saucerswap_get_pools,
+  saucerswap_add_liquidity, saucerswap_remove_liquidity, saucerswap_get_farms`; tool classes extend `BaseTool`, so hooks/policies apply. Its
+  `SAUCERSWAP_TESTNET` constants match handoff.md (router `0.0.19264`, V2 `0.0.1414040`, WHBAR `0.0.15058`, SAUCE `0.0.1183558`).
+- **`@bonzofinancelabs/hak-bonzo-plugin@1.0.1` is a v3-era plugin**: its tools are plain `Tool` objects (`method, name, description, parameters, execute`),
+  not `BaseTool`s, and it pulls in the deprecated `hedera-agent-kit@3.x` and `@hashgraph/sdk`. Tools: `bonzo_market_data_tool, approve_erc20_tool,
+  bonzo_deposit_tool, bonzo_withdraw_tool, bonzo_borrow_tool, bonzo_repay_tool`. Hooks do **not** run on them. Lane B must wrap them (a `BaseTool`
+  whose `coreAction` delegates to the ABI/encoding) or reimplement on `BaseTool`; do not register the raw plugin in the agent's toolkit.
+
+## 7. Libraries and substitutions
+
+| Planned | Installed | Note |
+|---|---|---|
+| ai, @ai-sdk/anthropic | `ai@7.1.0`, `@ai-sdk/anthropic@4.0.114` | `generateObject` is deprecated in AI SDK 7; `createLlmClient` uses `generateText` with `Output.object({schema})` and passes `providerOptions.anthropic.effort` |
+| zod | `zod@3.25.76` | zod 3, not 4: HAK v4 (pins 3.25.76), the AI SDK and plugins resolve to it |
+| @hashgraph/hedera-agent-kit (v4) | `4.1.0` | lockfile resolved 4.1.0 although 4.2.0 is on npm |
+| @hashgraph/hedera-agent-kit-ai-sdk | `2.0.0` | |
+| SaucerSwap HAK plugin | `hak-saucerswap-plugin@2.1.1` | exact npm name verified; v4-compatible |
+| @bonzofinancelabs/hak-bonzo-plugin | `1.0.1` | installed as listed but **v3-style** (see §6); expect lane B to wrap or reimplement |
+| @sodax/sdk | `2.3.0` | |
+| viem | `2.58.8` | `viem/chains` has `hedera` (295) and `hederaTestnet` (296) |
+| @pythnetwork/hermes-client | `3.1.0` | |
+| pg, pgvector, pg-boss | `8.23.1`, `0.3.1`, `12.41.0` | `pgvector` is installed but the code uses `vectorToSql` literals, not its type registration |
+| hono, @hono/node-server | `4.13.23`, `2.1.11` | |
+| vitest, fast-check, @types/pg | `5.1.2`, `4.11.0`, `8.23.1` | |
+| @hiero-ledger/sdk | `2.91.0` | the Hedera SDK; `@hashgraph/sdk` is only present via the Bonzo plugin |
+
+`npm install` blocks dependency install scripts (npm 12 `allowScripts`): esbuild/protobufjs/secp256k1 postinstalls do not run; tsx and vitest work
+because esbuild ships platform binaries as optional packages.
+
+## 8. Scripts
+
+`npm run typecheck`, `test`, `db:migrate`, `contracts:build|test|halmos` (run `forge`/`halmos` in `contracts/` through `scripts/dev/with-foundry.mjs`, which
+prepends `%USERPROFILE%\.foundry\bin` and `~/.local/bin` to PATH because new PATH entries only reach new terminals), `web:build`
+(`npm --prefix web run build`), `dev` (`tsx src/services/dev.ts`, created by integrate), `report:git`, `check`, plus `setup:hcs` and `doctor`.
+For live read tests on Windows cmd: `set LIVE_READ=1&& npx vitest run src/lib`.
