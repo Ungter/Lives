@@ -16,6 +16,9 @@ remappings = [
   "halmos-cheatcodes/=lib/halmos-cheatcodes/src/",
   "hedera-forking/=lib/hedera-forking/contracts/",
 ]
+[lint]
+lint_on_build = false
+
 [profile.default.fuzz]
 runs = 512
 
