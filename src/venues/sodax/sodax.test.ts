@@ -151,6 +151,17 @@ describe("SODAX adapter", () => {
     expect(live.gateway.submitted).toHaveLength(1);
   });
 
+  it("honours params.idempotencyKey: a retried submit returns the first intent and sends nothing new", async () => {
+    const live = adapter({ live: true });
+    const req: BuildTxRequest = { network: "mainnet", action: "swap", account: ACCOUNT, params: { idempotencyKey: "0xtake:step1" } };
+    const first = await live.adapter.intent!.submit(req);
+    const again = await live.adapter.intent!.submit(req);
+    expect(again).toEqual(first);
+    expect(live.gateway.submitted).toHaveLength(1);
+    await live.adapter.intent!.submit({ ...req, params: { idempotencyKey: "0xtake:step2" } });
+    expect(live.gateway.submitted).toHaveLength(2);
+  });
+
   it("the default gateway has no wallet: even LIVE_TX=1 cannot submit", async () => {
     const env = parseEnv({ LIVE_TX: "1" });
     const gateway = createSdkSodaxGateway(env, { sdk: { swaps: { getQuote: vi.fn(), getStatus: vi.fn() } } });

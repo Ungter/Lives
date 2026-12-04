@@ -71,6 +71,8 @@ export function remoteLabel(symbol: string, chain: string): string {
 export function createSodaxAdapter(deps: VenueDeps): VenueAdapter {
   const clock = clockOf(deps);
   const gateway: SodaxGateway = deps.sodax ?? createSdkSodaxGateway(deps.env);
+  /** idempotencyKey -> first submission (in flight or done). */
+  const submitted = new Map<string, Promise<{ intentId: string }>>();
 
   const assertMainnet = (network: string): void => {
     if (network !== "mainnet") throw new VenueUnavailableError(VENUE, network as "testnet", "SODAX is mainnet only");
@@ -223,8 +225,18 @@ export function createSodaxAdapter(deps: VenueDeps): VenueAdapter {
       async submit(request: BuildTxRequest): Promise<{ intentId: string }> {
         const req = BuildTxRequestSchema.parse(request);
         assertMainnet(req.network);
-        if (!deps.env.LIVE_TX) throw new LiveTxDisabledError(VENUE, "SODAX intent submission");
-        return gateway.submit(req);
+          if (!deps.env.LIVE_TX) throw new LiveTxDisabledError(VENUE, "SODAX intent submission");
+          // Idempotent per executor step: a retried submit with the same key returns the first intent instead of creating another.
+          const key = typeof req.params?.idempotencyKey === "string" ? req.params.idempotencyKey : undefined;
+          if (key) {
+            const known = submitted.get(key);
+            if (known) return known;
+            const pending = gateway.submit(req);
+            submitted.set(key, pending);
+            pending.catch(() => submitted.delete(key));
+            return pending;
+          }
+          return gateway.submit(req);
       },
       status(intentId: string) {
         return gateway.status(intentId);
