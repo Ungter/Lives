@@ -202,6 +202,7 @@ export function decodeCalldata(target: string, data: Hex): DecodedCall | undefin
     }
     case "multicall/1": {
       let first = true;
+      const subs: DecodedCall[] = [];
       call.riskReducing = true;
       call.isApproval = true;
       for (const inner of arr(args[0])) {
@@ -213,7 +214,11 @@ export function decodeCalldata(target: string, data: Hex): DecodedCall | undefin
           first = false;
         }
         merge(call, sub);
+          subs.push(sub);
       }
+      // "Swap for HBAR": exactInput pays the router itself and unwrapWHBAR in the same multicall pays the HBAR out (and is checked
+      // like any recipient). Without that unwrap the router would keep the funds, so the router stays a (disallowed) recipient then.
+      if (subs.some((s) => s.functionName === "unwrapWHBAR")) call.recipients = call.recipients.filter((r) => r !== token);
       break;
     }
     case "refundETH/0":

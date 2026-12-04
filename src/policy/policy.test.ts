@@ -328,6 +328,19 @@ describe("postCore: decoded transaction", () => {
     expect(d?.riskReducing).toBe(false);
     expect(decodeCalldata(FIXTURE_ROUTER, "0x12345678")).toBeUndefined();
   });
+  it("swap-for-HBAR multicall: the router as intermediate recipient is dropped only when unwrapWHBAR pays out", () => {
+    const path = `0x${usdc.slice(2)}000bb8${sauce.slice(2)}` as `0x${string}`;
+    const toRouter = encodeFunctionData({
+      abi: KNOWN_ABI,
+      functionName: "exactInput",
+      args: [{ path, recipient: FIXTURE_ROUTER as `0x${string}`, deadline: 1n, amountIn: 7n, amountOutMinimum: 3n }],
+    });
+    const unwrap = encodeFunctionData({ abi: KNOWN_ABI, functionName: "unwrapWHBAR", args: [3n, FIXTURE_VAULT as `0x${string}`] });
+    const withUnwrap = decodeCalldata(FIXTURE_ROUTER, encodeFunctionData({ abi: KNOWN_ABI, functionName: "multicall", args: [[toRouter, unwrap]] }));
+    expect(withUnwrap?.recipients).toEqual([FIXTURE_VAULT.toLowerCase()]);
+    const withoutUnwrap = decodeCalldata(FIXTURE_ROUTER, encodeFunctionData({ abi: KNOWN_ABI, functionName: "multicall", args: [[toRouter]] }));
+    expect(withoutUnwrap?.recipients).toEqual([FIXTURE_ROUTER.toLowerCase()]);
+  });
 });
 
 describe("postTool", () => {
