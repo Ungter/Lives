@@ -345,9 +345,9 @@ contract FlashExecutor is IFlashLoanReceiver {
     /// @dev Leverage (collateral / equity) must not exceed `maxBps`; a position with no equity fails.
     function _enforceLeverage(address user, uint256 maxBps) internal view virtual {
         (uint256 collateral, uint256 debt,,,,) = LENDING_POOL.getUserAccountData(user);
-        if (debt >= collateral) revert LeverageTooHigh(type(uint256).max, maxBps);
-        uint256 leverage = FlashMath.leverageBps(collateral, debt);
-        if (leverage > maxBps) revert LeverageTooHigh(leverage, maxBps);
+        if (!FlashMath.leverageWithin(collateral, debt, maxBps)) {
+            revert LeverageTooHigh(debt >= collateral ? type(uint256).max : FlashMath.leverageBps(collateral, debt), maxBps);
+        }
     }
 
     function _enforceMinOut(uint256 out, uint256 minOut) internal view virtual {
@@ -426,7 +426,7 @@ contract FlashExecutor is IFlashLoanReceiver {
         return IERC20(token).balanceOf(address(this));
     }
 
-    function _sweep(address token, address to) internal {
+    function _sweep(address token, address to) internal virtual {
         uint256 balance = _balance(token);
         if (balance > 0) token.safeTransfer(to, balance);
     }

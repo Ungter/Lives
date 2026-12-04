@@ -9,6 +9,8 @@ evm_version = "cancun"
 optimizer = true
 optimizer_runs = 200
 via_ir = false
+# Halmos cannot execute vm.deployCode, which forge's dynamic test linking substitutes for `new Contract` in tests.
+dynamic_test_linking = false
 # Hedera's JSON-RPC relay and fork tests need a stable fs layout.
 fs_permissions = [{ access = "read", path = "./" }]
 remappings = [

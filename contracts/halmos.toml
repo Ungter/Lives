@@ -1,0 +1,9 @@
+# Halmos symbolic tests for FlashExecutor. Run from contracts/: `halmos` (npm run contracts:halmos from the repo root).
+# Default selects check_* only. See test/halmos/FlashExecutor.halmos.t.sol for the vacuity (reach_) and broken-variant runs.
+[global]
+function = "^check_"
+# Strategies have no data-dependent loops; the only loops are the two small ones below (setup is not under Halmos).
+loop = 4
+# Per-query solver limits in ms (0 = unlimited). Branching queries stay short so path exploration is quick.
+solver-timeout-branching = 3000
+solver-timeout-assertion = 180000
