@@ -188,7 +188,7 @@ None of this has been done; each item needs an operator.
 1. Set `LIVE_TX=1` for a single run of `npm run dev`; fund the testnet operator (done: ~999 HBAR) and keep takes small.
 2. Deploy the flash executor (`contracts/script/DeployFlashExecutor.s.sol`, see `contracts/README.md`), set `FLASH_EXECUTOR_TESTNET`,
    seed the Bonzo testnet reserves (wrap HBAR → WHBAR → deposit; USDC), grant `approveDelegation` on the variable debt token, open the
-   borrower's position, then set `LIQUIDATION_MONITOR=1`.
+   borrower's position, then set `LIQUIDATION_MONITOR=1`. **Blocked** until Bonzo's testnet oracle prices its reserves (see Known gaps).
 3. Optional: add HBAR/USD to the `PYTH_API_KEY` grants for streaming HBAR prices; until then HBAR/USD comes from Chainlink (`npm run doctor`
    lists which feeds the key reads).
 4. Mainnet (SODAX, Stader, real SaucerSwap prices) only with a small float and a wallet-bound SODAX gateway.
@@ -211,6 +211,11 @@ None of this has been done; each item needs an operator.
   `/contracts/call` (HTTP 429): use a private mirror or RPC endpoint for mainnet.
 - **Bonzo:** the HAK Bonzo plugin is v3-era (no hooks), so `src/tools/bonzo.ts` reimplements the pool calls. Supply and repay need an ERC-20
   approve step in the plan. Health factors are read for the operator account only.
+- **Bonzo testnet oracle:** the AaveOracle has no asset sources and its Supra fallback has no assets, so every price read reverts with
+  `UnsupportedAsset()` and all six reserves are empty. Borrowing, liquidations and health factors of accounts with collateral revert; only
+  deposits, withdrawals without debt and mode-0 flash loans work. That blocks the borrower position, the leverage loop and live liquidations
+  on testnet. `test_fork_oracleCannotPriceAnyReserve` tracks it (it fails once Bonzo prices the reserves), and
+  `test_fork_chainlinkSourcesPriceTheReserves` shows the fix: point the oracle at Chainlink's Hedera testnet feeds (owner only, so a fork or Bonzo).
 - **Flash:** `FlashExecutor` is not deployed; `check_ceilDiv_isCeiling` is proven only below 2^24 (fuzz-covered above); only some `reach_*` /
   `checkBroken_*` Halmos functions were run (commands in `contracts/README.md`).
 - **Identity and approval:** one dev user; no HashPack or X OAuth binding; owner approval is an API-level flag, `ownerSig` is checked for presence,
