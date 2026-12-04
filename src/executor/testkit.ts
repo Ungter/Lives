@@ -142,7 +142,7 @@ export function fakeAdapter(id: VenueId = "saucerswap_v1", kind: "evm" | "asyncI
   const a: FakeAdapter = {
     id,
     networks,
-    actions: ["swap", "unstake", "withdraw", "stake", "bridge"],
+    actions: ["swap", "unstake", "withdraw", "stake", "bridge", "supply", "borrow", "repay", "addLiquidity", "removeLiquidity"],
     executionKind: kind,
     quotes: [],
     built: [],
