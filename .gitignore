@@ -1,0 +1,20 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# dependencies and build output
+node_modules/
+pdf/
+.next/
+dist/
+out/
+
+# foundry (lib/ is kept: forge install adds dependencies there as git submodules)
+cache/
+broadcast/
+
+# tooling and OS
+.empryo/
+.DS_Store
+Thumbs.db

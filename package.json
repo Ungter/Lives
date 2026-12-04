@@ -1,0 +1,20 @@
+{
+  "name": "lives",
+  "private": true,
+  "type": "module",
+  "description": "Living Takes: Hedera DeFi agent prototype",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "setup:hcs": "tsx scripts/setup/create-hcs-topic.ts"
+  },
+  "dependencies": {
+    "@hiero-ledger/sdk": "^2.91.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
