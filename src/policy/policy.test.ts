@@ -338,8 +338,8 @@ describe("postTool", () => {
     const { engine } = setup({}, { hcs });
     await engine.evaluate("postTool", swapCtx({ usdValue: 40, takeId: "0xaa", assets: ["USDC"], result: result() }));
     expect(await engine.remainingDailyUsd()).toBe(460);
-    expect(hcs.ofType("POLICY_SET")).toHaveLength(1);
-    expect(hcs.ofType("POLICY_SET")[0]?.body).toMatchObject({ kind: "tool_audit", tool: "saucerswap_swap_tool", outcome: "success", usd: 40 });
+    expect(hcs.ofType("TOOL_AUDIT")).toHaveLength(1);
+    expect(hcs.ofType("TOOL_AUDIT")[0]?.body).toMatchObject({ kind: "tool_audit", tool: "saucerswap_swap_tool", outcome: "success", usd: 40 });
   });
   it("does not record failed, dry-run or already-recorded executions", async () => {
     const hcs = createMockHcsPublisher();
@@ -349,7 +349,7 @@ describe("postTool", () => {
     await engine.evaluate("postTool", swapCtx({ usdValue: 40, result: result({ spendRecorded: true }) }));
     expect(await engine.remainingDailyUsd()).toBe(500);
     // dry-run publishes nothing; the failed and the pre-recorded call are audited
-    expect(hcs.ofType("POLICY_SET")).toHaveLength(2);
+    expect(hcs.ofType("TOOL_AUDIT")).toHaveLength(2);
   });
   it("does not count exits as spend", async () => {
     const { engine } = setup();

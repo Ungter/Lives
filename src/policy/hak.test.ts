@@ -100,7 +100,7 @@ describe("createHakHooks on the real HAK tool pipeline", () => {
     expect(tool.ran).toEqual(["normalize", "core", "send"]);
     expect(out.raw.status).toBe("SUCCESS");
     expect(await engine.remainingDailyUsd()).toBe(480);
-    expect(hcs.ofType("POLICY_SET")[0]?.body).toMatchObject({ kind: "tool_audit", tool: "saucerswap_swap_tool", outcome: "success" });
+    expect(hcs.ofType("TOOL_AUDIT")[0]?.body).toMatchObject({ kind: "tool_audit", tool: "saucerswap_swap_tool", outcome: "success" });
   });
 
   it("a denied pre-tool policy blocks the tool before it does anything", async () => {

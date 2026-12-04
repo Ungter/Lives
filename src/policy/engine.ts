@@ -43,7 +43,7 @@ export interface PolicyEngineDeps {
   prices?: PriceSource;
   catalog?: Catalog;
   clock?: Clock;
-  /** Audit trail: postTool publishes a POLICY_SET-typed `tool_audit` envelope here (never in dry-run). */
+  /** Audit trail: postTool publishes a TOOL_AUDIT envelope here (never in dry-run). */
   hcs?: HcsPublisher;
   /** EVM addresses (or Hedera IDs) of contracts the agent may call or approve. Omitted: the target allowlist is not enforced. */
   allowedContracts?: readonly string[];
@@ -392,7 +392,7 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
       try {
         await deps.hcs.publish(
           buildEnvelope({
-            type: "POLICY_SET",
+            type: "TOOL_AUDIT",
             takeId: ctx.takeId,
             ts: clock.now(),
             refs: txId ? { txs: [txId] } : undefined,

@@ -175,7 +175,7 @@ describe("swap tool through the HAK pipeline with policy hooks", () => {
     expect(t.adapter.built[0]?.account).toBe(OPERATOR_ADDRESS);
     // post-tool hook audited but did not record spend again (the executor records it)
     expect(await t.engine.remainingDailyUsd()).toBe(500);
-    expect(t.hcs.ofType("POLICY_SET")).toHaveLength(1);
+    expect(t.hcs.ofType("TOOL_AUDIT")).toHaveLength(1);
   });
 
   it("the same call twice has the same idempotency key; a new requestId changes it", async () => {

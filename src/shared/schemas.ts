@@ -421,6 +421,8 @@ export type GraphEvent = z.infer<typeof GraphEventSchema>;
 export const HcsMessageTypeSchema = z.enum([
   "IDENTITY",
   "POLICY_SET",
+  /** Post-tool audit of one agent tool call (HAK hook), separate from the policy set itself. */
+  "TOOL_AUDIT",
   "TAKE_OPENED",
   "THESIS",
   "PLAN",
@@ -759,6 +761,8 @@ export const FlashRequestSchema = z.object({
   maxLeverage: z.number().positive().optional(),
   slippageBps: z.number().int().min(0).max(10_000).default(100),
   takeId: z.string().optional(),
+  /** Liquidation target (0x address or Hedera account ID); from the liquidation monitor. */
+  borrower: z.string().min(1).optional(),
 });
 export type FlashRequest = z.infer<typeof FlashRequestSchema>;
 
