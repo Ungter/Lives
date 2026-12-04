@@ -18,8 +18,9 @@ broadcast/
 .empryo/
 .DS_Store
 Thumbs.db
- 
-# test output and local scratch 
-coverage/ 
-*.tsbuildinfo 
-.tmp/ 
+
+# test output and local scratch
+coverage/
+*.tsbuildinfo
+.tmp/
+
