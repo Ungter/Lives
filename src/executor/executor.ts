@@ -1,0 +1,1073 @@
+// Execution engine (PROPOSAL 6.4): DAG order, policy at every stage, simulation before every EVM step, idempotent sends,
+// saga compensation, receipt accounting, exits through committed routes. Dry-run unless env.LIVE_TX and dryRun is not true.
+import { z } from "zod";
+import { operatorFor } from "../config/env.js";
+import { buildEnvelope } from "../hcs/envelope.js";
+import { systemClock } from "../lib/clock.js";
+import { createLogger } from "../lib/log.js";
+import { toEvmAddress } from "../lib/rpc.js";
+import { TOOL_NAMES, toolNameForStep } from "../router/index.js";
+import type { ExecutePlanOptions } from "../shared/ports.js";
+import type { VenueAdapter } from "../shared/ports.js";
+import {
+  AmountSchema,
+  ExecutionReportSchema,
+  HederaIdSchema,
+  PlanSchema,
+  QuoteSchema,
+  StepResultSchema,
+  TakeStatusReportSchema,
+  TxRequestSchema,
+  type ExecutionReport,
+  type ExitSource,
+  type HcsMessageType,
+  type JsonObject,
+  type JsonValue,
+  type Leg,
+  type Plan,
+  type PlanStep,
+  type PolicyContext,
+  type PolicyStage,
+  type Quote,
+  type StepResult,
+  type TakeStatus,
+  type TakeStatusReport,
+  type TxRequest,
+} from "../shared/schemas.js";
+import { COST_USD_MICROS, accountingFromResult, addAmounts, amountsFromQuote, heldAmount, type Amounts } from "./accounting.js";
+import { groupSteps, orderSteps } from "./dag.js";
+import { createLedger, txIdAgeSec, type ExecutionRow } from "./ledger.js";
+import { oracleMinOut, usdValueOf, type PricingDeps } from "./pricing.js";
+import { SendUncertainError, createSdkSender, evmAddressOfAccount } from "./sender.js";
+import { loadLegs, loadTake, setTakeStatus, updateLeg, upsertLegs } from "./store.js";
+import type { ExecutorDeps, ExecutorHandle, NativeAction, PollOptions, SendResult, TxSender } from "./types.js";
+
+export const EXIT_USD_MICROS = "exitUsdMicros";
+/** A transaction ID older than this (validStart + 120 s duration + margin) that is not on the mirror node never executed. */
+const TX_EXPIRY_SEC = 180;
+const MAX_GAS = 15_000_000;
+const DEFAULT_GAS = 1_500_000;
+
+interface RunEnv {
+  takeId: string;
+  dryRun: boolean;
+  signal?: AbortSignal;
+  /** Risk-reducing run (exit, trim, compensation unwind): exempt from caps, uses the monitor phase. */
+  exit: boolean;
+  actor: "agent" | "owner";
+}
+
+const NativeAssociate = z.object({ accountId: HederaIdSchema.optional(), tokenIds: z.array(HederaIdSchema).min(1) });
+const NativeTransfer = z.object({ to: HederaIdSchema, tokenId: HederaIdSchema.optional(), amount: AmountSchema });
+const NativeMessage = z.object({ topicId: HederaIdSchema, message: z.string().min(1) });
+const ReceiptAmounts = z.record(AmountSchema);
+
+const str = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
+const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const compact = (o: Record<string, JsonValue | undefined>): JsonObject =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as JsonObject;
+
+const EXIT_ACTION: Record<string, string> = {
+  stake: "unstake",
+  supply: "withdraw",
+  addLiquidity: "removeLiquidity",
+  borrow: "repay",
+};
+
+const isDone = (s: StepResult | undefined): boolean => s?.status === "settled" || s?.status === "simulated";
+
+export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
+  const { env, network, db, policy, hcs, mirror } = deps;
+  const clock = deps.clock ?? systemClock;
+  const logger = deps.logger ?? createLogger("executor");
+  const ledger = createLedger(db);
+  const poll: PollOptions = { intervalMs: 2_000, maxIntervalMs: 15_000, timeoutMs: 10 * 60_000, ...deps.poll };
+  const pricing: PricingDeps = { prices: deps.prices, catalog: deps.catalog, nowMs: () => clock.now() };
+  let sender: TxSender | undefined = deps.sender;
+  const getSender = (): TxSender => (sender ??= createSdkSender(env, network, mirror));
+
+  /** Serializes operations on one take inside this process (cross-process safety comes from the ledger's lock + compare-and-set). */
+  const locks = new Map<string, Promise<unknown>>();
+  function withTakeLock<T>(takeId: string, fn: () => Promise<T>): Promise<T> {
+    const previous = locks.get(takeId) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(fn);
+    const tail = run.catch(() => undefined);
+    locks.set(takeId, tail);
+    void tail.then(() => {
+      if (locks.get(takeId) === tail) locks.delete(takeId);
+    });
+    return run;
+  }
+
+  // --- configuration helpers ---------------------------------------------------------------------------------------------
+
+  const effectiveDryRun = (requested?: boolean): boolean => !env.LIVE_TX || requested === true;
+  const publishEnabled = (dryRun: boolean): boolean => !dryRun || !env.LIVE_TX;
+  const payerId = (): string | undefined => deps.sender?.accountId ?? operatorFor(env, network)?.accountId;
+  const accountAddress = (): string | undefined => {
+    if (deps.account) return toEvmAddress(deps.account);
+    const id = payerId();
+    return id ? evmAddressOfAccount(id) : undefined;
+  };
+  const watched = (): readonly string[] => deps.accounts ?? (payerId() ? [payerId()!] : []);
+  const resolveAsset = (ref: string): string => {
+    if (deps.resolveAsset) return deps.resolveAsset(ref);
+    if (ref === "HBAR") return ref;
+    return deps.catalog?.assets.find((a) => a.tokenIds[network] === ref)?.id ?? ref;
+  };
+  const adapterFor = (venue: string): VenueAdapter | undefined =>
+    deps.venues.find((v) => v.id === venue && v.networks.includes(network));
+
+  // --- HCS / events ------------------------------------------------------------------------------------------------------
+
+  async function publish(
+    log: ExecutionReport["hcs"],
+    dryRun: boolean,
+    type: HcsMessageType,
+    takeId: string,
+    body: JsonObject,
+    extra: { hashOf?: Record<string, unknown>; txs?: string[] } = {},
+  ): Promise<void> {
+    if (!publishEnabled(dryRun)) return;
+    try {
+      await hcs.createTakeTopic(takeId);
+      const envelope = buildEnvelope({
+        type,
+        takeId,
+        ts: clock.now(),
+        hashOf: extra.hashOf,
+        refs: extra.txs && extra.txs.length > 0 ? { txs: extra.txs } : undefined,
+        body: { ...body, dryRun },
+      });
+      const res = await hcs.publish(envelope);
+      log.push({ type, topicId: res.topicId, seq: res.seq });
+      deps.events?.publish(takeId, { kind: "hcs", takeId, ts: new Date(clock.now()).toISOString(), type, topicId: res.topicId, seq: res.seq });
+    } catch (err) {
+      logger.warn("hcs publish failed", { type, takeId, error: msg(err) });
+    }
+  }
+
+  function emitStatus(takeId: string, status: TakeStatus): void {
+    deps.events?.publish(takeId, { kind: "take_status", takeId, ts: new Date(clock.now()).toISOString(), status });
+  }
+
+  // --- policy ------------------------------------------------------------------------------------------------------------
+
+  function policyCtx(step: PlanStep, env_: RunEnv, extra: { tx?: TxRequest; quote?: Quote } = {}): PolicyContext {
+    const p = step.params;
+    const isTransfer = step.kind === "native" && step.action === "transfer";
+    const assetIn = isTransfer ? (str(p.tokenId) ?? "HBAR") : str(p.assetIn);
+    const assetOut = str(p.assetOut);
+    const asset = str(p.asset);
+    const assets = [assetIn, assetOut, asset].filter((x): x is string => x !== undefined);
+    let slippage = num(p.slippageBps);
+    const q = extra.quote;
+    if (slippage === undefined && q) {
+      const out = BigInt(q.amountOut);
+      slippage = out > 0n ? Number(((out - BigInt(q.minAmountOut)) * 10_000n) / out) : undefined;
+    }
+    const ctx: PolicyContext = {
+      network,
+      phase: env_.exit ? "monitor" : "execute",
+      takeId: env_.takeId,
+      venue: step.venue,
+      action: step.action,
+      actor: env_.actor,
+      params: compact({
+        assetIn,
+        assetOut,
+        amountIn: isTransfer ? str(p.amount) : str(p.amountIn),
+        recipients: isTransfer && str(p.to) ? [str(p.to)!] : undefined,
+        slippageBps: slippage,
+        priceImpactBps: num(p.priceImpactBps) ?? q?.priceImpactBps,
+        leverage: num(p.leverage),
+        exit: env_.exit ? true : undefined,
+      }),
+    };
+    const toolName = env_.exit ? TOOL_NAMES.vaultExit : toolNameForStep(step.venue, step.action);
+    if (toolName) ctx.toolName = toolName;
+    if (assets.length > 0) ctx.assets = assets;
+    if (step.usdValue !== undefined) ctx.usdValue = step.usdValue;
+    if (slippage !== undefined) ctx.slippageBps = slippage;
+    if (extra.tx) ctx.tx = extra.tx;
+    return ctx;
+  }
+
+  /** Returns an error message when the stage does not allow the step, else undefined. */
+  async function gate(stage: PolicyStage, ctx: PolicyContext): Promise<string | undefined> {
+    const d = await policy.evaluate(stage, ctx);
+    if (d.outcome === "allow") return undefined;
+    const why = d.reasons
+      .filter((r) => r.severity !== "info")
+      .map((r) => `${r.rule}: ${r.message}`)
+      .join("; ");
+    return `${d.outcome === "deny" ? "policy_denied" : "needs_approval"}(${stage}): ${why}`;
+  }
+
+  // --- building blocks ---------------------------------------------------------------------------------------------------
+
+  function parseNative(step: PlanStep): NativeAction {
+    const p = step.params;
+    switch (step.action) {
+      case "associate": {
+        const v = NativeAssociate.parse(p);
+        const accountId = v.accountId ?? payerId();
+        if (!accountId) throw new Error("associate needs accountId (no operator configured)");
+        return { kind: "associate", accountId, tokenIds: v.tokenIds };
+      }
+      case "transfer": {
+        const v = NativeTransfer.parse(p);
+        return v.tokenId
+          ? { kind: "transferToken", to: v.to, tokenId: v.tokenId, amount: v.amount }
+          : { kind: "transferHbar", to: v.to, tinybars: v.amount };
+      }
+      case "submitMessage":
+        return { kind: "submitMessage", ...NativeMessage.parse(p) };
+      default:
+        throw new Error(`unsupported native action ${step.action}`);
+    }
+  }
+
+  async function resolveQuote(step: PlanStep, adapter: VenueAdapter | undefined): Promise<Quote | undefined> {
+    const p = step.params;
+    const given = QuoteSchema.safeParse(p.quote);
+    const needsQuote = p.needsQuote === true;
+    if (given.success && !needsQuote) return given.data;
+    if (!needsQuote) return undefined;
+    if (!adapter) throw new Error(`no venue adapter for ${step.venue} on ${network}`);
+    const assetIn = str(p.assetIn);
+    const amountIn = str(p.amountIn);
+    const assetOut = str(p.assetOut);
+    if (!assetIn || !amountIn) throw new Error("quote needs assetIn and amountIn");
+    const slippageBps = num(p.slippageBps) ?? 100;
+    const quote = await adapter.quote({
+      network,
+      action: step.action,
+      assetIn,
+      assetOut,
+      amountIn,
+      slippageBps,
+      params: p.exitRoute && typeof p.exitRoute === "object" && !Array.isArray(p.exitRoute) ? { exitRoute: p.exitRoute } : undefined,
+    });
+    if (deps.oracleMinOut !== false && p.exit === true && assetOut) {
+      const floor = await oracleMinOut(pricing, assetIn, assetOut, BigInt(amountIn), slippageBps);
+      if (floor !== undefined) return { ...quote, minAmountOut: floor.toString() };
+    }
+    return quote;
+  }
+
+  async function buildEvm(step: PlanStep, quote: Quote | undefined): Promise<TxRequest> {
+    const direct = TxRequestSchema.safeParse(step.params.tx);
+    if (direct.success) return direct.data;
+    const adapter = adapterFor(step.venue);
+    if (!adapter) throw new Error(`no venue adapter for ${step.venue} on ${network}`);
+    const account = accountAddress();
+    if (!account) throw new Error("no sender account configured (set HEDERA_<NETWORK>_OPERATOR_ID or ExecutorDeps.account)");
+    return TxRequestSchema.parse(await adapter.buildTx({ network, action: step.action, account, quote, params: step.params }));
+  }
+
+  /** Mirror-node simulation with a funded `from` (HIP-1217). A failed simulation aborts the step. */
+  async function simulate(tx: TxRequest): Promise<{ ok: true; gas: number } | { ok: false; error: string }> {
+    const from = accountAddress();
+    if (!from) return { ok: false, error: "simulation_failed: no funded sender account configured (HIP-1217)" };
+    try {
+      const r = await mirror.callContract({ from, to: tx.target, data: tx.calldata, value: BigInt(tx.value), estimate: true });
+      if (!r.ok) return { ok: false, error: `simulation_failed: ${r.error}${r.detail ? ` (${r.detail})` : ""}` };
+      const estimate = r.gasEstimate !== undefined ? Number(r.gasEstimate) : 0;
+      return { ok: true, gas: estimate > 0 ? estimate : DEFAULT_GAS };
+    } catch (err) {
+      return { ok: false, error: `simulation_error: ${msg(err)}` };
+    }
+  }
+
+  const bufferedGas = (estimate: number): number => Math.min(MAX_GAS, Math.ceil(estimate * (deps.gasBuffer ?? 1.2)));
+
+  function rowToResult(row: ExecutionRow): StepResult {
+    const amounts = ReceiptAmounts.safeParse(row.receipt?.amounts);
+    return StepResultSchema.parse({
+      stepId: row.stepId,
+      status: row.status,
+      txId: row.txId,
+      dryRun: row.dryRun,
+      error: row.error,
+      amounts: amounts.success ? amounts.data : undefined,
+      receipt: row.receipt,
+    });
+  }
+
+  async function failStep(step: PlanStep, env_: RunEnv, error: string): Promise<StepResult> {
+    await ledger.update(step.idempotencyKey, { status: "failed", error, dryRun: env_.dryRun });
+    return StepResultSchema.parse({ stepId: step.id, status: "failed", dryRun: env_.dryRun, error });
+  }
+
+  async function afterSettle(step: PlanStep, env_: RunEnv, txId: string | undefined): Promise<void> {
+    try {
+      const assetIn = str(step.params.assetIn);
+      if (!env_.exit && step.usdValue !== undefined && step.usdValue > 0) {
+        await policy.recordSpend({ takeId: env_.takeId, usd: step.usdValue, asset: assetIn, kind: "trade", txId });
+      }
+      await policy.evaluate("postTool", {
+        ...policyCtx(step, env_),
+        result: compact({ status: "SUCCESS", txId, spendRecorded: true }),
+      });
+    } catch (err) {
+      logger.warn("post-send bookkeeping failed", { step: step.id, error: msg(err) });
+    }
+  }
+
+  function simulatedAmounts(step: PlanStep, quote: Quote | undefined, native: NativeAction | undefined): Amounts {
+    if (native?.kind === "transferHbar") return { "out:HBAR": native.tinybars };
+    if (native?.kind === "transferToken") return { [`out:${resolveAsset(native.tokenId)}`]: native.amount };
+    const q = quote ?? QuoteSchema.safeParse(step.params.quote).data;
+    return amountsFromQuote(q as unknown as JsonObject | undefined);
+  }
+
+  async function settleSend(step: PlanStep, env_: RunEnv, sent: SendResult): Promise<StepResult> {
+    const amounts = accountingFromResult(sent, watched(), payerId(), resolveAsset);
+    const receipt: JsonObject = { txStatus: sent.status, amounts, ...(sent.receipt ?? {}) };
+    if (!sent.success) {
+      const error = `tx_failed: ${sent.status}`;
+      await ledger.update(step.idempotencyKey, { status: "failed", txId: sent.txId, receipt, error });
+      return StepResultSchema.parse({ stepId: step.id, status: "failed", txId: sent.txId, dryRun: false, error, amounts, receipt });
+    }
+    await ledger.update(step.idempotencyKey, { status: "settled", txId: sent.txId, receipt });
+    await afterSettle(step, env_, sent.txId);
+    return StepResultSchema.parse({ stepId: step.id, status: "settled", txId: sent.txId, dryRun: false, amounts, receipt });
+  }
+
+  async function uncertain(step: PlanStep, txId: string | undefined, err: unknown): Promise<StepResult> {
+    const error = `send_uncertain: ${msg(err)}`;
+    await ledger.update(step.idempotencyKey, { status: "submitted", error });
+    return StepResultSchema.parse({ stepId: step.id, status: "submitted", txId, dryRun: false, error });
+  }
+
+  async function existing(step: PlanStep, fallbackError: string): Promise<StepResult> {
+    const row = await ledger.get(step.idempotencyKey);
+    return row ? rowToResult(row) : StepResultSchema.parse({ stepId: step.id, status: "failed", dryRun: false, error: fallbackError });
+  }
+
+  // --- step execution ----------------------------------------------------------------------------------------------------
+
+  async function runStep(step: PlanStep, env_: RunEnv): Promise<StepResult> {
+    if (!step.idempotencyKey) {
+      return StepResultSchema.parse({ stepId: step.id, status: "failed", dryRun: env_.dryRun, error: "step has no idempotency key; refusing to run" });
+    }
+    const claim = await ledger.claim({ takeId: env_.takeId, stepId: step.id, key: step.idempotencyKey, kind: step.kind, dryRun: env_.dryRun });
+    if (claim.action === "reuse") return rowToResult(claim.row);
+    if (claim.action === "reconcile") return reconcile(step, env_, claim.row);
+    try {
+      return await execute(step, env_);
+    } catch (err) {
+      logger.error("step crashed", { step: step.id, error: msg(err) });
+      return failStep(step, env_, `internal_error: ${msg(err)}`);
+    }
+  }
+
+  async function execute(step: PlanStep, env_: RunEnv): Promise<StepResult> {
+    const fail = (error: string) => failStep(step, env_, error);
+    const pre = await gate("preTool", policyCtx(step, env_));
+    if (pre) return fail(pre);
+
+    let quote: Quote | undefined;
+    let tx: TxRequest | undefined;
+    let native: NativeAction | undefined;
+    const adapter = adapterFor(step.venue);
+    try {
+      if (step.kind === "native") native = parseNative(step);
+      else if (step.kind === "evm") {
+        quote = await resolveQuote(step, adapter);
+        tx = await buildEvm(step, quote);
+      } else {
+        if (!adapter?.intent) return fail(`build_failed: venue ${step.venue} has no async intent API on ${network}`);
+        quote = await resolveQuote(step, adapter);
+      }
+    } catch (err) {
+      return fail(`build_failed: ${msg(err)}`);
+    }
+
+    const ctx = policyCtx(step, env_, { tx, quote });
+    const normalized = await gate("postNormalize", ctx);
+    if (normalized) return fail(normalized);
+    const core = await gate("postCore", ctx);
+    if (core) return fail(core);
+
+    let gas = DEFAULT_GAS;
+    if (tx) {
+      const sim = await simulate(tx);
+      if (!sim.ok) return fail(sim.error);
+      gas = sim.gas;
+    }
+
+    if (env_.dryRun) {
+      const amounts = simulatedAmounts(step, quote, native);
+      const receipt: JsonObject = compact({ dryRun: true, simulated: tx !== undefined, gasEstimate: tx ? gas : undefined, amounts });
+      await ledger.update(step.idempotencyKey, { status: "simulated", receipt, dryRun: true });
+      return StepResultSchema.parse({ stepId: step.id, status: "simulated", dryRun: true, amounts, receipt });
+    }
+
+    const live = getSender();
+    if (step.kind === "asyncIntent") return runIntent(step, env_, adapter!, quote);
+
+    const txId = live.newTransactionId();
+    const claimed = await ledger.markSubmitted(step.idempotencyKey, txId);
+    if (!claimed) return existing(step, "lost the idempotency race and no row exists");
+    try {
+      const sent = tx
+        ? await live.sendEvm(tx, { gas: bufferedGas(gas), transactionId: txId })
+        : await live.sendNative(native!, { transactionId: txId });
+      return await settleSend(step, env_, sent);
+    } catch (err) {
+      return uncertain(step, txId, err);
+    }
+  }
+
+  async function runIntent(step: PlanStep, env_: RunEnv, adapter: VenueAdapter, quote: Quote | undefined): Promise<StepResult> {
+    const account = accountAddress();
+    if (!account) return failStep(step, env_, "build_failed: no sender account configured");
+    const claimed = await ledger.markSubmitted(step.idempotencyKey, undefined, { phase: "submitting" });
+    if (!claimed) return existing(step, "lost the idempotency race and no row exists");
+    let intentId: string;
+    try {
+      const submitted = await adapter.intent!.submit({
+        network,
+        action: step.action,
+        account: account as `0x${string}`,
+        quote,
+        params: { ...step.params, idempotencyKey: step.idempotencyKey },
+      });
+      intentId = submitted.intentId;
+    } catch (err) {
+      return failStep(step, env_, `intent_submit_failed: ${msg(err)}`);
+    }
+    await ledger.update(step.idempotencyKey, { status: "submitted", receipt: { phase: "polling", intentId } });
+    return pollIntent(step, env_, adapter, intentId, quote);
+  }
+
+  async function pollIntent(step: PlanStep, env_: RunEnv, adapter: VenueAdapter, intentId: string, quote: Quote | undefined): Promise<StepResult> {
+    const deadline = clock.now() + poll.timeoutMs;
+    let interval = poll.intervalMs;
+    for (;;) {
+      let status: Awaited<ReturnType<NonNullable<VenueAdapter["intent"]>["status"]>> | undefined;
+      try {
+        status = await adapter.intent!.status(intentId);
+      } catch (err) {
+        logger.warn("intent status poll failed", { intentId, error: msg(err) });
+      }
+      if (status?.state === "settled") {
+        // Intents have no Hedera receipt: amounts fall back to the quote floor and say so.
+        const amounts = amountsFromQuote(quote as unknown as JsonObject | undefined);
+        const receipt: JsonObject = compact({ intentId, txHashes: status.txHashes, amounts, amountsSource: "quote" });
+        const txId = status.txHashes?.[0];
+        await ledger.update(step.idempotencyKey, { status: "settled", txId, receipt });
+        await afterSettle(step, env_, txId);
+        return StepResultSchema.parse({ stepId: step.id, status: "settled", txId, dryRun: false, amounts, receipt });
+      }
+      if (status?.state === "failed") {
+        const error = `intent_failed: ${status.detail ?? "unknown"}`;
+        await ledger.update(step.idempotencyKey, { status: "failed", receipt: { intentId }, error });
+        return StepResultSchema.parse({ stepId: step.id, status: "failed", dryRun: false, error, receipt: { intentId } });
+      }
+      if (clock.now() >= deadline || env_.signal?.aborted) {
+        const error = `intent_pending: ${intentId} not settled yet`;
+        await ledger.update(step.idempotencyKey, { status: "submitted", receipt: { phase: "polling", intentId }, error });
+        return StepResultSchema.parse({ stepId: step.id, status: "submitted", dryRun: false, error, receipt: { intentId } });
+      }
+      try {
+        await clock.sleep(interval, env_.signal);
+      } catch {
+        // aborted: the next iteration returns the pending result
+      }
+      interval = Math.min(interval * 2, poll.maxIntervalMs);
+    }
+  }
+
+  /** A submitted step whose outcome is unknown: look it up, never send again. */
+  async function reconcile(step: PlanStep, env_: RunEnv, row: ExecutionRow): Promise<StepResult> {
+    if (step.kind === "asyncIntent") {
+      const intentId = str(row.receipt?.intentId);
+      const adapter = adapterFor(step.venue);
+      if (!intentId || !adapter?.intent) {
+        return StepResultSchema.parse({
+          stepId: step.id,
+          status: "submitted",
+          dryRun: false,
+          error: "intent submission state unknown; refusing to resubmit (reconcile manually)",
+        });
+      }
+      return pollIntent(step, env_, adapter, intentId, QuoteSchema.safeParse(step.params.quote).data);
+    }
+    if (!row.txId) return rowToResult(row);
+    let found: SendResult | undefined;
+    try {
+      found = await getSender().lookup(row.txId);
+    } catch (err) {
+      logger.warn("reconcile lookup failed", { txId: row.txId, error: msg(err) });
+      return rowToResult(row);
+    }
+    if (found) return settleSend(step, env_, found);
+    const age = txIdAgeSec(row.txId, clock.now());
+    if (age !== undefined && age > TX_EXPIRY_SEC) {
+      // The transaction ID expired without reaching consensus: it provably never executed, so one fresh attempt is safe.
+      await ledger.resetToPending(step.idempotencyKey);
+      try {
+        return await execute(step, env_);
+      } catch (err) {
+        return failStep(step, env_, `internal_error: ${msg(err)}`);
+      }
+    }
+    return rowToResult(row);
+  }
+
+  /** Several independent native steps as one atomic HIP-551 batch. */
+  async function runNativeBatch(steps: readonly PlanStep[], env_: RunEnv): Promise<StepResult[]> {
+    const live = getSender();
+    const results = new Map<string, StepResult>();
+    const todo: { step: PlanStep; action: NativeAction }[] = [];
+    for (const step of steps) {
+      const claim = await ledger.claim({ takeId: env_.takeId, stepId: step.id, key: step.idempotencyKey, kind: step.kind, dryRun: false });
+      if (claim.action === "reuse") results.set(step.id, rowToResult(claim.row));
+      else if (claim.action === "reconcile") results.set(step.id, await reconcile(step, env_, claim.row));
+      else {
+        try {
+          const pre = await gate("preTool", policyCtx(step, env_));
+          const action = parseNative(step);
+          const ctx = policyCtx(step, env_);
+          const stage = pre ?? (await gate("postNormalize", ctx)) ?? (await gate("postCore", ctx));
+          if (stage) results.set(step.id, await failStep(step, env_, stage));
+          else todo.push({ step, action });
+        } catch (err) {
+          results.set(step.id, await failStep(step, env_, `build_failed: ${msg(err)}`));
+        }
+      }
+    }
+    const blocked = [...results.values()].find((r) => r.status === "failed" || r.status === "submitted");
+    if (blocked && todo.length > 0) {
+      for (const t of todo) results.set(t.step.id, await failStep(t.step, env_, `batch_aborted: step ${blocked.stepId} cannot run`));
+    } else if (todo.length > 0) {
+      const txId = live.newTransactionId();
+      const winners: typeof todo = [];
+      for (const t of todo) {
+        if (await ledger.markSubmitted(t.step.idempotencyKey, txId)) winners.push(t);
+        else results.set(t.step.id, await existing(t.step, "lost the idempotency race"));
+      }
+      if (winners.length > 0) {
+        try {
+          const sent = await live.sendNativeBatch!(winners.map((w) => w.action), { transactionId: txId });
+          for (const w of winners) results.set(w.step.id, await settleSend(w.step, env_, sent));
+        } catch (err) {
+          for (const w of winners) results.set(w.step.id, await uncertain(w.step, txId, err));
+        }
+      }
+    }
+    return steps.map((s) => results.get(s.id)!);
+  }
+
+  // --- unwinding (compensation, exit, trim) ------------------------------------------------------------------------------
+
+  function unwindStep(args: {
+    takeId: string;
+    id: string;
+    key: string;
+    venue: PlanStep["venue"];
+    action: string;
+    legId?: string;
+    params: JsonObject;
+  }): PlanStep {
+    const adapter = adapterFor(args.venue);
+    return {
+      id: args.id,
+      kind: adapter?.executionKind ?? "evm",
+      venue: args.venue,
+      action: args.action,
+      params: { ...args.params, needsQuote: true, exit: true },
+      dependsOn: [],
+      preconditions: [],
+      compensation: { action: "none", description: "unwind steps are not compensated", params: {} },
+      requiresSimulation: true,
+      idempotencyKey: args.key,
+      legId: args.legId,
+    };
+  }
+
+  /** Default compensation: swap what a settled step acquired back to USDC through the step's (or a swap-capable) venue. */
+  async function defaultUnwind(step: PlanStep, res: StepResult, env_: RunEnv): Promise<{ ok: boolean; detail?: string }> {
+    if (env_.dryRun) return { ok: true, detail: "planned (dry run)" };
+    const acquired = Object.entries(res.amounts ?? {})
+      .filter(([k]) => k.startsWith("in:"))
+      .map(([k, v]) => ({ asset: k.slice(3), amount: BigInt(v) }))
+      .filter((a) => a.asset !== "USDC" && a.asset !== "HBAR" && a.amount > 0n);
+    if (acquired.length === 0) return { ok: true, detail: "nothing to unwind" };
+    const cp = step.compensation.params;
+    const venue = (str(cp.venue) as PlanStep["venue"] | undefined) ?? (adapterFor(step.venue)?.actions.includes("swap") ? step.venue : deps.venues.find((v) => v.actions.includes("swap"))?.id);
+    if (!venue) return { ok: false, detail: "no swap-capable venue to reroute through" };
+    for (const a of acquired) {
+      const s = unwindStep({
+        takeId: env_.takeId,
+        id: `${step.id}:comp:${a.asset}`,
+        key: `${step.idempotencyKey}:comp:${a.asset}`,
+        venue,
+        action: "swap",
+        legId: step.legId,
+        params: { assetIn: a.asset, assetOut: "USDC", amountIn: a.amount.toString(), slippageBps: num(cp.maxSlippageBps) ?? 100 },
+      });
+      const r = await runStep(s, { ...env_, exit: true });
+      if (r.status !== "settled") return { ok: false, detail: r.error ?? r.status };
+    }
+    return { ok: true };
+  }
+
+  interface SagaOutcome {
+    compensated: string[];
+    kept: string[];
+    compensationFailed: string[];
+  }
+
+  /** Runs the compensations of completed steps in reverse order. Funds that are not unwound stay as cash in the vault. */
+  async function compensate(done: readonly PlanStep[], results: Map<string, StepResult>, env_: RunEnv): Promise<SagaOutcome> {
+    const outcome: SagaOutcome = { compensated: [], kept: [], compensationFailed: [] };
+    for (const step of [...done].reverse()) {
+      const res = results.get(step.id);
+      if (!res || !isDone(res)) continue;
+      const action = step.compensation.action;
+      if (action === "none") continue;
+      const custom = deps.compensators?.[action];
+      let ok: boolean;
+      let detail: string | undefined;
+      if (custom) {
+        try {
+          ({ ok, detail } = await custom({ takeId: env_.takeId, step, result: res, dryRun: env_.dryRun }));
+        } catch (err) {
+          ok = false;
+          detail = msg(err);
+        }
+      } else if (action === "rerouteToUsdc" || action === "unwind") {
+        ({ ok, detail } = await defaultUnwind(step, res, env_));
+      } else {
+        outcome.kept.push(step.id);
+        continue;
+      }
+      if (ok) {
+        outcome.compensated.push(step.id);
+        results.set(step.id, { ...res, status: "compensated" });
+        await ledger.update(step.idempotencyKey, { status: "compensated", error: null }).catch(() => undefined);
+      } else {
+        outcome.compensationFailed.push(step.id);
+        logger.warn("compensation failed", { step: step.id, detail });
+      }
+    }
+    return outcome;
+  }
+
+  // --- legs --------------------------------------------------------------------------------------------------------------
+
+  async function recordLegAmounts(legAmounts: Map<string, Amounts>, step: PlanStep, res: StepResult, env_: RunEnv): Promise<void> {
+    if (!step.legId || res.status !== "settled" || env_.dryRun) return;
+    let costUsd: number | undefined = 0;
+    for (const [k, v] of Object.entries(res.amounts ?? {})) {
+      if (!k.startsWith("out:")) continue;
+      const usd = await usdValueOf(pricing, k.slice(4), BigInt(v));
+      costUsd = usd === undefined || costUsd === undefined ? undefined : costUsd + usd;
+    }
+    const cost = costUsd ?? step.usdValue ?? 0;
+    const delta: Amounts = { ...(res.amounts ?? {}), [COST_USD_MICROS]: String(Math.round(cost * 1_000_000)) };
+    const merged = addAmounts(legAmounts.get(step.legId), delta);
+    legAmounts.set(step.legId, merged);
+    await updateLeg(db, env_.takeId, step.legId, { status: "executing", entryAmounts: merged });
+  }
+
+  // --- reports -----------------------------------------------------------------------------------------------------------
+
+  function report(takeId: string, status: TakeStatus, steps: StepResult[], dryRun: boolean, log: ExecutionReport["hcs"]): ExecutionReport {
+    return ExecutionReportSchema.parse({ takeId, status, steps, dryRun, hcs: log });
+  }
+
+  async function publishLeg(log: ExecutionReport["hcs"], env_: RunEnv, step: PlanStep, res: StepResult): Promise<void> {
+    await publish(
+      log,
+      env_.dryRun,
+      "LEG_EXECUTED",
+      env_.takeId,
+      compact({
+        stepId: step.id,
+        legId: step.legId,
+        status: res.status === "settled" || res.status === "simulated" ? "settled" : res.status === "failed" ? "failed" : "partial",
+        txId: res.txId,
+        amounts: res.amounts,
+        error: res.error,
+      }),
+      { txs: res.txId ? [res.txId] : undefined },
+    );
+  }
+
+  // --- executePlan -------------------------------------------------------------------------------------------------------
+
+  /** Build and policy-check every step that still has to run, before anything is sent, so a deny never leaves a half-done plan. */
+  async function preflight(ordered: readonly PlanStep[], env_: RunEnv): Promise<{ step: PlanStep; error: string } | undefined> {
+    for (const step of ordered) {
+      const row = await ledger.get(step.idempotencyKey);
+      if (row && (row.status === "settled" || row.status === "compensated")) continue;
+      const pre = await gate("preTool", policyCtx(step, env_));
+      if (pre) return { step, error: pre };
+      try {
+        let quote: Quote | undefined;
+        let tx: TxRequest | undefined;
+        if (step.kind === "native") parseNative(step);
+        else if (step.kind === "evm") {
+          quote = await resolveQuote(step, adapterFor(step.venue));
+          tx = await buildEvm(step, quote);
+        } else if (!adapterFor(step.venue)?.intent) return { step, error: `build_failed: venue ${step.venue} has no async intent API on ${network}` };
+        else quote = QuoteSchema.safeParse(step.params.quote).data;
+        const ctx = policyCtx(step, env_, { tx, quote });
+        const error = (await gate("postNormalize", ctx)) ?? (await gate("postCore", ctx));
+        if (error) return { step, error };
+      } catch (err) {
+        return { step, error: `build_failed: ${msg(err)}` };
+      }
+    }
+    return undefined;
+  }
+
+  async function executePlanLocked(takeId: string, planInput: Plan, options: ExecutePlanOptions = {}): Promise<ExecutionReport> {
+    const plan = PlanSchema.parse(planInput);
+    if (plan.takeId !== takeId) throw new Error(`plan is for take ${plan.takeId}, not ${takeId}`);
+    if (plan.network !== network) throw new Error(`plan is for ${plan.network} but the executor is bound to ${network}`);
+    const ordered = orderSteps(plan.steps);
+    const dryRun = effectiveDryRun(options.dryRun);
+    const env_: RunEnv = { takeId, dryRun, signal: options.signal, exit: false, actor: "agent" };
+    const take = await loadTake(db, takeId);
+    if (take.status === "closed" || take.status === "expired") throw new Error(`take ${takeId} is ${take.status}; refusing to execute a plan`);
+
+    const log: ExecutionReport["hcs"] = [];
+    if (!options.resume) {
+      await publish(log, dryRun, "PLAN", takeId, { steps: plan.steps.length, notionalUsd: plan.notionalUsd }, { hashOf: { plan } });
+    }
+
+    const blocked = await preflight(ordered, env_);
+    if (blocked) {
+      const approval = blocked.error.startsWith("needs_approval");
+      const steps = ordered.map((s) =>
+        StepResultSchema.parse({
+          stepId: s.id,
+          status: "skipped",
+          dryRun,
+          error: s.id === blocked.step.id ? blocked.error : `not run: step ${blocked.step.id} was blocked before execution`,
+        }),
+      );
+      const status: TakeStatus = approval ? "armed" : "rejected";
+      if (!dryRun && !approval) await setTakeStatus(db, takeId, status);
+      if (!dryRun && !approval) emitStatus(takeId, status);
+      return report(takeId, status, steps, dryRun, log);
+    }
+
+    const legAmounts = new Map<string, Amounts>();
+    for (const leg of await loadLegs(db, takeId)) legAmounts.set(leg.id, { ...(leg.entryAmounts ?? {}) });
+
+    let batching = false;
+    if (!dryRun) {
+      try {
+        batching = typeof getSender().sendNativeBatch === "function";
+      } catch (err) {
+        logger.warn("no live sender available", { error: msg(err) });
+      }
+    }
+    const results = new Map<string, StepResult>();
+    let failure: StepResult | undefined;
+    let unresolved: StepResult | undefined;
+    const completed: PlanStep[] = [];
+
+    for (const group of groupSteps(ordered, batching)) {
+      if (options.signal?.aborted) {
+        failure = StepResultSchema.parse({ stepId: group[0]!.id, status: "skipped", dryRun, error: "aborted by caller" });
+        results.set(group[0]!.id, failure);
+        break;
+      }
+      let outs: StepResult[];
+      try {
+        outs = group.length > 1 ? await runNativeBatch(group, env_) : [await runStep(group[0]!, env_)];
+      } catch (err) {
+        // Infrastructure failure (database, sender): fail closed on the first step of the group.
+        outs = group.map((s, i) =>
+          StepResultSchema.parse({ stepId: s.id, status: i === 0 ? "failed" : "skipped", dryRun, error: `internal_error: ${msg(err)}` }),
+        );
+      }
+      for (const [i, out] of outs.entries()) {
+        const step = group[i]!;
+        results.set(step.id, out);
+        await publishLeg(log, env_, step, out);
+        if (isDone(out)) {
+          completed.push(step);
+          await recordLegAmounts(legAmounts, step, out, env_);
+        }
+      }
+      failure = outs.find((o) => o.status === "failed");
+      unresolved = outs.find((o) => o.status === "submitted");
+      if (failure || unresolved) break;
+    }
+
+    const stopped = failure ?? unresolved;
+    let status: TakeStatus = "open";
+    let saga: SagaOutcome | undefined;
+    if (stopped) {
+      // A step still "submitted" may yet settle, so nothing is unwound; a failed step triggers the compensations in reverse.
+      saga = failure ? await compensate(completed, results, env_) : { compensated: [], kept: [], compensationFailed: [] };
+      const stillHeld = completed.some((s) => {
+        const r = results.get(s.id);
+        return isDone(r) && s.compensation.action !== "none";
+      });
+      status = stillHeld || unresolved || (saga?.compensationFailed.length ?? 0) > 0 ? "partial" : "rejected";
+      await publish(
+        log,
+        dryRun,
+        "LEG_EXECUTED",
+        takeId,
+        compact({
+          stepId: stopped.stepId,
+          legId: ordered.find((s) => s.id === stopped.stepId)?.legId,
+          status: "partial",
+          error: stopped.error,
+          failedStep: stopped.stepId,
+          compensated: saga.compensated,
+          keptAsCash: saga.kept,
+          compensationFailed: saga.compensationFailed,
+          unresolved: unresolved ? unresolved.stepId : undefined,
+        }),
+      );
+    } else {
+      await publish(log, dryRun, "TAKE_OPENED", takeId, { status: "open", steps: plan.steps.length, notionalUsd: plan.notionalUsd }, { hashOf: { plan } });
+    }
+
+    if (!dryRun) {
+      await finalizeLegs(takeId, ordered, results, legAmounts);
+      await setTakeStatus(db, takeId, status);
+      emitStatus(takeId, status);
+    }
+    const steps = ordered.map(
+      (s) => results.get(s.id) ?? StepResultSchema.parse({ stepId: s.id, status: "skipped", dryRun, error: "not executed" }),
+    );
+    return report(takeId, status, steps, dryRun, log);
+  }
+
+  async function finalizeLegs(takeId: string, ordered: readonly PlanStep[], results: Map<string, StepResult>, legAmounts: Map<string, Amounts>): Promise<void> {
+    const legIds = [...new Set(ordered.map((s) => s.legId).filter((x): x is string => x !== undefined))];
+    for (const legId of legIds) {
+      const rs = ordered.filter((s) => s.legId === legId).map((s) => results.get(s.id));
+      let status: Leg["status"] = "planned";
+      if (rs.every((r) => r?.status === "settled")) status = "open";
+      else if (rs.some((r) => r?.status === "failed" || r?.status === "compensated")) status = "failed";
+      else if (rs.some((r) => r !== undefined)) status = "executing";
+      await updateLeg(db, takeId, legId, { status, entryAmounts: legAmounts.get(legId) });
+    }
+  }
+
+  // --- exit / trim -------------------------------------------------------------------------------------------------------
+
+  /** First unused (or safely re-runnable) key: a step that failed on chain is final, so a retry takes a new suffix. */
+  async function freshKey(base: string): Promise<string> {
+    for (let n = 0; n < 50; n++) {
+      const key = n === 0 ? base : `${base}:r${n}`;
+      const row = await ledger.get(key);
+      if (!row || !(row.status === "failed" && row.txId)) return key;
+    }
+    throw new Error(`too many failed attempts for ${base}`);
+  }
+
+  interface Unwound {
+    legId: string;
+    result: StepResult;
+    /** False when the step was already settled by an earlier call (its bookkeeping must not be applied twice). */
+    fresh: boolean;
+  }
+
+  async function unwindLegs(
+    takeId: string,
+    legs: readonly Leg[],
+    pctBps: number,
+    keyBase: (leg: Leg) => string,
+    env_: RunEnv,
+  ): Promise<Unwound[]> {
+    const out: Unwound[] = [];
+    for (const leg of legs) {
+      const stepId = `${keyBase(leg).slice(takeId.length + 1)}`;
+      const held = heldAmount(leg.entryAmounts, leg.asset);
+      const route = leg.exitRoute;
+      const amount = (held * BigInt(pctBps)) / 10_000n;
+      if (amount === 0n) {
+        out.push({ legId: leg.id, fresh: false, result: StepResultSchema.parse({ stepId, status: "skipped", dryRun: env_.dryRun, error: "nothing held" }) });
+        continue;
+      }
+      if (!route) {
+        out.push({
+          legId: leg.id,
+          fresh: false,
+          result: StepResultSchema.parse({ stepId, status: "failed", dryRun: env_.dryRun, error: "no committed exit route for this leg" }),
+        });
+        continue;
+      }
+      const assetOut = route.assets[route.assets.length - 1]!;
+      const key = await freshKey(keyBase(leg));
+      const step = unwindStep({
+        takeId,
+        id: key.slice(takeId.length + 1),
+        key,
+        venue: route.venue,
+        action: EXIT_ACTION[leg.action] ?? "swap",
+        legId: leg.id,
+        params: compact({
+          assetIn: leg.asset,
+          assetOut: assetOut === leg.asset ? undefined : assetOut,
+          amountIn: amount.toString(),
+          slippageBps: route.maxSlippageBps,
+          exitRoute: route as unknown as JsonObject,
+        }),
+      });
+      const before = await ledger.get(key);
+      out.push({ legId: leg.id, fresh: before?.status !== "settled", result: await runStep(step, env_) });
+    }
+    return out;
+  }
+
+  /** Bookkeeping after settled unwinds: proceeds, remaining holding and cost basis (trim) or leg status exited (full exit). */
+  async function closeOut(takeId: string, legs: readonly Leg[], done: readonly Unwound[], full: boolean): Promise<void> {
+    for (const { legId, result, fresh } of done) {
+      if (result.status !== "settled") continue;
+      const leg = legs.find((l) => l.id === legId);
+      if (!leg) continue;
+      // A trim already applied by an earlier call must not shrink the holding twice; a full exit is idempotent (it sets, not adds).
+      if (!full && !fresh) continue;
+      let proceeds: number | undefined = 0;
+      for (const [k, v] of Object.entries(result.amounts ?? {})) {
+        if (!k.startsWith("in:")) continue;
+        const usd = await usdValueOf(pricing, k.slice(3), BigInt(v));
+        proceeds = usd === undefined || proceeds === undefined ? undefined : proceeds + usd;
+      }
+      const proceedsMicros = proceeds === undefined ? undefined : Math.round(proceeds * 1_000_000);
+      const previous = BigInt(leg.entryAmounts?.[EXIT_USD_MICROS] ?? "0");
+      let entry: Amounts = { ...(leg.entryAmounts ?? {}) };
+      if (proceedsMicros !== undefined) entry[EXIT_USD_MICROS] = (full ? BigInt(proceedsMicros) : previous + BigInt(proceedsMicros)).toString();
+      const sold = BigInt(result.amounts?.[`out:${leg.asset}`] ?? "0");
+      const held = heldAmount(leg.entryAmounts, leg.asset);
+      if (!full && sold > 0n && held > 0n) {
+        const remaining = held > sold ? held - sold : 0n;
+        const holdKey = BigInt(leg.entryAmounts?.[`in:${leg.asset}`] ?? "0") > 0n ? `in:${leg.asset}` : `out:${leg.asset}`;
+        const cost = Number(leg.entryAmounts?.[COST_USD_MICROS] ?? "0");
+        entry = { ...entry, [holdKey]: remaining.toString(), [COST_USD_MICROS]: String(Math.round((cost * Number(remaining)) / Number(held))) };
+      }
+      await updateLeg(db, takeId, legId, { status: full ? "exited" : undefined, entryAmounts: entry });
+    }
+  }
+
+  const exitOrTrim = (takeId: string, reason: string, source: ExitSource, pct: number, keyBase: (leg: Leg) => string): Promise<ExecutionReport> =>
+    withTakeLock(takeId, () => exitOrTrimLocked(takeId, reason, source, pct, keyBase));
+
+  async function exitOrTrimLocked(
+    takeId: string,
+    reason: string,
+    source: ExitSource,
+    pct: number,
+    keyBase: (leg: Leg) => string,
+  ): Promise<ExecutionReport> {
+    const dryRun = effectiveDryRun();
+    const take = await loadTake(db, takeId);
+    const env_: RunEnv = { takeId, dryRun, exit: true, actor: source === "owner" ? "owner" : "agent" };
+    const log: ExecutionReport["hcs"] = [];
+    const rows = await ledger.forTake(takeId);
+    const exitSteps = rows.filter((r) => r.stepId.startsWith("exit:") || r.stepId.startsWith("trim:")).map(rowToResult);
+    if (pct >= 100 && take.status === "closed") return report(takeId, "closed", exitSteps, dryRun, log);
+
+    const legs = (await loadLegs(db, takeId)).filter((l) => l.status !== "exited" && l.status !== "planned");
+    const bps = Math.round(Math.min(100, Math.max(0, pct)) * 100);
+    const done = await unwindLegs(takeId, legs, bps, keyBase, env_);
+    const steps = done.map((d) => d.result);
+    const failed = steps.filter((s) => s.status === "failed" || s.status === "submitted");
+    const full = pct >= 100;
+    let status: TakeStatus = take.status;
+    if (full) status = failed.length === 0 ? "closed" : "partial";
+    if (!dryRun) {
+      await closeOut(takeId, legs, done, full);
+      await setTakeStatus(db, takeId, status);
+      emitStatus(takeId, status);
+    }
+    await publish(
+      log,
+      dryRun,
+      full ? "EXIT" : "TRIM",
+      takeId,
+      compact({
+        reason,
+        source,
+        pct,
+        status,
+        failed: failed.length > 0 ? failed.map((f) => f.stepId) : undefined,
+        txIds: steps.flatMap((s) => (s.txId ? [s.txId] : [])),
+      }),
+      { txs: steps.flatMap((s) => (s.txId ? [s.txId] : [])) },
+    );
+    return report(takeId, full ? status : take.status, steps, dryRun, log);
+  }
+
+  // --- status / mark to market -------------------------------------------------------------------------------------------
+
+  async function markToMarket(legs: readonly Leg[]): Promise<number | undefined> {
+    let pnl = 0;
+    let any = false;
+    for (const leg of legs) {
+      const entry = leg.entryAmounts;
+      if (!entry || entry[COST_USD_MICROS] === undefined) continue;
+      const cost = Number(entry[COST_USD_MICROS]) / 1_000_000;
+      let value: number | undefined;
+      if (leg.status === "exited") {
+        value = entry[EXIT_USD_MICROS] !== undefined ? Number(entry[EXIT_USD_MICROS]) / 1_000_000 : undefined;
+      } else {
+        const held = heldAmount(entry, leg.asset);
+        value = await usdValueOf(pricing, leg.asset, held);
+        if (value === undefined) value = await quoteValue(leg, held);
+      }
+      if (value === undefined) return undefined;
+      pnl += value - cost;
+      any = true;
+    }
+    return any ? pnl : undefined;
+  }
+
+  /** Venue-quote fallback when the oracle has no fresh price: value the holding by quoting it into USDC. */
+  async function quoteValue(leg: Leg, held: bigint): Promise<number | undefined> {
+    const adapter = adapterFor(leg.venue) ?? deps.venues.find((v) => v.actions.includes("swap"));
+    if (!adapter || held === 0n) return held === 0n ? 0 : undefined;
+    try {
+      const q = await adapter.quote({ network, action: "swap", assetIn: leg.asset, assetOut: "USDC", amountIn: held.toString() });
+      const dec = deps.catalog?.assets.find((a) => a.id === "USDC")?.decimals ?? 6;
+      return Number(q.amountOut) / 10 ** dec;
+    } catch {
+      return undefined;
+    }
+  }
+
+  return {
+    executePlan: (takeId, plan, options) => withTakeLock(takeId, () => executePlanLocked(takeId, plan, options)),
+
+    exitTake: (takeId, reason, source) => exitOrTrim(takeId, reason, source, 100, (leg) => `${takeId}:exit:${leg.id}`),
+
+    trimTake(takeId, pct, reason, requestId) {
+      if (!(pct > 0 && pct <= 100)) throw new RangeError("trim percentage must be in (0, 100]");
+      return exitOrTrim(takeId, reason, "agent", pct, (leg) => `${takeId}:trim:${requestId}:${leg.id}`);
+    },
+
+    async status(takeId): Promise<TakeStatusReport> {
+      const take = await loadTake(db, takeId);
+      const legs = await loadLegs(db, takeId);
+      const rows = await ledger.forTake(takeId);
+      return TakeStatusReportSchema.parse({
+        takeId,
+        status: take.status,
+        legs,
+        steps: rows.map(rowToResult),
+        pnlUsd: await markToMarket(legs),
+        hcsTopic: take.hcsTopic,
+        updatedAt: take.updatedAt,
+      });
+    },
+
+    upsertLegs: (takeId, legs) => upsertLegs(db, takeId, legs),
+  };
+}
