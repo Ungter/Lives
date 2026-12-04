@@ -2,10 +2,15 @@ import { describe, expect, it } from "vitest";
 import { HermesClient } from "@pythnetwork/hermes-client";
 import { PYTH_FEED_IDS, feedIdFor, pairsForFeed } from "./feeds.js";
 import { loadEnv } from "../config/env.js";
-import { createPythPriceSource, pythOptionsFromEnv, feedToTick, scalePythValue, type HermesLike, type ParsedFeed } from "./pyth.js";
+import { NotEntitledError, createPythPriceSource, notEntitledFeed, pythOptionsFromEnv, feedToTick, scalePythValue, type HermesLike, type ParsedFeed } from "./pyth.js";
+import { isPairUnavailable } from "./sources.js";
 import type { PriceTick } from "../shared/schemas.js";
 
 const HBAR = PYTH_FEED_IDS["HBAR/USD"]!;
+const BTC = PYTH_FEED_IDS["BTC/USD"]!;
+/** The error HermesClient throws when one requested feed is outside the key's grants (body as Hermes sends it). */
+const notEntitled = (id: string) =>
+  new Error(`HTTP error! status: 403, body: Not entitled: feed ${id} (no grant accepts this feed (asset type 'crypto', instrument type 'spot'))`);
 const feed = (id: string, price: string, publish: number, expo = -8, conf = "100000"): ParsedFeed => ({
   id,
   price: { price, conf, expo, publish_time: publish },
@@ -138,13 +143,54 @@ describe("createPythPriceSource", () => {
     const errors: Error[] = [];
     const unsub = createPythPriceSource({ hermes: fakeHermes() }).subscribe(["SAUCE/USD"], () => undefined, (e) => errors.push(e));
     expect(errors[0]?.message).toMatch(/SAUCE\/USD/);
+    expect(isPairUnavailable(errors[0])).toBe(true);
     unsub();
+  });
+
+  it("parses the feed out of a Hermes not-entitled error", () => {
+    expect(notEntitledFeed(notEntitled(`0x${HBAR.toUpperCase()}`))).toBe(HBAR);
+    expect(notEntitledFeed(new Error("HTTP error! status: 401"))).toBeUndefined();
+  });
+
+  it("drops feeds the key is not entitled to and keeps streaming the rest", async () => {
+    const base = fakeHermes([feed(BTC, "4500000000000", 500)]);
+    const opened: string[][] = [];
+    const deny = (ids: readonly string[]) => {
+      if (ids.includes(HBAR)) throw notEntitled(HBAR);
+    };
+    const hermes: HermesLike = {
+      latest: async (ids) => (deny(ids), base.latest(ids)),
+      openStream: async (ids, handlers) => (opened.push([...ids]), deny(ids), base.openStream(ids, handlers)),
+    };
+    const source = createPythPriceSource({ hermes, pollIntervalMs: 5, reconnectBaseMs: 5 });
+    const ticks: PriceTick[] = [];
+    const errors: Error[] = [];
+    const unsub = source.subscribe(["HBAR/USD", "WHBAR/USD", "BTC/USD"], (t) => ticks.push(t), (e) => errors.push(e));
+    await until(() => ticks.length === 1 && opened.length === 1);
+    expect(opened[0]).toEqual([BTC]); // the stream opens with the entitled feeds only
+    expect(errors.every((e) => e instanceof NotEntitledError)).toBe(true);
+    expect(errors.map((e) => (e as NotEntitledError).pair).sort()).toEqual(["HBAR/USD", "WHBAR/USD"]);
+    base.streams[0]!.push([feed(BTC, "4510000000000", 501)]);
+    expect(ticks.map((t) => [t.pair, t.publishTime])).toEqual([
+      ["BTC/USD", 500],
+      ["BTC/USD", 501],
+    ]);
+    // Known-denied feeds fail fast without another Hermes round trip.
+    const calls = base.latestCalls;
+    await expect(source.latest("HBAR/USD")).rejects.toBeInstanceOf(NotEntitledError);
+    expect(base.latestCalls).toBe(calls);
+    unsub();
+  });
+
+  it("latest learns a denied feed from the 403", async () => {
+    const hermes: HermesLike = { latest: async () => Promise.reject(notEntitled(HBAR)), openStream: () => Promise.reject(new Error("unused")) };
+    await expect(createPythPriceSource({ hermes }).latest("HBAR/USD")).rejects.toBeInstanceOf(NotEntitledError);
   });
 });
 
 // Live read-only check of the feed-id map against Hermes: LIVE_READ=1
 describe.skipIf(!process.env.LIVE_READ)("Hermes live read", () => {
-  it("every mapped feed id exists and HBAR/USD returns a fresh positive price", async () => {
+  it("every mapped feed id exists; entitled feeds return fresh prices, the rest NotEntitledError", async () => {
     const client = new HermesClient("https://hermes.pyth.network");
     const feeds = await client.getPriceFeeds({ assetType: "crypto" });
     const byId = new Map(feeds.map((f) => [f.id, f.attributes.symbol]));
@@ -155,14 +201,23 @@ describe.skipIf(!process.env.LIVE_READ)("Hermes live read", () => {
     } catch {
       // no .env
     }
-    // A key without a crypto entitlement gets 403 "Not entitled": the feed map was verified above, the price read is skipped.
-    try {
-      const tick = await createPythPriceSource(pythOptionsFromEnv(loadEnv())).latest("HBAR/USD");
-      expect(tick.price).toBeGreaterThan(0);
-      expect(Date.now() / 1000 - tick.publishTime).toBeLessThan(300);
-    } catch (err) {
-      if (!/status: 40[13]/.test(String(err))) throw err;
-      console.warn(`Hermes price read not entitled for this key: ${String(err).slice(0, 120)}`);
+    const env = loadEnv();
+    if (!env.PYTH_API_KEY) return;
+    // Grants are per market (403 "Not entitled" for the rest), so each pair is either a fresh price or NotEntitledError.
+    const source = createPythPriceSource(pythOptionsFromEnv(env));
+    const entitled: string[] = [];
+    const denied: string[] = [];
+    for (const pair of Object.keys(PYTH_FEED_IDS)) {
+      try {
+        const tick = await source.latest(pair);
+        expect(tick.price, pair).toBeGreaterThan(0);
+        expect(Date.now() / 1000 - tick.publishTime, pair).toBeLessThan(300);
+        entitled.push(pair);
+      } catch (err) {
+        if (!(err instanceof NotEntitledError)) throw err;
+        denied.push(pair);
+      }
     }
-  });
+    console.info(`Pyth entitled: ${entitled.join(", ") || "none"}; not entitled: ${denied.join(", ") || "none"}`);
+  }, 60_000);
 });

@@ -1,4 +1,6 @@
 // Pyth Hermes PriceSource: SSE streaming with reconnect + backoff, and a polling fallback while the stream is down.
+// Hermes grants are per market: a feed outside the key's grants is dropped on its first 403 and reported as NotEntitledError,
+// so a fallback chain (sources.ts) can serve that pair from another source while the entitled feeds keep streaming.
 import { HermesClient } from "@pythnetwork/hermes-client";
 import { z } from "zod";
 import type { Env } from "../config/env.js";
@@ -6,7 +8,8 @@ import { createLogger, type Logger } from "../lib/log.js";
 import { systemClock } from "../lib/clock.js";
 import type { Clock, PriceSource, Unsubscribe } from "../shared/ports.js";
 import { PriceTickSchema, type PricePair, type PriceTick } from "../shared/schemas.js";
-import { feedIdFor, pairsForFeed } from "./feeds.js";
+import { feedIdFor, normalizeFeedId, pairsForFeed } from "./feeds.js";
+import { PairUnavailableError } from "./sources.js";
 
 /** One parsed Hermes price entry (`parsed[]` of a PriceUpdate). */
 const ParsedFeedSchema = z.object({
@@ -88,13 +91,30 @@ export function pythOptionsFromEnv(env: Pick<Env, "PYTH_HERMES_URL" | "PYTH_API_
   return { url: env.PYTH_HERMES_URL, apiKey: env.PYTH_API_KEY };
 }
 
-export class NoFeedError extends Error {
-  readonly pair: string;
+export class NoFeedError extends PairUnavailableError {
   constructor(pair: string) {
-    super(`no Pyth feed configured for ${pair}`);
+    super(pair, `no Pyth feed configured for ${pair}`);
     this.name = "NoFeedError";
-    this.pair = pair;
   }
+}
+
+/** PYTH_API_KEY has no grant for the feed (Hermes 403 "Not entitled"). Grants are per market, so other feeds keep working. */
+export class NotEntitledError extends PairUnavailableError {
+  readonly feedId: string;
+  constructor(pair: string, feedId: string) {
+    super(pair, `PYTH_API_KEY is not entitled to the Pyth feed for ${pair} (${feedId})`);
+    this.name = "NotEntitledError";
+    this.feedId = feedId;
+  }
+}
+
+/** Hermes rejects a whole request with 403 "Not entitled: feed <id> (...)" when any one feed is outside the key's grants. */
+const NOT_ENTITLED = /not entitled: feed (?:0x)?([0-9a-f]{64})/i;
+
+/** The feed ID a Hermes "Not entitled" error names, normalized, or undefined for any other error. */
+export function notEntitledFeed(err: unknown): string | undefined {
+  const match = NOT_ENTITLED.exec(err instanceof Error ? err.message : String(err));
+  return match?.[1] === undefined ? undefined : normalizeFeedId(match[1]);
 }
 
 export function createPythPriceSource(options: PythPriceSourceOptions = {}): PriceSource {
@@ -110,6 +130,25 @@ export function createPythPriceSource(options: PythPriceSourceOptions = {}): Pri
     logger = createLogger("watcher:pyth"),
   } = options;
   const hermes = options.hermes ?? hermesAdapter(new HermesClient(url, { accessToken: apiKey }));
+  /** Feeds the key is not entitled to, learned from 403s. Entitlement is per key, so every subscription shares it until restart. */
+  const denied = new Set<string>();
+
+  /** `hermes.latest` that drops each feed Hermes names as not entitled and retries the rest. */
+  async function fetchLatest(ids: readonly string[]): Promise<ParsedFeed[]> {
+    let pending = ids.filter((id) => !denied.has(id));
+    while (pending.length > 0) {
+      try {
+        return await hermes.latest(pending);
+      } catch (err) {
+        const id = notEntitledFeed(err);
+        if (id === undefined || !pending.includes(id)) throw err;
+        denied.add(id);
+        logger.warn("pyth feed not entitled for this key, dropped", { feedId: id, pairs: pairsForFeed(id, feedIds) });
+        pending = pending.filter((p) => p !== id);
+      }
+    }
+    return [];
+  }
 
   function resolve(pairs: readonly PricePair[]): { ids: string[]; missing: PricePair[] } {
     const ids = new Set<string>();
@@ -142,17 +181,30 @@ export function createPythPriceSource(options: PythPriceSourceOptions = {}): Pri
     async latest(pair) {
       const id = feedIdFor(pair, feedIds);
       if (id === undefined) throw new NoFeedError(pair);
-      const feeds = await hermes.latest([id]);
-      const tick = ticksFrom(feeds, new Set([pair]))[0];
-      if (!tick) throw new Error(`pyth: no price returned for ${pair}`);
-      return tick;
+      const tick = ticksFrom(await fetchLatest([id]), new Set([pair]))[0];
+      if (tick) return tick;
+      if (denied.has(id)) throw new NotEntitledError(pair, id);
+      throw new Error(`pyth: no price returned for ${pair}`);
     },
 
     subscribe(pairs, onTick, onError) {
       const wanted = new Set(pairs);
       const { ids, missing } = resolve(pairs);
-      for (const pair of missing) onError?.(new NoFeedError(pair));
-      if (ids.length === 0) return () => undefined;
+      const fail = (err: unknown) => onError?.(err instanceof Error ? err : new Error(String(err)));
+      for (const pair of missing) fail(new NoFeedError(pair));
+
+      const active = () => ids.filter((id) => !denied.has(id));
+      const reported = new Set<string>();
+      /** One NotEntitledError per wanted pair of each feed the key turned out not to cover. */
+      const reportDenied = () => {
+        for (const id of ids) {
+          if (!denied.has(id) || reported.has(id)) continue;
+          reported.add(id);
+          for (const pair of pairsForFeed(id, feedIds)) if (wanted.has(pair)) fail(new NotEntitledError(pair, id));
+        }
+      };
+      reportDenied();
+      if (active().length === 0) return () => undefined;
 
       const abort = new AbortController();
       const lastPublish = new Map<PricePair, number>();
@@ -171,8 +223,6 @@ export function createPythPriceSource(options: PythPriceSourceOptions = {}): Pri
           }
         }
       };
-      const fail = (err: unknown) => onError?.(err instanceof Error ? err : new Error(String(err)));
-
       /** Resolves when the stream ends or errors (or the subscription is cancelled). */
       const streamOnce = async (): Promise<boolean> => {
         let received = false;
@@ -187,7 +237,7 @@ export function createPythPriceSource(options: PythPriceSourceOptions = {}): Pri
           };
           abort.signal.addEventListener("abort", finish, { once: true });
           hermes
-            .openStream(ids, {
+            .openStream(active(), {
               onFeeds: (feeds) => {
                 received = true;
                 emit(feeds);
@@ -210,10 +260,11 @@ export function createPythPriceSource(options: PythPriceSourceOptions = {}): Pri
 
       const pollOnce = async () => {
         try {
-          emit(await hermes.latest(ids));
+          emit(await fetchLatest(active()));
         } catch (err) {
           fail(err);
         }
+        reportDenied();
       };
 
       /** Polls until `ms` elapsed (the reconnect backoff), so prices keep flowing while the stream is down. */
@@ -230,8 +281,10 @@ export function createPythPriceSource(options: PythPriceSourceOptions = {}): Pri
       };
 
       void (async () => {
+        // Poll before streaming: a price right away, and denied feeds are learned first (one denied feed fails the stream with a bare 403).
+        if (streaming) await pollOnce();
         let attempt = 0;
-        while (!abort.signal.aborted) {
+        while (!abort.signal.aborted && active().length > 0) {
           if (streaming) {
             const received = await streamOnce();
             if (abort.signal.aborted) return;
