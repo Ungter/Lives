@@ -1,7 +1,8 @@
 // Pyth price-feed IDs for the pairs the agent watches. Verified read-only against Hermes `/v2/price_feeds` (see feeds.test.ts, LIVE_READ=1).
 //
-// Not on Pyth (checked 2026-12): SAUCE/USD and HBARX/USD. A kill condition on those pairs stays undecidable (never fires) until a feed is
-// supplied through `createPythPriceSource({ feedIds })` (for example from the catalog's `pythFeedId`).
+// Not on Pyth (checked 2026-12): SAUCE/USD and HBARX/USD. HBARX/USD comes from Chainlink on mainnet (chainlink.ts); a kill condition on
+// SAUCE/USD stays undecidable (never fires) until a feed is supplied through `createPythPriceSource({ feedIds })`.
+// Feeds outside the PYTH_API_KEY grants (403 "Not entitled", e.g. HBAR/USD) are served by the Chainlink fallback (sources.ts).
 import type { PricePair } from "../shared/schemas.js";
 
 export const PYTH_FEED_IDS: Readonly<Record<string, string>> = {
