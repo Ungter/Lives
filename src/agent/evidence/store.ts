@@ -105,12 +105,18 @@ async function upsertNode(client: DbClient, node: GraphNode): Promise<void> {
  * Applies ops to the stored graph in one transaction: upserts changed nodes, deletes removed ones, appends every op (applied or rejected)
  * to graph_ops, then publishes a `graph_ops` event. Serialized per take with an advisory lock.
  */
-export async function persistGraphOps(db: Db, takeId: string, ops: readonly GraphOp[], options: PersistOptions = {}): Promise<PersistResult> {
+export async function persistGraphOps(
+  db: Db,
+  takeId: string,
+  ops: readonly GraphOp[] | ((state: GraphState) => readonly GraphOp[]),
+  options: PersistOptions = {},
+): Promise<PersistResult> {
   const now = options.now ?? new Date();
   const result = await withTransaction(db, async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`graph:${takeId}`]);
     const before = await loadGraphState(tx, takeId);
-    const applied = applyGraphOps(before, ops, { now: now.toISOString() });
+    // A builder runs inside the lock, so ids it derives from `before` cannot collide with a concurrent writer.
+    const applied = applyGraphOps(before, typeof ops === "function" ? ops(before) : ops, { now: now.toISOString() });
     const changed: GraphNode[] = [];
     for (const [id, node] of Object.entries(applied.state.nodes)) {
       if (JSON.stringify(before.nodes[id]) !== JSON.stringify(node)) changed.push(node);

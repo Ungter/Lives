@@ -34,6 +34,13 @@ export function emptyGraphState(takeId: string, conviction = 0.5): GraphState {
   return { takeId, nodes: {}, edges: [], conviction };
 }
 
+/** Next free id for a node type: g1, s1, h1, f1, x1, d1 ... */
+export function nextNodeId(nodes: Readonly<Record<string, GraphNode>>, type: GraphNodeType, skip: ReadonlySet<string> = new Set()): string {
+  let candidate = nextId(nodes, type);
+  while (skip.has(candidate)) candidate = `${ID_PREFIX[type]}${Number(candidate.slice(1)) + 1}`;
+  return candidate;
+}
+
 function nextId(nodes: Readonly<Record<string, GraphNode>>, type: GraphNodeType): string {
   const prefix = ID_PREFIX[type];
   let max = 0;
