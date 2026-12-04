@@ -26,6 +26,11 @@ import type {
 
 export type Unsubscribe = () => void;
 
+/** Handle of a background loop (watcher, liquidation monitor, API server). `stop` is idempotent. */
+export interface Stoppable {
+  stop(): Promise<void>;
+}
+
 // ---------------------------------------------------------------------------
 // LLM
 // ---------------------------------------------------------------------------
