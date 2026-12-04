@@ -14,17 +14,24 @@ export interface EventRouteDeps {
   heartbeatMs: number;
 }
 
-function sinceOf(c: Context): number {
+/**
+ * Resume point: Last-Event-ID (browser auto-reconnect) or ?since=; with ?live=1 and no resume point, start at the current head so a
+ * client that loads GET /takes/:id/graph first does not get the whole history replayed on top of the snapshot.
+ */
+function sinceOf(c: Context, events: GraphEvents, takeId: string): number {
   const raw = c.req.header("last-event-id") ?? c.req.query("since");
-  const n = raw === undefined ? 0 : Number(raw);
-  return Number.isInteger(n) && n >= 0 ? n : 0;
+  if (raw !== undefined) {
+    const n = Number(raw);
+    return Number.isInteger(n) && n >= 0 ? n : 0;
+  }
+  return c.req.query("live") === "1" ? (events.replay?.(takeId, 0)?.length ?? 0) : 0;
 }
 
 export function registerEventRoutes(app: Hono, deps: EventRouteDeps): void {
   app.get("/takes/:id/events", async (c) => {
     const takeId = deps.takeIdParam(c);
     await deps.loadTake(c, takeId);
-    const since = sinceOf(c);
+    const since = sinceOf(c, deps.events, takeId);
     c.header("X-Accel-Buffering", "no");
 
     return streamSSE(c, async (stream) => {

@@ -140,6 +140,21 @@ describe("GET /takes/:id/events (SSE)", () => {
     await sse.cancel();
   });
 
+  it("?live=1 starts at the current head: no replay of events a snapshot already contains", async () => {
+    const t = createTestApi();
+    const id = await newTake(t);
+    t.events.publish(id, { kind: "conviction", takeId: id, ts, value: 0.5, delta: 0 });
+    t.events.publish(id, { kind: "conviction", takeId: id, ts, value: 0.45, delta: -0.05 });
+    const sse = sseReader(await t.app.request(`/takes/${id}/events?live=1`));
+    const ready = await sse.next();
+    expect(JSON.parse(ready.data!)).toMatchObject({ since: 2, replayed: 0 });
+    t.events.publish(id, { kind: "conviction", takeId: id, ts, value: 0.4, delta: -0.05 });
+    const next = await sse.next();
+    expect(next.id).toBe("3");
+    expect(JSON.parse(next.data!).value).toBe(0.4);
+    await sse.cancel();
+  });
+
   it("answers 404 for unknown takes and 400 for malformed ids before opening a stream", async () => {
     const t = createTestApi();
     expect((await t.app.request(`/takes/0x${"ab".repeat(32)}/events`)).status).toBe(404);
