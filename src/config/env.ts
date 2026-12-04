@@ -1,5 +1,6 @@
 // Zod-validated environment loader. Never logs values. '0.0.' and '0x' placeholders (as in env.example) and blanks count as unset.
 import { z } from "zod";
+import { registerSecrets } from "../lib/log.js";
 import { EvmAddressSchema, HederaIdSchema, type Network } from "../shared/schemas.js";
 
 const PLACEHOLDERS = new Set(["", "0.0.", "0x"]);
@@ -122,6 +123,16 @@ export function loadEnv(): Env {
     }
   }
   cached = parseEnv(process.env);
+  registerSecrets([
+    cached.HEDERA_TESTNET_OPERATOR_KEY,
+    cached.HEDERA_TESTNET_BORROWER_KEY,
+    cached.HEDERA_MAINNET_OPERATOR_KEY,
+    cached.ANTHROPIC_API_KEY,
+    cached.OPENROUTER_API_KEY,
+    cached.SODAX_API_KEY,
+    cached.PYTH_API_KEY,
+    cached.SAUCERSWAP_API_KEY,
+  ]);
   return cached;
 }
 
