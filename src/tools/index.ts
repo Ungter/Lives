@@ -13,6 +13,7 @@ export { VenueActionTool, ACTION_SPECS, createActionTools } from "./action-tools
 export { CatalogSearchTool, GetLiquidityTool, GetPriceTool, GetQuoteTool, SimulateTxTool, searchAssets } from "./query-tools.js";
 export { FlashStrategyTool, VaultExitTool, VaultTrimTool } from "./special-tools.js";
 export { ToolInputError, pickAdapter } from "./common.js";
+export { createBonzoAdapter, type BonzoAdapterDeps } from "./bonzo.js";
 
 /** All custom tools that make sense for the deps (adapters present, network supports the venue). */
 export function createTools(deps: ToolDeps): Tool[] {
