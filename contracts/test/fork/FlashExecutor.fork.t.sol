@@ -9,6 +9,19 @@ import {ILendingPoolAddressesProvider} from "../../src/interfaces/ILendingPoolAd
 import {IUniswapV2Router02} from "../../src/interfaces/IUniswapV2Router02.sol";
 import {MockHts} from "../mocks/MockHts.sol";
 
+interface IPriceOracleGetter {
+    function getAssetPrice(address asset) external view returns (uint256);
+}
+
+interface IAddressesProviderOracle {
+    function getPriceOracle() external view returns (address);
+}
+
+interface IAaveOracleAdmin {
+    function owner() external view returns (address);
+    function setAssetSources(address[] calldata assets, address[] calldata sources) external;
+}
+
 /// @notice Integration tests against real Bonzo testnet state (read-only: a fork never sends anything to the network).
 ///
 /// Skipped unless FORK_TESTS is set (the default `forge test` skips them). The HTS emulation fetches token state through
@@ -23,6 +36,9 @@ contract FlashExecutorForkTest is Test {
     IUniswapV2Router02 constant ROUTER = IUniswapV2Router02(0x0000000000000000000000000000000000004b40);
     address constant WHBAR = 0x0000000000000000000000000000000000003aD2;
     address constant USDC = 0x0000000000000000000000000000000000001549;
+    // Chainlink Hedera testnet proxies (src/watcher/chainlink.ts): USD with 8 decimals.
+    address constant CL_HBAR_USD = 0x59bC155EB6c6C415fE43255aF66EcF0523c92B4a;
+    address constant CL_USDC_USD = 0xb632a7e7e02d76c0Ce99d9C62c7a2d1B5F92B6B5;
 
     address internal operator = makeAddr("operator");
     FlashExecutor internal exec;
@@ -89,6 +105,35 @@ contract FlashExecutorForkTest is Test {
         vm.prank(operator);
         vm.expectRevert();
         exec.leverageLoop(p);
+    }
+
+    /// @dev Bonzo testnet as of 2026-12-04: the AaveOracle has no asset sources and its Supra fallback has no assets, so every price read
+    ///      reverts with UnsupportedAsset(). Borrowing, liquidations and health factors of accounts with collateral read prices, so they revert
+    ///      too; deposits, withdrawals without debt and mode-0 flash loans do not. When this test fails, Bonzo has priced its reserves and the
+    ///      live M11 path (borrower position, leverage loop, liquidation) is open on testnet.
+    function test_fork_oracleCannotPriceAnyReserve() public {
+        IPriceOracleGetter oracle = IPriceOracleGetter(IAddressesProviderOracle(address(PROVIDER)).getPriceOracle());
+        address[] memory reserves = POOL.getReservesList();
+        for (uint256 i = 0; i < reserves.length; i++) {
+            vm.expectRevert(bytes4(keccak256("UnsupportedAsset()")));
+            oracle.getAssetPrice(reserves[i]);
+        }
+    }
+
+    /// @dev Fork-only workaround: as the oracle owner, point WHBAR and USDC at Chainlink's Hedera testnet feeds. They quote USD with 8
+    ///      decimals, which matches the oracle's BASE_CURRENCY_UNIT of 1e8.
+    function test_fork_chainlinkSourcesPriceTheReserves() public {
+        IAaveOracleAdmin admin = IAaveOracleAdmin(IAddressesProviderOracle(address(PROVIDER)).getPriceOracle());
+        address[] memory assets = new address[](2);
+        address[] memory sources = new address[](2);
+        (assets[0], sources[0]) = (WHBAR, CL_HBAR_USD);
+        (assets[1], sources[1]) = (USDC, CL_USDC_USD);
+        vm.prank(admin.owner());
+        admin.setAssetSources(assets, sources);
+        uint256 hbar = IPriceOracleGetter(address(admin)).getAssetPrice(WHBAR);
+        assertGt(hbar, 1e6); // above $0.01
+        assertLt(hbar, 1e8); // below $1
+        assertApproxEqRel(IPriceOracleGetter(address(admin)).getAssetPrice(USDC), 1e8, 0.02e18);
     }
 
     /// @dev The hedera-forking HTS emulation does not implement associateToken for contract callers, so the precompile is replaced
