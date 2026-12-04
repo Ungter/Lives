@@ -121,3 +121,32 @@ Pyth 403 fixed: Chainlink on Hedera now covers the pairs the Pyth key can't read
 7. Stader HBARX testnet **[verify]**.
 8. Fund mainnet when the SODAX legs are ready.
 9. Should-haves S1–S7 from `PROPOSAL.md`.
+
+---
+
+## 2026-12-04 18:57 EST
+
+### Done
+- Pushed `main` to origin (`6597771..6d8529b`, 71 commits).
+- Started seeding Bonzo testnet and stopped before sending anything: **Bonzo testnet cannot price any asset**, so a borrower position can't be opened. No transaction sent.
+  - The AaveOracle `0.0.4999377` has no asset source for any of the 6 reserves. Its fallback, the Supra adapter `0.0.4999375`, reverts `UnsupportedAsset()` for all of them. The addresses match Bonzo's docs (`docs.bonzo.finance/hub/developer/bonzo-lend/lend-contracts`), and their Chainlink source list is mainnet only.
+  - All six reserves (XSAUCE, USDC, KARATE, HBARX, SAUCE, WHBAR) have zero liquidity and zero debt.
+  - Effect (Aave v2): borrow, liquidationCall, leverage-loop flash loans (mode 2), and `getUserAccountData` for any account with collateral all revert. Still working: deposit, withdraw without debt, and mode-0 flash loans.
+- Fork tests (`npm run contracts:fork`, 9/9 pass):
+  - `test_fork_oracleCannotPriceAnyReserve` pins the current state and will fail once Bonzo prices its reserves.
+  - `test_fork_chainlinkSourcesPriceTheReserves`: acting as the oracle owner, `setAssetSources([WHBAR, USDC], [Chainlink HBAR/USD, USDC/USD])` makes both price correctly. The Chainlink feeds are USD with 8 decimals, which matches `BASE_CURRENCY_UNIT` 1e8.
+- `npm run doctor` now warns: `oracle cannot price WHBAR, USDC: borrowing and liquidations revert on testnet` (31 ok, 0 failing, 2 warnings).
+- Commits `a5e1cf5`..`06e563a` (3) plus this entry, not pushed.
+
+### Decisions
+- No reserve seeding for now: without borrowing, deposits only lock HBAR, and they make the operator's health-factor reads revert.
+- Only the oracle owner (`0xbe058ee0884696653E01cfC6F34678f2762d84db`) can set prices.
+
+### Next steps
+1. Choose how to unblock M11 (needs the user's call):
+   - (a) Ask Bonzo (Discord) to point the testnet AaveOracle at Chainlink's Hedera testnet feeds (HBAR/USD `0x59bC…2B4a`, USDC/USD `0xb632…B6B5`).
+   - (b) Run the M11 demo on a local Hedera testnet fork with the oracle sources set as the owner (the real Bonzo contracts, no live transactions).
+   - (c) Skip borrowing: seed deposits only and demo the mode-0 collateral swap.
+2. Deploy `FlashExecutor` to testnet (does not depend on the oracle).
+3. First `LIVE_TX` runs: smallest SaucerSwap swap and an HCS publish.
+4. The remaining items from the 18:50 entry (SODAX fees, Stader **[verify]**, mainnet funding, S1–S7).
