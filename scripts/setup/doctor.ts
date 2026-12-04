@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import net from "node:net";
 import { AccountId, PrivateKey } from "@hiero-ledger/sdk";
-import { createPublicClient, http } from "viem";
+import { createPublicClient, http, parseAbi } from "viem";
 import { CHAINLINK_FEEDS, createChainlinkPriceSource } from "../../src/watcher/chainlink.js";
 import { PYTH_FEED_IDS } from "../../src/watcher/feeds.js";
 
@@ -150,6 +150,24 @@ assocReport("mainnet operator tokens", mOp, [["USDC", env("USDC_TOKEN_MAINNET") 
       const count = Number(BigInt("0x" + hex.slice(64, 128)));
       add("ok", "bonzo", `getReservesList(): ${count} reserves`);
     } else add("warn", "bonzo", `could not read getReservesList() (mirror ${reserves.status})`);
+  }
+    // Borrowing, liquidations and health factors read the AaveOracle; deposits and mode-0 flash loans do not.
+  const provider = env("BONZO_ADDRESSES_PROVIDER_TESTNET");
+  if (provider?.startsWith("0x")) {
+    const rpc = createPublicClient({ transport: http(env("HEDERA_TESTNET_RPC_URL") ?? "https://testnet.hashio.io/api") });
+    const abi = parseAbi(["function getPriceOracle() view returns (address)", "function getAssetPrice(address) view returns (uint256)"]);
+    const longZero = (id: string) => `0x${BigInt(id.split(".").pop() ?? "0").toString(16).padStart(40, "0")}` as const;
+    try {
+      const oracle = await rpc.readContract({ address: provider as `0x${string}`, abi, functionName: "getPriceOracle" });
+      const unpriced: string[] = [];
+      for (const [name, id] of tTokens) {
+        if (!id || (name !== "WHBAR" && name !== "USDC")) continue;
+        try { await rpc.readContract({ address: oracle, abi, functionName: "getAssetPrice", args: [longZero(id)] }); } catch { unpriced.push(name); }
+      }
+      add(unpriced.length ? "warn" : "ok", "bonzo", unpriced.length ? `oracle cannot price ${unpriced.join(", ")}: borrowing and liquidations revert on testnet` : "oracle prices WHBAR and USDC");
+    } catch (err) {
+      add("warn", "bonzo", `could not read the price oracle: ${String(err).split("\n")[0]}`);
+    }
   }
 }
 
