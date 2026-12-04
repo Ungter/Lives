@@ -5,6 +5,7 @@
 // Everything defaults to dry-run: nothing is sent unless LIVE_TX=1.
 import { getCatalog } from "../catalog/index.js";
 import { loadEnv, operatorFor, type Env } from "../config/env.js";
+import { networkInfo } from "../config/networks.js";
 import { createPool, type Db } from "../db/client.js";
 import { createExecutor, type ExecutorHandle, type TxSender, createSdkSender } from "../executor/index.js";
 import { executeFlash, planFlash, readBonzoState, type FlashDeps } from "../flash/index.js";
@@ -21,7 +22,7 @@ import type { Catalog, Network, Profile } from "../shared/schemas.js";
 import type { FlashPort } from "../tools/index.js";
 import { createBonzoAdapter } from "../tools/index.js";
 import { getVenueAdapters, saucerSwapAddresses, STADER_MAINNET } from "../venues/index.js";
-import { createPythPriceSource, pythOptionsFromEnv, type HealthFactorReader } from "../watcher/index.js";
+import { createChainlinkPriceSource, createFallbackPriceSource, createPythPriceSource, pythOptionsFromEnv, type HealthFactorReader } from "../watcher/index.js";
 import { createFlashExecutorDecoder, createSaucerSwapPositionDecoder, createStaderDecoder, type CalldataDecoder } from "./decoders.js";
 
 export interface RuntimeOptions {
@@ -99,7 +100,16 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
   const rpc = options.rpc ?? createRpcClient(env, network);
   const llm = options.llm ?? lazyLlm(env);
   const embeddings = options.embeddings ?? (env.OPENROUTER_API_KEY ? createOpenRouterEmbeddings(env) : undefined);
-  const prices = options.prices ?? createPythPriceSource({ ...pythOptionsFromEnv(env), logger: createLogger("pyth") });
+  // Pyth first (streaming, real confidence); Chainlink on Hedera serves the pairs PYTH_API_KEY has no feed or grant for (HBAR/USD).
+  const prices =
+    options.prices ??
+    createFallbackPriceSource(
+      [
+        createPythPriceSource({ ...pythOptionsFromEnv(env), logger: createLogger("pyth") }),
+        ...(networkInfo(network).capabilities.oracles.chainlink ? [createChainlinkPriceSource({ network, rpc, logger: createLogger("chainlink") })] : []),
+      ],
+      { logger: createLogger("prices") },
+    );
   const hcs = options.hcs ?? createHcsPublisherFromEnv(env, { network, db, logger: createLogger("hcs") });
   const catalog = getCatalog(network);
 
