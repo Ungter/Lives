@@ -43,3 +43,48 @@
 4. Start the flash executor contracts and Halmos tests (M11).
 5. Validate the SODAX and Pyth keys on first use; resolve the Stader HBARX testnet **[verify]**.
 6. Fund the mainnet account when the SODAX legs are ready.
+
+---
+
+## 2026-12-04 02:07 EST
+
+### Done
+Must-have build M1–M11 integrated on `main`; commits `33ac496`..`b13eeb5` (dependencies first, README last; the `handoff.md` commit `e059e44` sits inside the range). Nothing pushed. No transaction sent live: every send path is covered by mocks and dry-run only.
+
+**Per M:**
+- **M1 intake:** Hono API + SSE (`src/api`), Next.js app (`web/`: composer, proposal review, take detail with evidence graph, profile editor). `npm run dev` served `/meta` and `/takes` on :8787. No HashPack/X OAuth.
+- **M2 thesis:** `src/agent/thesis`, deterministic rule enforcement; API passes retrieved memories in (`src/services/api.ts`).
+- **M3 planner:** `src/agent/planner` (risk-dial instruments, weight normalizer, plan DAG), venues in `src/venues` (SaucerSwap V1/V2, Stader HBARX, SODAX async intents, registry filtered by capability matrix), live read-only quotes. SODAX submission still needs a wallet-bound gateway.
+- **M4 executor:** `src/executor`, simulation-gated, sagas, batching, async intents, exit/trim, idempotent ledger. Dry-run only.
+- **M5 policy:** `src/policy` four-stage engine shared by planner and executor; HAK v4 hooks; Stader, SaucerSwap position-manager and FlashExecutor decoders (`src/services/decoders.ts`, `src/services/toolkit.ts`); venue allowlist.
+- **M6 HCS:** `src/hcs` envelope builder, dry-run-first publisher, timeline reader; added `TOOL_AUDIT` type. Dry-run only.
+- **M7 watcher:** `src/watcher` kill-condition engine exits via `executor.exitTake`; `src/services/triggers.ts` fires armed conditional takes once; Pyth Hermes source `src/watcher/pyth.ts`. Live Pyth price source still missing (403 on key).
+- **M8 evidence:** `src/agent/evidence` graph reducer, conviction scored in code, exit/trim/park-for-approval decisions; `src/services/agent.ts` with market sampler; graph seeded at take open.
+- **M9 memory:** `src/memory` profile store + hybrid retrieval.
+- **M10 README:** `README.md` status table, mermaid architecture, directory map, setup, pipeline, verification, safety switches, known gaps.
+- **M11 flash executor:** `src/flash/` (Bonzo reads, strategy planner, simulation, gated `executeFlash`), contracts in the Foundry project, liquidation monitor `src/watcher/liquidation`, unexecuted deploy script.
+
+**Verification (integrator, `npm run check`):** typecheck pass; vitest 661 pass, 14 skipped; forge 45 tests pass; Halmos 10/10; web build pass. `npm run demo:dry` ran end to end with the mock model and with the real model (2 LLM calls); sent no transactions; dry-run exit leaves the take row `open`.
+
+**Reviewer verdict: FAIL.** Every check and M1–M11 passed; failure is process only: four commits exceed the size cap, and a clean `git status` could not be confirmed. At entry time `git status` shows a clean tree. The reviewer did not name the four; the largest commits by lines are `33ac496` (deps lockfile, 14,012), `ea95165` (web scaffold with lockfile, 8,992), `9b01c99` (flash, 2,341), `88246ba` (executor, 1,867).
+
+### Decisions
+- Layout by lane: `src/{api,agent,config,evidence,executor,flash,hcs,llm,memory,policy,services,shared,tools,venues,watcher}`, `contracts/` (Foundry), `web/`, `scripts/{demo,dev,setup}`; `src/services` composes the runtime and is the only place lanes meet; shared contracts live in `src/shared` (`schemas.ts`, `ports.ts`).
+- Libraries: Hedera Agent Kit v4, Vercel AI SDK (Anthropic), viem, Hono, pg, vitest, fast-check, Foundry + Halmos, Next.js. OpenRouter used for embeddings only.
+- Defaults: dry-run on, `LIVE_TX` off; every send path is gated by the shared policy engine and simulation.
+- Single-user dev mode: one dev user, no auth; intake state lives in `watcher_state` with no migration; database-free dev fixture for the API.
+- WHBAR (not native HBAR) is lent, borrowed and looped on Bonzo.
+- Mainnet V2 quotes fail fast with `VenueRateLimitedError` when the public mirror keeps returning 429.
+- Dry runs can optionally record dependent-step reverts as unverified (`948c206`).
+- Deviations from `PROPOSAL.md`: no HashPack/X OAuth; Pyth price source is a manual source until the key works; Halmos `check_ceilDiv_isCeiling` is proven only below 2^24; Bonzo health-factor reader covers the operator account only; SODAX submission is idempotent per step key but has no wallet-bound gateway.
+
+### Next steps
+1. FIX LIST from the FAIL verdict: split or document the four over-cap commits, and confirm a clean `git status` (it was clean when this entry was written; `handoff.md` is the only file this entry touches).
+2. Seed Bonzo testnet reserves (wrap HBAR → WHBAR → deposit; also USDC); reserves are not seeded.
+3. Open the borrower's max-LTV position so the liquidation monitor has a target.
+4. Deploy `FlashExecutor` to testnet (`FLASH_EXECUTOR_TESTNET` is empty).
+5. First `LIVE_TX` runs, starting with the smallest swap and HCS publish.
+6. Validate the SODAX and Pyth keys (Pyth currently 403).
+7. Stader HBARX testnet **[verify]**.
+8. Fund mainnet when the SODAX legs are ready.
+9. Should-haves S1–S7 from `PROPOSAL.md`.
