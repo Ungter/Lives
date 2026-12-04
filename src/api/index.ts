@@ -1,10 +1,42 @@
-// STUB (lane E, M1/M8 UI backend): replaced by the Hono HTTP API (take intake, graph SSE, timeline, profile).
-import type { Hono } from "hono";
+// HTTP API (lane E, M1 intake + M8 UI backend). Hono app with every collaborator injected; `startApi` listens via @hono/node-server.
+//
+// Single-user dev mode: every request acts as the seeded user `deps.userId` (default "default"). The seam for X OAuth / HashPack
+// binding is `deps.resolveUser(c)`: return the authenticated user id from the request (session cookie, signed header, ...).
+import { serve } from "@hono/node-server";
+import { Hono, type Context } from "hono";
+import { cors } from "hono/cors";
+import type { ZodType, ZodTypeDef } from "zod";
 import type { Env } from "../config/env.js";
 import type { Db } from "../db/client.js";
-import type { Logger } from "../lib/log.js";
+import { getCatalog } from "../catalog/index.js";
+import { compileThesis } from "../agent/thesis/index.js";
+import { planBasket } from "../agent/planner/index.js";
+import { sanitizeUntrusted } from "../agent/evidence/index.js";
+import { readTopicTimeline, type TimelineEntry } from "../hcs/reader.js";
+import { envelopeHash } from "../hcs/envelope.js";
+import { createLogger, type Logger } from "../lib/log.js";
 import type { MirrorClient } from "../lib/mirror.js";
-import type { ExecutorPort, GraphEvents, HcsPublisher, LlmClient, Stoppable } from "../shared/ports.js";
+import { getProfile, saveProfile } from "../memory/index.js";
+import { getVenueAdapters } from "../venues/index.js";
+import type { Clock, ExecutorPort, GraphEvents, HcsPublisher, LlmClient, Stoppable } from "../shared/ports.js";
+import {
+  ProfileSchema,
+  TakeIdSchema,
+  type BasketPlan,
+  type CompileThesisInput,
+  type HcsEnvelope,
+  type Network,
+  type PlanBasketInput,
+  type Profile,
+  type ThesisResult,
+} from "../shared/schemas.js";
+import { ApiError, errorResponse, invalid, zodDetails } from "./errors.js";
+import { hashscanTopicUrl } from "./links.js";
+import { createPgTakeRepo } from "./repo.pg.js";
+import type { TakeRepo } from "./repo.js";
+import { createTakeService } from "./service.js";
+import { registerEventRoutes } from "./sse.js";
+import { ClarifyBodySchema, ComposeBodySchema, ExitBodySchema, ListQuerySchema, ProfileUpdateSchema } from "./types.js";
 
 export interface ApiDeps {
   env: Env;
@@ -15,19 +47,280 @@ export interface ApiDeps {
   llm: LlmClient;
   mirror: MirrorClient;
   logger?: Logger;
-  /** Further collaborators (thesis/planner/memory entry points) are added by lane E and wired by src/services. */
+
+  // Optional overrides. Defaults wire the real lane modules (catalog, thesis, planner, venues, memory, evidence).
+  repo?: TakeRepo;
+  network?: Network;
+  /** Dev-mode user (default "default"). */
+  userId?: string;
+  /** Auth seam: derive the user id from the request. Default: the single dev user. */
+  resolveUser?: (c: Context) => string | Promise<string>;
+  compileThesis?: (input: CompileThesisInput) => Promise<ThesisResult>;
+  planBasket?: (input: PlanBasketInput) => Promise<BasketPlan>;
+  getProfile?: (userId: string) => Promise<Profile>;
+  saveProfile?: (profile: Profile) => Promise<Profile>;
+  sanitize?: (text: string) => string;
+  /** HCS topic timeline reader (default: readTopicTimeline over `mirror`). */
+  readTimeline?: (topicId: string) => Promise<TimelineEntry[]>;
+  clock?: Clock;
+  /** Allowed CORS origins (default: WEB_ORIGIN, comma separated, else http://localhost:3000). */
+  webOrigins?: string[];
+  /** SSE keep-alive interval in ms (default 15000). */
+  heartbeatMs?: number;
 }
 
 export interface ApiServer extends Stoppable {
   port: number;
 }
 
-/** Builds the Hono app (no listening). */
-export function createApi(deps: ApiDeps): Hono {
-  throw new Error(`not implemented: lane E (api) createApi(${Object.keys(deps).length} deps)`);
+const DEFAULT_PORT = 8787;
+
+function defaultOrigins(): string[] {
+  const raw = process.env.WEB_ORIGIN;
+  if (raw) return raw.split(",").map((s) => s.trim()).filter(Boolean);
+  return ["http://localhost:3000", "http://127.0.0.1:3000"];
 }
 
-/** Listens on options.port (default 8787) via @hono/node-server. */
-export function startApi(deps: ApiDeps, options: { port?: number } = {}): Promise<ApiServer> {
-  throw new Error(`not implemented: lane E (api) startApi(${Object.keys(deps).length} deps, ${options.port})`);
+async function parseBody<T>(c: Context, schema: ZodType<T, ZodTypeDef, unknown>, options: { allowEmpty?: boolean } = {}): Promise<T> {
+  const text = await c.req.text();
+  let raw: unknown = {};
+  if (text.trim().length > 0) {
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw invalid("request body must be valid JSON");
+    }
+  } else if (!options.allowEmpty) {
+    throw invalid("request body is required");
+  }
+  const result = schema.safeParse(raw);
+  if (!result.success) throw new ApiError("validation_error", "request validation failed", zodDetails(result.error));
+  return result.data;
+}
+
+function takeIdParam(c: Context): string {
+  const parsed = TakeIdSchema.safeParse(c.req.param("id"));
+  if (!parsed.success) throw invalid("invalid take id (expected a bytes32 hex string)");
+  return parsed.data;
+}
+
+/** Builds the Hono app (no listening). */
+export function createApi(deps: ApiDeps): Hono {
+  const logger = deps.logger ?? createLogger("api");
+  const network = deps.network ?? deps.env.NETWORK;
+  const repo = deps.repo ?? createPgTakeRepo(deps.db);
+  const devUser = deps.userId ?? "default";
+  const userOf = async (c: Context): Promise<string> => (deps.resolveUser ? await deps.resolveUser(c) : devUser);
+
+  const profileOf = deps.getProfile ?? ((userId: string) => getProfile(deps.db, userId));
+  const profileSaver = deps.saveProfile ?? ((profile: Profile) => saveProfile(deps.db, profile));
+  const readTimeline = deps.readTimeline ?? ((topicId: string) => readTopicTimeline(deps.mirror, topicId));
+
+  const service = createTakeService({
+    repo,
+    executor: deps.executor,
+    events: deps.events,
+    hcs: deps.hcs,
+    network,
+    liveTx: deps.env.LIVE_TX,
+    compileThesis:
+      deps.compileThesis ?? ((input) => compileThesis(input, { llm: deps.llm, catalog: getCatalog(network), clock: deps.clock })),
+    planBasket:
+      deps.planBasket ??
+      ((input) =>
+        planBasket(input, {
+          llm: deps.llm,
+          catalog: getCatalog(network),
+          venues: getVenueAdapters(network, { env: deps.env, mirror: deps.mirror }),
+          clock: deps.clock,
+        })),
+    getProfile: profileOf,
+    sanitize: deps.sanitize ?? sanitizeUntrusted,
+    clock: deps.clock,
+    logger,
+  });
+
+  const app = new Hono();
+
+  app.use(
+    "*",
+    cors({
+      origin: deps.webOrigins ?? defaultOrigins(),
+      allowMethods: ["GET", "POST", "PUT", "OPTIONS"],
+      allowHeaders: ["Content-Type", "Last-Event-ID"],
+      maxAge: 600,
+    }),
+  );
+  app.onError((err, c) => errorResponse(c, err, logger));
+  app.notFound((c) => c.json({ error: { code: "not_found", message: `no route ${c.req.method} ${c.req.path}` } }, 404));
+
+  app.get("/health", (c) => c.json({ ok: true }));
+  app.get("/meta", (c) => c.json({ network, liveTx: deps.env.LIVE_TX, dryRun: !deps.env.LIVE_TX }));
+
+  // --- takes ------------------------------------------------------------------------------------------------------------
+  app.post("/takes", async (c) => {
+    const body = await parseBody(c, ComposeBodySchema);
+    return c.json(await service.compose(await userOf(c), body), 201);
+  });
+  app.get("/takes", async (c) => {
+    const query = ListQuerySchema.safeParse(c.req.query());
+    if (!query.success) throw new ApiError("validation_error", "invalid query", zodDetails(query.error));
+    return c.json({ takes: await service.list(await userOf(c), { status: query.data.status, limit: query.data.limit }) });
+  });
+  app.get("/takes/:id", async (c) => c.json({ take: await service.get(await userOf(c), takeIdParam(c)) }));
+  app.post("/takes/:id/clarify", async (c) => {
+    const { answer } = await parseBody(c, ClarifyBodySchema);
+    return c.json(await service.clarify(await userOf(c), takeIdParam(c), answer));
+  });
+  app.post("/takes/:id/confirm", async (c) => c.json(await service.confirm(await userOf(c), takeIdParam(c))));
+  app.post("/takes/:id/approve", async (c) => c.json(await service.approve(await userOf(c), takeIdParam(c))));
+  app.post("/takes/:id/exit", async (c) => {
+    const { reason } = await parseBody(c, ExitBodySchema, { allowEmpty: true });
+    return c.json(await service.exit(await userOf(c), takeIdParam(c), reason));
+  });
+
+  app.get("/takes/:id/graph", async (c) => {
+    const userId = await userOf(c);
+    const take = await service.loadTake(userId, takeIdParam(c));
+    const [graph, profile] = await Promise.all([repo.graph(take.id), profileOf(userId)]);
+    return c.json({
+      takeId: take.id,
+      nodes: graph.nodes,
+      edges: graph.edges,
+      conviction: graph.conviction,
+      history: graph.history,
+      thresholds: { tauTrim: profile.tauTrim, tauExit: profile.tauExit },
+    });
+  });
+
+  app.get("/takes/:id/hcs", async (c) => {
+    const take = await service.loadTake(await userOf(c), takeIdParam(c));
+    const local = await repo.localHcs(take.id);
+    const topicId = take.hcsTopic ?? local[0]?.topic;
+    const entries: HcsTimelineEntry[] = local.map((m) => {
+      const envelope = m.envelope as HcsEnvelope | undefined;
+      return {
+        seq: m.seq,
+        type: m.type,
+        timestamp: m.createdAt,
+        source: "local",
+        dryRun: m.dryRun,
+        hash: m.hash,
+        hashes: envelope?.hashes,
+        body: envelope?.body,
+        valid: true,
+      };
+    });
+    let mirrorError: string | undefined;
+    // Dry-run messages only exist locally (their topic is synthetic); ask the mirror node when something may be on-chain.
+    const mayBeOnChain = topicId !== undefined && (local.length === 0 || local.some((m) => !m.dryRun));
+    if (topicId && mayBeOnChain) {
+      try {
+        const known = new Set(entries.filter((e) => !e.dryRun).map((e) => e.seq));
+        for (const e of await readTimeline(topicId)) {
+          if (known.has(e.seq)) {
+            const existing = entries.find((x) => !x.dryRun && x.seq === e.seq);
+            if (existing) {
+              existing.source = "mirror";
+              existing.timestamp = e.consensusTimestamp;
+            }
+            continue;
+          }
+          entries.push({
+            seq: e.seq,
+            type: e.envelope?.type ?? "UNKNOWN",
+            timestamp: e.consensusTimestamp,
+            source: "mirror",
+            dryRun: false,
+            hash: e.envelope ? envelopeHash(e.envelope) : undefined,
+            hashes: e.envelope?.hashes,
+            body: e.envelope?.body,
+            valid: e.envelope !== undefined,
+          });
+        }
+      } catch (err) {
+        mirrorError = err instanceof Error ? err.message : String(err);
+        logger.warn("hcs timeline read failed", { takeId: take.id, topicId, err });
+      }
+    }
+    entries.sort((a, b) => a.seq - b.seq);
+    return c.json({
+      takeId: take.id,
+      topicId: topicId ?? null,
+      topicUrl: topicId && entries.some((e) => !e.dryRun) ? hashscanTopicUrl(take.network, topicId) : undefined,
+      entries,
+      mirrorError,
+    });
+  });
+
+  registerEventRoutes(app, {
+    events: deps.events,
+    loadTake: async (c, takeId) => {
+      await service.loadTake(await userOf(c), takeId);
+    },
+    takeIdParam,
+    heartbeatMs: deps.heartbeatMs ?? 15_000,
+  });
+
+  // --- profile ----------------------------------------------------------------------------------------------------------
+  app.get("/profile", async (c) => {
+    const userId = await userOf(c);
+    await repo.ensureUser(userId);
+    return c.json({ profile: await profileOf(userId) });
+  });
+  app.put("/profile", async (c) => {
+    const userId = await userOf(c);
+    const body = await parseBody(c, ProfileUpdateSchema);
+    await repo.ensureUser(userId);
+    const existing = await profileOf(userId);
+    const next = ProfileSchema.parse({ ...body, userId, version: existing.version });
+    try {
+      return c.json({ profile: await profileSaver(next) });
+    } catch (err) {
+      if (err instanceof Error && /owner.?sig/i.test(err.message)) throw new ApiError("owner_signature_required", err.message);
+      throw err;
+    }
+  });
+
+  return app;
+}
+
+export interface HcsTimelineEntry {
+  seq: number;
+  type: string;
+  timestamp: string;
+  source: "mirror" | "local";
+  dryRun: boolean;
+  hash?: string;
+  hashes?: Record<string, string>;
+  body?: unknown;
+  valid: boolean;
+}
+
+/** Listens on options.port (default API_PORT or 8787) via @hono/node-server. */
+export async function startApi(deps: ApiDeps, options: { port?: number } = {}): Promise<ApiServer> {
+  const port = options.port ?? (process.env.API_PORT ? Number(process.env.API_PORT) : DEFAULT_PORT);
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new RangeError(`invalid API port: ${port}`);
+  const repo = deps.repo ?? createPgTakeRepo(deps.db);
+  // Seed the single dev user so takes (FK users.id) can be inserted.
+  await repo.ensureUser(deps.userId ?? "default");
+  const app = createApi({ ...deps, repo });
+  const logger = deps.logger ?? createLogger("api");
+
+  return new Promise<ApiServer>((resolve, reject) => {
+    const server = serve({ fetch: app.fetch, port }, (info) => {
+      logger.info("api listening", { port: info.port });
+      resolve({
+        port: info.port,
+        async stop() {
+          await new Promise<void>((done) => {
+            server.close(() => done());
+            // SSE connections never end on their own.
+            if ("closeAllConnections" in server) server.closeAllConnections();
+          });
+        },
+      });
+    });
+    server.once("error", reject);
+  });
 }
