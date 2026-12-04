@@ -83,6 +83,19 @@ export const EnvSchema = z.object({
   BONZO_ADDRESSES_PROVIDER_TESTNET: optional(contractRef),
   BONZO_DATA_PROVIDER_TESTNET: optional(contractRef),
   USDC_TOKEN_MAINNET: optional(HederaIdSchema),
+
+  // Deployed FlashExecutor (M11), set after `forge script DeployFlashExecutor`. Planning and executing flash strategies needs it.
+  FLASH_EXECUTOR_TESTNET: optional(contractRef),
+
+  // Services (src/services)
+  API_PORT: withDefault(z.coerce.number().int().min(0).max(65_535), 8787),
+  /** Comma-separated CORS origins of the web app. */
+  WEB_ORIGIN: optional(z.string().min(1)),
+  WATCHER_INTERVAL_MS: withDefault(z.coerce.number().int().min(1_000), 15_000),
+  /** Start the Bonzo liquidation monitor (testnet) next to the kill-condition watcher. */
+  LIQUIDATION_MONITOR: flag,
+  /** Minimum profit (base units of the debt asset) for a liquidation to be worth a flash run. */
+  LIQUIDATION_MIN_PROFIT: withDefault(z.string().regex(/^\d+$/), "1"),
 });
 
 export type Env = z.infer<typeof EnvSchema>;
