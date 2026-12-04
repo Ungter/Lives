@@ -1,6 +1,8 @@
 // Readiness check for the must-have prototype. Never prints secret values.
 // Usage: npm run doctor
 import { spawnSync } from "node:child_process";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
 import net from "node:net";
 import { AccountId, PrivateKey } from "@hiero-ledger/sdk";
 
@@ -33,8 +35,15 @@ async function getJson(url: string, init?: RequestInit): Promise<{ status: numbe
 }
 
 // ---------------------------------------------------------------- tools
+// New PATH entries only reach terminals opened after an install, so look in the Foundry and uv tool dirs too (as scripts/dev/with-foundry.mjs does).
+const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === "path") ?? "PATH";
+const toolEnv = {
+  ...process.env,
+  [pathKey]: [join(homedir(), ".foundry", "bin"), join(homedir(), ".local", "bin"), process.env[pathKey] ?? ""].join(delimiter),
+};
 for (const [tool, args] of [["forge", ["--version"]], ["halmos", ["--version"]], ["docker", ["--version"]]] as const) {
-  const r = spawnSync(`${tool} ${args.join(" ")}`, { shell: true, encoding: "utf8" });
+  const r = spawnSync(`${tool} ${args.join(" ")}`, { shell: true, encoding: "utf8", env: toolEnv });
+
   if (r.status === 0) add("ok", "tools", `${tool}: ${(r.stdout || r.stderr).trim().split("\n")[0]}`);
   else add(tool === "docker" ? "warn" : "fail", "tools", `${tool} not found${tool === "halmos" ? " (uv tool install halmos)" : tool === "forge" ? " (install Foundry with foundryup)" : ""}`);
 }

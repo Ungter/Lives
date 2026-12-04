@@ -14,6 +14,7 @@
     "db:migrate": "tsx src/db/migrate.ts",
     "contracts:build": "node scripts/dev/with-foundry.mjs --cwd contracts forge build",
     "contracts:test": "node scripts/dev/with-foundry.mjs --cwd contracts forge test",
+    "contracts:fork": "node scripts/dev/with-foundry.mjs --env FORK_TESTS=1 --cwd contracts forge test --ffi --match-path test/fork/*",
     "contracts:halmos": "node scripts/dev/with-foundry.mjs --cwd contracts halmos",
     "web:build": "npm --prefix web run build",
     "dev": "tsx src/services/dev.ts",
