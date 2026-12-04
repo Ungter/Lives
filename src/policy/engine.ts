@@ -53,6 +53,8 @@ export interface PolicyEngineDeps {
   notify?: (event: PolicyEvent) => void | Promise<void>;
   /** Oracle ticks older than this are ignored. Default 300 s. */
   maxPriceAgeSec?: number;
+  /** Extra calldata decoders for contracts outside the built-in ABIs (e.g. the flash executor); tried when the built-ins do not match. */
+  decoders?: readonly ((target: string, calldata: `0x${string}`) => DecodedCall | undefined)[];
   /** Override the spend ledger (tests). */
   spendStore?: SpendStore;
   logger?: Logger;
@@ -342,6 +344,10 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
     let decoded: DecodedCall | undefined;
     if (stage === "postCore" && ctx.tx) {
       decoded = decodeCalldata(ctx.tx.target, ctx.tx.calldata as `0x${string}`);
+      for (const decode of deps.decoders ?? []) {
+        if (decoded) break;
+        decoded = decode(ctx.tx.target, ctx.tx.calldata as `0x${string}`);
+      }
       if (!decoded) {
         approve(v, "unknown_selector", `calldata ${ctx.tx.calldata.slice(0, 10)} is not a known function; approval required`);
       }

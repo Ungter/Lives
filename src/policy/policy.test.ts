@@ -301,6 +301,18 @@ describe("postCore: decoded transaction", () => {
     const bad = await engine.evaluate("postCore", swapCtx({ action: "withdraw", venue: "bonzo", tx: tx(withdraw(FIXTURE_OPERATOR)) }));
     expect(bad.reasons.map((r) => r.rule)).toContain("recipient_not_allowed");
   });
+  it("uses injected decoders for contracts outside the built-in ABIs", async () => {
+    const decoder = (_t: string, data: string) =>
+      data === "0xcafe0001"
+        ? { functionName: "flash", selector: "0xcafe0001" as const, tokens: [usdc.toLowerCase()], amountsIn: [{ token: usdc.toLowerCase(), amount: 300_000_000n }], recipients: [FIXTURE_VAULT], contracts: [], usesNativeValue: false, riskReducing: false, isApproval: false }
+        : undefined;
+    const { engine } = setup({}, { decoders: [decoder] });
+    // decoded as a $300 move: over the per-tx cap rather than "unknown selector"
+    const d = await engine.evaluate("postCore", swapCtx({ tx: tx("0xcafe0001") }));
+    expect(d.reasons.map((r) => r.rule)).toContain("per_tx_cap");
+    expect(d.reasons.map((r) => r.rule)).not.toContain("unknown_selector");
+    expect((await engine.evaluate("postCore", swapCtx({ tx: tx("0xcafe0002") }))).reasons[0]?.rule).toBe("unknown_selector");
+  });
   it("decodes V2 exactInput paths and multicall wrappers", () => {
     const path = `0x${usdc.slice(2)}000bb8${sauce.slice(2)}` as `0x${string}`;
     const inner = encodeFunctionData({
