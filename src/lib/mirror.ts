@@ -61,7 +61,14 @@ const TopicMessageRaw = z
     running_hash: z.string().optional(),
     payer_account_id: z.string().optional(),
     chunk_info: z
-      .object({ number: z.number(), total: z.number(), initial_transaction_id: z.object({}).passthrough().optional() })
+      .object({
+        number: z.number(),
+        total: z.number(),
+        initial_transaction_id: z
+          .object({ account_id: z.string(), transaction_valid_start: z.string() })
+          .passthrough()
+          .optional(),
+      })
       .nullable()
       .optional(),
   })
@@ -76,7 +83,8 @@ export interface MirrorTopicMessage {
   text: string;
   /** Parsed JSON when the text is JSON, otherwise undefined. */
   json?: unknown;
-  chunk?: { number: number; total: number };
+  /** Present on every chunk. Messages above 1,024 bytes arrive as several entries sharing `initialTxId`; hcs/reader.ts reassembles them. */
+  chunk?: { number: number; total: number; initialTxId?: string };
 }
 
 export const MirrorTopicSchema = z
@@ -162,7 +170,15 @@ function decodeTopicMessage(raw: z.infer<typeof TopicMessageRaw>): MirrorTopicMe
     payer: raw.payer_account_id,
     text,
     json,
-    chunk: raw.chunk_info ? { number: raw.chunk_info.number, total: raw.chunk_info.total } : undefined,
+    chunk: raw.chunk_info
+      ? {
+          number: raw.chunk_info.number,
+          total: raw.chunk_info.total,
+          initialTxId: raw.chunk_info.initial_transaction_id
+            ? `${raw.chunk_info.initial_transaction_id.account_id}@${raw.chunk_info.initial_transaction_id.transaction_valid_start}`
+            : undefined,
+        }
+      : undefined,
   };
 }
 
