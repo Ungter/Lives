@@ -88,3 +88,36 @@ Must-have build M1–M11 integrated on `main`; commits `33ac496`..`b13eeb5` (dep
 7. Stader HBARX testnet **[verify]**.
 8. Fund mainnet when the SODAX legs are ready.
 9. Should-haves S1–S7 from `PROPOSAL.md`.
+
+---
+
+## 2026-12-04 18:50 EST
+
+### Done
+Pyth 403 fixed: Chainlink on Hedera now covers the pairs the Pyth key can't read. Commits `440d10b`..`5670444` (6), not pushed. No transaction sent.
+
+- **Root cause:** Pyth grants are per market. The new key reads USDC, USDT, BTC, ETH and SOL. HBAR/USD, DAI/USD and LINK/USD get 403 `Not entitled: feed … (no grant accepts this feed)`. HBARUSD is not on the key's market list. When one feed in a Hermes request is denied, the whole request fails, and so does the SSE stream. So HBAR/USD broke every subscription it was part of.
+- **`src/watcher/pyth.ts`:** when Hermes denies a feed with a 403, the source drops that feed and retries the rest. It reports a `NotEntitledError` for each affected pair. It now polls before it opens the stream, so the stream starts with only the feeds the key can read.
+- **`src/watcher/chainlink.ts`:** new AggregatorV3 price source on Hedera, polled every 15 s. It has 7 testnet and 27 mainnet proxies; `description()` was checked live on all of them. On mainnet, HBARX/USD is derived as HBARx/HBAR × HBAR/USD.
+- **`src/watcher/sources.ts`:** fallback chain. `src/services/runtime.ts` now uses Pyth first, then Chainlink.
+- **`npm run doctor`:** now lists which feeds the Pyth key can read and checks Chainlink HBAR/USD. Result: 31 ok, 0 failing, 1 warning (mainnet operator unfunded).
+- **Live read:** HBAR/USD and WHBAR/USD come from Chainlink at 0.0442. BTC/ETH stream from Pyth at about 1 tick/s.
+- **SODAX key:** mainnet quotes succeed both with and without the key (10 USDC → 0.0002083 BTC), so quotes cannot validate it. Note that this quote implies about $48.0k/BTC, while Pyth shows $45.5k: about 5% worse at this size.
+- **Verification:** typecheck pass; vitest 671 pass, 16 skipped; `LIVE_READ=1` Pyth and Chainlink tests pass.
+
+### Decisions
+- Price chain: Pyth comes first (streaming, real confidence), and Chainlink is the fallback. In a subscription, a pair moves to Chainlink only when Pyth cannot serve it at all (no feed, or not entitled), not on transient errors. `latest` falls through on any error.
+- Chainlink ticks set publishTime to the time of the read and confidence to the feed's deviation band (0.5%, or 0.3% for stables). A round older than the 24 h heartbeat plus 30 min is stale. Reason: these feeds update only on deviation, so `updatedAt` would make HBAR look stale to the watcher's 120 s limit whenever the market is calm.
+- Denied Pyth feeds are cached for the life of the process, so restart after the key's grants change.
+- FIX LIST, commit size: documented rather than split. `33ac496` and `ea95165` are mostly lockfile, which can't be split in a useful way. Splitting `9b01c99` and `88246ba` would mean rewriting history that later commits build on.
+
+### Next steps
+1. Optional: add HBARUSD (and DAI/LINK if used) to the Pyth grants for streaming HBAR prices.
+2. Seed Bonzo testnet reserves (wrap HBAR → WHBAR → deposit; also USDC). These are the first live transactions, so get the operator's go-ahead first.
+3. Open the borrower's max-LTV position so the liquidation monitor has a target.
+4. Deploy `FlashExecutor` to testnet and set `FLASH_EXECUTOR_TESTNET`.
+5. First `LIVE_TX` runs, starting with the smallest swap and HCS publish.
+6. Check SODAX fees and minimums at small sizes before building the SODAX legs (the quote was about 5% off the oracle price).
+7. Stader HBARX testnet **[verify]**.
+8. Fund mainnet when the SODAX legs are ready.
+9. Should-haves S1–S7 from `PROPOSAL.md`.
