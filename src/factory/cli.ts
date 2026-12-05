@@ -16,8 +16,7 @@ import { treeFor } from "../rules/spec.js";
 import { parseArgs, type ParsedArgs } from "../rules/cli.js";
 import { SAMPLE_CONDITIONS } from "./fixtures.js";
 import type { Factory } from "./pipeline.js";
-import { PER_TAKE_VARIANTS, applicableVariants, runStrengthCheck, type StrengthOutcome } from "./strength.js";
-import { renderGate } from "./templates.js";
+import { PER_TAKE_VARIANTS, runStrengthCheck, type StrengthOutcome } from "./strength.js";
 import { createToolRunner } from "./tools.js";
 import type { FactoryJobResult, FactoryJobSpec, GateVariant, ToolRunner } from "./types.js";
 import { addressesFromEnv } from "./wire.js";
@@ -98,8 +97,6 @@ export async function runFactoryCommand(args: ParsedArgs, ctx: FactoryCliContext
       onResult: (o: StrengthOutcome) => ctx.print(`${o.ok ? "OK   " : "FAIL "} ${o.variant} [${o.expect === "fail" ? "must fail" : "must pass"}, ${(o.durationMs / 1000).toFixed(0)}s] ${o.message}`),
     });
     ctx.print(report.ok ? `strength check passed: ${report.results.length} variants behaved as required` : `strength check FAILED: ${report.results.filter((r) => !r.ok).length} of ${report.results.length} variants did not behave as required`);
-    void applicableVariants;
-    void renderGate;
     return report.ok ? 0 : 1;
   }
 

@@ -1,4 +1,3 @@
-import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -176,7 +175,3 @@ describe("the subprocess contract", () => {
     expect(buildGeneratePrompt({ mode: "generate", workdir: "/w", brief: "b", conditions: "[]", interfaceSpec: FREE_FORM_INTERFACE, iteration: 0, maxIterations: 3 })).toContain("IRuleModule");
   });
 });
-
-// keep the temp dir helper referenced (the policy tests use a path under the OS temp directory without creating it)
-void mkdtempSync;
-void rmSync;

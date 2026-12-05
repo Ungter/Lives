@@ -7,7 +7,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import { decodeFunctionResult, encodeAbiParameters, encodeDeployData, encodeFunctionData, getAddress, parseAbi, type Abi, type Address, type Hex } from "viem";
+import { decodeFunctionResult, encodeDeployData, encodeFunctionData, getAddress, parseAbi, type Abi, type Address, type Hex } from "viem";
 import { createJsonRpc, sendAs, setNativeBalance, type JsonRpc } from "../fork/index.js";
 import { scrubbedEnv } from "./tools.js";
 import { ruleModuleAbi, ruleModuleFactoryAbi } from "../rules/abis.js";
@@ -118,7 +118,6 @@ export function createLocalForkSimulator(options: LocalSimulatorOptions = {}): F
           const generated = JSON.parse(readFileSync(input.freeForm.artifact, "utf8")) as Artifact;
           const feeds = price.map((p) => p.feed);
           module = await deploy(rpc, generated, [spy, TAKE, feeds, pools[0]?.pool ?? "0x0000000000000000000000000000000000000000"]);
-          void encodeAbiParameters;
           steps.push(`deployed ${FREE_FORM_CONTRACT} directly`);
         } else {
           const factoryFile = input.variant === "deleverage" ? "DeleverageRuleModuleFactory" : "RuleModuleFactory";
