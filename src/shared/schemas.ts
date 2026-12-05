@@ -622,7 +622,7 @@ export const BuildTxRequestSchema = z.object({
 });
 export type BuildTxRequest = z.infer<typeof BuildTxRequestSchema>;
 
-export const PriceSourceNameSchema = z.enum(["pyth", "chainlink", "saucerswap", "mock"]);
+export const PriceSourceNameSchema = z.enum(["pyth", "chainlink", "saucerswap", "mock", "sodax"]);
 export type PriceSourceName = z.infer<typeof PriceSourceNameSchema>;
 
 export const PriceTickSchema = z.object({

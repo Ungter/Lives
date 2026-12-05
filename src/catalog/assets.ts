@@ -5,6 +5,8 @@
 // Status per asset is in `ASSET_VERIFICATION`; anything not in the map is unverified and must be treated as such.
 import type { z } from "zod";
 import { CatalogAssetSchema, type CatalogAsset, type Network, type VenueId } from "../shared/schemas.js";
+import { STOCK_MIN_RISK_DIAL, STOCK_TAGS } from "../stocks/constants.js";
+import { SODAX_STOCKS, type SodaxStockEntry } from "./sodax-stocks.js";
 
 /** Pyth Hermes feed IDs (hex without 0x) verified against hermes.pyth.network/v2/price_feeds on 2026-12-04. Only these two exist for our assets. */
 export const PYTH_FEEDS = {
@@ -175,14 +177,26 @@ const RAW_ASSETS: Array<z.input<typeof CatalogAssetSchema>> = [
   sodaxAsset("BTC", "Bitcoin", "hts", "0.0.10807296", ["crypto-majors", "bitcoin", "store-of-value", "crypto"]),
   sodaxAsset("ETH", "Ethereum", "hts", "0.0.10807290", ["crypto-majors", "ethereum", "smart-contract-platform", "crypto"]),
   sodaxAsset("SOL", "Solana", "hts", "0.0.10807298", ["crypto-majors", "solana", "smart-contract-platform", "crypto"]),
-  sodaxAsset("NVDA", "NVIDIA (tokenized stock)", "stock", "0.0.10839711", ["equities", "us-tech", "ai", "semiconductors", "stock"]),
-  sodaxAsset("AAPL", "Apple (tokenized stock)", "stock", "0.0.10840033", ["equities", "us-tech", "consumer-tech", "stock"]),
-  sodaxAsset("TSLA", "Tesla (tokenized stock)", "stock", "0.0.10840034", ["equities", "us-tech", "ev", "autos", "stock"]),
-  sodaxAsset("MSFT", "Microsoft (tokenized stock)", "stock", "0.0.10880466", ["equities", "us-tech", "software", "ai", "stock"]),
-  sodaxAsset("SPY", "SPDR S&P 500 ETF (tokenized)", "stock", "0.0.10840039", ["equities", "index-etf", "us-large-cap", "broad-market", "stock"]),
-  sodaxAsset("QQQ", "Invesco QQQ (tokenized)", "stock", "0.0.10840042", ["equities", "index-etf", "us-tech", "nasdaq", "stock"]),
-  sodaxAsset("GLD", "SPDR Gold Trust (tokenized)", "stock", "0.0.10840047", ["commodities", "gold", "safe-haven", "index-etf", "stock"]),
+  // Tokenized stocks/ETFs: generated from the SODAX SDK registry (isRealWorldAsset) by `npm run stocks:refresh`. Mainnet only; the planner
+  // and the policy engine additionally require STOCKS_ENABLED and a per-user jurisdiction attestation (src/stocks).
+  ...SODAX_STOCKS.map(sodaxStockAsset),
 ];
+
+function sodaxStockAsset(s: SodaxStockEntry): z.input<typeof CatalogAssetSchema> {
+  return {
+    id: s.id,
+    symbol: s.id,
+    name: `${s.name} (tokenized ${/ETF|Trust|Fund/i.test(s.name) ? "fund" : "stock"})`,
+    kind: "stock",
+    decimals: s.decimals,
+    networks: ["mainnet"],
+    tokenIds: { mainnet: s.tokenId },
+    venues: ["sodax"],
+    minRiskDial: STOCK_MIN_RISK_DIAL,
+    ...(s.pythFeedId ? { pythFeedId: s.pythFeedId } : {}),
+    tags: ["equities", "stock", ...(STOCK_TAGS[s.id] ?? [])],
+  };
+}
 
 function sodaxAsset(id: string, name: string, kind: "hts" | "stock", tokenId: string, tags: string[]): z.input<typeof CatalogAssetSchema> {
   return {
@@ -201,7 +215,7 @@ function sodaxAsset(id: string, name: string, kind: "hts" | "stock", tokenId: st
 
 export const ALL_ASSETS: readonly CatalogAsset[] = Object.freeze(RAW_ASSETS.map((a) => CatalogAssetSchema.parse(a)));
 
-const SODAX_IDS = ["BTC", "ETH", "SOL", "NVDA", "AAPL", "TSLA", "MSFT", "SPY", "QQQ", "GLD"];
+const SODAX_IDS = ["BTC", "ETH", "SOL", ...SODAX_STOCKS.map((s) => s.id)];
 
 /** Verification state of every entry's token ID/decimals (mirror node, 2026-12-04). */
 export const ASSET_VERIFICATION: Readonly<Record<string, AssetVerification>> = Object.freeze({

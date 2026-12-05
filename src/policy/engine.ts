@@ -24,6 +24,7 @@ import {
   type Profile,
   type SpendRecord,
 } from "../shared/schemas.js";
+import { evaluateStockAccess, type StockGate } from "../stocks/gate.js";
 import { decodeCalldata, normAddress, type DecodedCall } from "./abis.js";
 import { ACTION_MIN_DIAL, RISK_REDUCING_ACTIONS, VENUE_MIN_DIAL, compileProfileToPolicy } from "./params.js";
 import { DAY_MS, createDbSpendStore, createMemorySpendStore, type SpendStore } from "./spend.js";
@@ -61,6 +62,8 @@ export interface PolicyEngineDeps {
   x402Caps?: { perRequestUsd?: number; perTakeUsd?: number; perDayUsd?: number };
   /** Origins (`https://host`) the agent may pay on. Omitted: any endpoint, within the caps. */
   x402Origins?: readonly string[];
+  /** Tokenized-stock gate (N2): without it every stock asset is denied (fail closed). */
+  stocks?: StockGate;
   logger?: Logger;
 }
 
@@ -213,6 +216,34 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
         }
       }
     }
+  }
+
+  /** Tokenized stocks (N2): STOCKS_ENABLED + a per-user attestation, else deny. Selling a held stock in a risk-reducing action is exempt. */
+  async function checkStocks(v: Verdict, ctx: PolicyContext, profile: Profile, riskReducing: boolean, decoded: DecodedCall | undefined): Promise<void> {
+    const refs = new Set<string>(ctx.assets ?? []);
+    for (const key of ["assetIn", "assetOut", "asset"]) {
+      const s = str(ctx.params, key);
+      if (s) refs.add(s);
+    }
+    const stocks = new Set<string>();
+    for (const ref of refs) {
+      const asset = findAsset(ref);
+      if (asset?.kind === "stock") stocks.add(asset.id);
+    }
+    for (const t of decoded?.tokens ?? []) {
+      const asset = tokenAddressToAsset.get(t);
+      if (asset?.kind === "stock") stocks.add(asset.id);
+    }
+    if (stocks.size === 0) return;
+    const assetIn = str(ctx.params, "assetIn");
+    const sellingAsset = riskReducing && assetIn ? findAsset(assetIn) : undefined;
+    const verdict = await evaluateStockAccess({
+      stocks: [...stocks],
+      ...(sellingAsset?.kind === "stock" ? { sellingStock: sellingAsset.id } : {}),
+      userId: profile.userId,
+      gate: deps.stocks,
+    });
+    if (!verdict.allowed && verdict.rule) block(v, verdict.rule, verdict.message ?? verdict.rule);
   }
 
   function checkVenue(v: Verdict, ctx: PolicyContext, profile: Profile, policy: PolicyParams, riskReducing: boolean): void {
@@ -378,6 +409,7 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
       }
       if (ctx.phase && !policy.allowedPhases.includes(ctx.phase)) block(v, "phase_not_allowed", `phase ${ctx.phase} is not allowed by the profile`);
       checkAssets(v, ctx, profile, riskReducing);
+      await checkStocks(v, ctx, profile, riskReducing, undefined);
       checkVenue(v, ctx, profile, policy, riskReducing);
       const mutating = access ? !access.readOnly : true;
       if (mutating && !riskReducing && ctx.actor === "agent" && profile.autonomyThresholdUsd <= 0) {
@@ -406,6 +438,7 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
     }
     const effectivelyReducing = riskReducing || (decoded?.riskReducing ?? false);
     checkAssets(v, ctx, profile, effectivelyReducing);
+    await checkStocks(v, ctx, profile, effectivelyReducing, decoded);
     checkVenue(v, ctx, profile, policy, effectivelyReducing);
     checkSlippageAndLeverage(v, ctx, profile, mutating, effectivelyReducing);
     checkParamRecipients(v, ctx);

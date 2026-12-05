@@ -9,6 +9,7 @@
   "scripts": {
     "setup:hcs": "tsx scripts/setup/create-hcs-topic.ts",
     "doctor": "tsx scripts/setup/doctor.ts",
+    "stocks:refresh": "tsx scripts/setup/refresh-sodax-stocks.ts",
     "leaderboard": "tsx src/leaderboard/cli.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",

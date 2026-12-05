@@ -154,6 +154,10 @@ export const EnvSchema = z.object({
     AGENT_PUBLIC_URL: optional(url),
     APPROVAL_EXPIRY_SEC: withDefault(z.coerce.number().int().min(1), 86_400),
     STOCKS_ENABLED: flag,
+    /** A stock leg that fails after earlier steps settled: "reroute" swaps the settled funds back to USDC, "cash" keeps them as cash (take goes partial). */
+    STOCK_FAILURE_MODE: withDefault(z.enum(["reroute", "cash"]), "reroute"),
+    /** Owner EVM address; when set, the stock jurisdiction attestation must be an EIP-191 signature by it. */
+    STOCKS_OWNER_ADDRESS: optional(EvmAddressSchema),
     POLYMARKET_ENABLED: flag,
     POLYMARKET_SESSION_KEY: optional(z.string().min(1)),
     POLYMARKET_DEPOSIT_WALLET: optional(EvmAddressSchema),
