@@ -1,0 +1,187 @@
+// Paid news / sentiment evidence (N4): the market sampler asks each configured x402 endpoint (X402_NEWS_ENDPOINTS) for items about a
+// take's assets. Every item is untrusted: sanitized and length-capped here, fenced again before the labelling model sees it, and
+// scored by code like any other finding (source type 'x402'). The payment is attributed to the FIRST item of a response (GraphMeta.cost),
+// so a response is never counted twice. A denied payment (budget, caps) simply yields no evidence.
+//
+// Endpoint contract (what a seller has to speak): GET <endpoint>?symbols=HBAR,SAUCE answers JSON — an array or an object holding
+// `items` / `articles` / `news` / `results` / `data` — of { title|headline, summary|description|text|content, url|link, publishedAt }.
+// Plain text is accepted as a single item.
+import { sanitizeUntrusted } from "../agent/evidence/parse.js";
+import type { Db } from "../db/client.js";
+import { sha256Hex } from "../lib/hash.js";
+import { systemClock } from "../lib/clock.js";
+import { createLogger, type Logger } from "../lib/log.js";
+import type { Clock } from "../shared/ports.js";
+import type { X402Client } from "./client.js";
+import { endpointOf } from "./client.js";
+import type { X402Cost } from "./types.js";
+
+export interface NewsEvidence {
+  content: string;
+  sourceType: "x402";
+  sourceRef: string;
+  label?: string;
+  costUsd?: number;
+  cost?: X402Cost;
+}
+
+export interface PaidNewsSource {
+  /** Evidence for one take, or [] when it is not due, nothing is new or the purchase was refused. */
+  poll(take: { id: string; assets: readonly string[] }): Promise<NewsEvidence[]>;
+}
+
+export interface PaidNewsDeps {
+  client: Pick<X402Client, "fetch">;
+  endpoints: readonly string[];
+  db: Db;
+  clock?: Clock;
+  logger?: Logger;
+  /** Minimum time between two polls of one take. Default 15 minutes. */
+  intervalMs?: number;
+  /** Items taken from one response. Default 5. */
+  maxItems?: number;
+}
+
+const ITEM_ARRAYS = ["items", "articles", "news", "results", "data"] as const;
+const CONTENT_CHARS = 600;
+const SEEN_CAP = 200;
+
+export function parseEndpoints(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+/** Origins of the configured endpoints: what the policy engine and the client may contact. */
+export function endpointOrigins(endpoints: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const e of endpoints) {
+    try {
+      out.add(new URL(e).origin);
+    } catch {
+      // an unparsable entry never becomes an allowed origin
+    }
+  }
+  return [...out];
+}
+
+const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim().length > 0 ? v : undefined);
+
+interface ParsedItem {
+  content: string;
+  url?: string;
+}
+
+/** Items of a news response, sanitized and capped. Exported for tests. */
+export function parseNewsItems(json: unknown, text: string, max = 5): ParsedItem[] {
+  let raw: unknown[] = [];
+  if (Array.isArray(json)) raw = json;
+  else if (json && typeof json === "object") {
+    for (const key of ITEM_ARRAYS) {
+      const v = (json as Record<string, unknown>)[key];
+      if (Array.isArray(v)) {
+        raw = v;
+        break;
+      }
+    }
+  } else if (text.trim().length > 0) {
+    raw = [text];
+  }
+  const items: ParsedItem[] = [];
+  for (const entry of raw) {
+    let parts: (string | undefined)[];
+    let url: string | undefined;
+    if (typeof entry === "string") parts = [entry];
+    else if (entry && typeof entry === "object") {
+      const o = entry as Record<string, unknown>;
+      parts = [str(o.title) ?? str(o.headline), str(o.summary) ?? str(o.description) ?? str(o.text) ?? str(o.content)];
+      const link = str(o.url) ?? str(o.link);
+      if (link && /^https?:\/\//i.test(link)) url = link.split(/[?#]/)[0];
+    } else continue;
+    const content = sanitizeUntrusted(parts.filter((p): p is string => p !== undefined).join(" — "))
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, CONTENT_CHARS);
+    if (content.length === 0) continue;
+    items.push({ content, ...(url ? { url } : {}) });
+    if (items.length >= max) break;
+  }
+  return items;
+}
+
+export function createPaidNewsSource(deps: PaidNewsDeps): PaidNewsSource {
+  const clock = deps.clock ?? systemClock;
+  const logger = deps.logger ?? createLogger("x402:news");
+  const interval = deps.intervalMs ?? 15 * 60_000;
+  const maxItems = deps.maxItems ?? 5;
+
+  async function loadState(takeId: string): Promise<{ ts: number; seen: string[] }> {
+    const res = await deps.db.query<{ value: { ts?: number; seen?: string[] } }>("SELECT value FROM watcher_state WHERE key = $1", [`x402:news:${takeId}`]);
+    const v = res.rows[0]?.value;
+    return { ts: typeof v?.ts === "number" ? v.ts : 0, seen: Array.isArray(v?.seen) ? v.seen : [] };
+  }
+  async function saveState(takeId: string, state: { ts: number; seen: string[] }): Promise<void> {
+    await deps.db.query(
+      "INSERT INTO watcher_state (key, value, updated_at) VALUES ($1, $2::jsonb, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+      [`x402:news:${takeId}`, JSON.stringify({ ts: state.ts, seen: state.seen.slice(-SEEN_CAP) })],
+    );
+  }
+
+  return {
+    async poll(take) {
+      if (deps.endpoints.length === 0 || take.assets.length === 0) return [];
+      const state = await loadState(take.id);
+      const now = clock.now();
+      if (now - state.ts < interval) return [];
+      // Stamp first: a purchase that is refused or fails is not retried until the next interval.
+      await saveState(take.id, { ts: now, seen: state.seen });
+
+      const seen = new Set(state.seen);
+      const out: NewsEvidence[] = [];
+      for (const endpoint of deps.endpoints) {
+        let url: URL;
+        try {
+          url = new URL(endpoint);
+        } catch {
+          logger.warn("X402_NEWS_ENDPOINTS entry is not a URL; skipped");
+          continue;
+        }
+        if (!url.searchParams.has("symbols")) url.searchParams.set("symbols", take.assets.join(","));
+        const result = await deps.client.fetch(url.href, { takeId: take.id });
+        const ref = endpointOf(url);
+        if (result.kind === "denied") {
+          logger.info("paid news not bought: refused by policy", { takeId: take.id, endpoint: ref, reasons: result.decision.reasons.map((r) => r.rule) });
+          continue;
+        }
+        if (result.kind === "payment_required_dry_run") {
+          logger.info("paid news not bought: dry-run (LIVE_TX unset)", { takeId: take.id, endpoint: ref, usd: result.quote.usd });
+          continue;
+        }
+        if (result.kind !== "paid" && !(result.kind === "free" && result.status >= 200 && result.status < 300)) {
+          logger.info("paid news unavailable", { takeId: take.id, endpoint: ref, kind: result.kind, reason: "reason" in result ? result.reason : undefined });
+          continue;
+        }
+        const items = parseNewsItems(result.json, result.body, maxItems);
+        let costPending = result.kind === "paid" ? result.cost : undefined;
+        for (const item of items) {
+          const key = sha256Hex(item.content);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push({
+            content: item.content,
+            sourceType: "x402",
+            sourceRef: item.url ?? ref,
+            label: new URL(ref).host,
+            ...(costPending ? { costUsd: costPending.usd, cost: costPending } : {}),
+          });
+          costPending = undefined;
+        }
+        // Paid but nothing new: the payment is still on the books (x402_payments, HCS); it just attaches to no finding.
+      }
+      await saveState(take.id, { ts: now, seen: [...seen] });
+      return out;
+    },
+  };
+}

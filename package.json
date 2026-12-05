@@ -25,6 +25,7 @@
     "xbot:parse": "tsx src/xbot/cli.ts parse",
     "memory:consolidate": "tsx src/memory/cli.ts",
     "skills": "tsx src/skills/cli.ts",
+    "x402": "tsx src/x402/cli.ts",
     "dev:web": "npm --prefix web run dev",
     "takes:arm": "tsx scripts/takes/cli.ts arm",
     "takes:armed": "tsx scripts/takes/cli.ts armed",
