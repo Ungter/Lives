@@ -6,7 +6,8 @@ import { serve } from "@hono/node-server";
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import type { ZodType, ZodTypeDef } from "zod";
-import type { Env } from "../config/env.js";
+import { operatorFor, type Env } from "../config/env.js";
+import { registerX402SellRoutes, type X402SellDeps } from "../x402/server.js";
 import type { Db } from "../db/client.js";
 import { getCatalog } from "../catalog/index.js";
 import { compileThesis } from "../agent/thesis/index.js";
@@ -99,6 +100,8 @@ export interface ApiDeps {
   approvals?: ApprovalService;
   /** ERC-8004 identity + reputation behind /identity and /.well-known/agent-registration.json (N5). Default: built over db, mirror and hcs (dry-run sends only). */
   identity?: IdentityService;
+  /** x402-gated evidence feed (N4), mounted only when X402_SELL_ENABLED=1. Overrides: facilitator (tests), price source, payee. */
+  x402?: Partial<Omit<X402SellDeps, "env" | "db">>;
 }
 
 export interface ApiServer extends Stoppable {
@@ -428,6 +431,18 @@ export function createApi(deps: ApiDeps): Hono {
         logger,
       }),
     userOf,
+  });
+
+  // --- x402-gated evidence feed (N4): GET /x402/takes/:id/evidence, off unless X402_SELL_ENABLED=1 ------------------------------
+  registerX402SellRoutes(app, {
+    env: deps.env,
+    db: deps.db,
+    network,
+    hcs: deps.hcs,
+    ...(deps.clock ? { clock: deps.clock } : {}),
+    logger,
+    payTo: operatorFor(deps.env, network)?.accountId,
+    ...(deps.x402 ?? {}),
   });
 
   return app;

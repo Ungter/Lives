@@ -9,8 +9,10 @@ import { createPgTriggerStore, startEntryTriggers } from "./triggers.js";
 import { startLiquidationMonitor } from "../watcher/liquidation/index.js";
 import type { LiquidationMonitor } from "../watcher/liquidation/index.js";
 import { startWatcher, type Watcher } from "../watcher/index.js";
+import type { PaidNewsSource } from "../x402/news.js";
 import { startMarketSampler, type EvidenceAgent } from "./agent.js";
 import type { Runtime } from "./runtime.js";
+import { buildX402 } from "./x402.js";
 
 export interface WatcherServices extends Stoppable {
   watcher: Watcher;
@@ -25,6 +27,8 @@ export interface WatcherServiceOptions {
   /** Start the market sampler (default: when an agent is given). */
   sampler?: boolean;
   samplerIntervalMs?: number;
+  /** Paid news (x402, N4) for the sampler. Default: built from X402_NEWS_ENDPOINTS when the sampler runs; pass `false` to disable. */
+  news?: PaidNewsSource | false;
 }
 
 export function startWatcherServices(rt: Runtime, options: WatcherServiceOptions = {}): WatcherServices {
@@ -45,11 +49,13 @@ export function startWatcherServices(rt: Runtime, options: WatcherServiceOptions
   stops.push(() => watcher.stop());
 
   if (options.agent && (options.sampler ?? true)) {
+    const news = options.news === false ? undefined : options.news ?? buildX402(rt).news;
     const sampler = startMarketSampler({
       db: rt.db,
       prices: rt.prices,
       agent: options.agent,
       network: rt.network,
+      ...(news ? { news } : {}),
       intervalMs: options.samplerIntervalMs ?? Math.max(rt.env.WATCHER_INTERVAL_MS * 4, 60_000),
     });
     stops.push(() => sampler.stop());

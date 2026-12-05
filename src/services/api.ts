@@ -39,6 +39,7 @@ export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort; 
     skills: buildSkills(rt, { executor: overrides.executor }),
     ...(overrides.agent ? { agent: overrides.agent } : {}),
     approvals: rt.approvals,
+    x402: { prices: rt.prices },
     env: rt.env,
     db: rt.db,
     executor: overrides.executor ?? rt.executor,

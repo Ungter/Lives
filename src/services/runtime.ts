@@ -22,6 +22,7 @@ import type { Clock, Embeddings, HcsPublisher, LlmClient, PriceSource, VenueAdap
 import type { Catalog, Network, Profile } from "../shared/schemas.js";
 import type { FlashPort } from "../tools/index.js";
 import { createBonzoAdapter } from "../tools/index.js";
+import { endpointOrigins, parseEndpoints } from "../x402/news.js";
 import { getVenueAdapters, saucerSwapAddresses, STADER_MAINNET } from "../venues/index.js";
 import { createChainlinkPriceSource, createFallbackPriceSource, createPythPriceSource, pythOptionsFromEnv, type HealthFactorReader } from "../watcher/index.js";
 import { createFlashExecutorDecoder, createSaucerSwapPositionDecoder, createStaderDecoder, type CalldataDecoder } from "./decoders.js";
@@ -176,6 +177,9 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
 
   const approvals =
     options.approvals ??
+    // x402 data purchases (N4): env caps on top of the profile's, and only the configured paid endpoints may be paid.
+    x402Caps: { perRequestUsd: env.X402_MAX_PER_REQUEST_USD, perTakeUsd: env.X402_TAKE_BUDGET_USD, perDayUsd: env.X402_DAILY_CAP_USD },
+    x402Origins: endpointOrigins(parseEndpoints(env.X402_NEWS_ENDPOINTS)),
     createApprovalService({
       env,
       network,
