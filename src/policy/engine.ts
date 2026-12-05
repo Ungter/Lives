@@ -24,6 +24,7 @@ import {
   type Profile,
   type SpendRecord,
 } from "../shared/schemas.js";
+import { polymarketGateRules, polymarketOrderRules, type PolymarketPolicyConfig } from "../polymarket/policy.js";
 import { evaluateStockAccess, type StockGate } from "../stocks/gate.js";
 import { evaluateBridgeCall, type BridgePolicy } from "../venues/bridges/policy.js";
 import { decodeCalldata, normAddress, type DecodedCall } from "./abis.js";
@@ -67,6 +68,8 @@ export interface PolicyEngineDeps {
   stocks?: StockGate;
   /** Bridge rules (N10): destination recipients must be ours, destinations and amounts capped. Without it every decoded bridge send is denied (fail closed). */
   bridges?: BridgePolicy;
+  /** Polymarket rules (N12): budgets, float ceiling, minimum edge, eligibility. Without it every Polymarket context is denied (fail closed). */
+  polymarket?: PolymarketPolicyConfig;
   logger?: Logger;
 }
 
@@ -382,6 +385,29 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
     return v;
   }
 
+  /** Polymarket gate (N12) for any context that names the venue: enabled, mainnet, risk dial 2+. Exits (sells) are exempt. */
+  function checkPolymarketVenue(v: Verdict, ctx: PolicyContext, profile: Profile, riskReducing: boolean): void {
+    if (ctx.venue !== "polymarket" || riskReducing) return;
+    for (const r of polymarketGateRules({ cfg: deps.polymarket, network, riskDial: profile.riskDial })) block(v, r.rule, r.message);
+  }
+
+  /**
+   * Polymarket order rule (kind 'polymarket', postNormalize): budgets from the spend ledger (kind trade, asset `poly.*`), float ceiling,
+   * minimum edge, Kelly cap, settled float and eligibility. `ctx.usdValue` is the USD cost of the order.
+   */
+  async function checkPolymarket(ctx: PolicyContext, profile: Profile): Promise<Verdict> {
+    const v = newVerdict();
+    const base = { kinds: ["trade"] as const, assetPrefix: "poly." };
+    const spend = {
+      takeUsd: ctx.takeId ? await store.total({ ...base, takeId: ctx.takeId }) : 0,
+      dayUsd: await store.total({ ...base, sinceMs: clock.now() - DAY_MS }),
+    };
+    const rules = await polymarketOrderRules({ cfg: deps.polymarket, network, riskDial: profile.riskDial, params: ctx.params, usdValue: ctx.usdValue, spend });
+    for (const r of rules) block(v, r.rule, r.message);
+    if (rules.length === 0) note(v, "polymarket", `$${(ctx.usdValue ?? 0).toFixed(2)} order; take spend $${spend.takeUsd.toFixed(2)}, today $${spend.dayUsd.toFixed(2)}`);
+    return v;
+  }
+
   function finish(stage: PolicyStage, v: Verdict): PolicyDecision {
     const outcome = v.blocks.length > 0 ? "deny" : v.approvals.length > 0 ? "needs_approval" : "allow";
     const reasons = [...v.blocks, ...v.approvals, ...v.info];
@@ -414,6 +440,7 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
       checkAssets(v, ctx, profile, riskReducing);
       await checkStocks(v, ctx, profile, riskReducing, undefined);
       checkVenue(v, ctx, profile, policy, riskReducing);
+      checkPolymarketVenue(v, ctx, profile, riskReducing);
       const mutating = access ? !access.readOnly : true;
       if (mutating && !riskReducing && ctx.actor === "agent" && profile.autonomyThresholdUsd <= 0) {
         approve(v, "autonomy_level", "the profile does not let the agent act without approval");
@@ -423,6 +450,8 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
 
     // x402 data purchases (N4) have their own rule set: caps, endpoint and payee checks, no trading checks.
     if (stage === "postNormalize" && ctx.params?.kind === "x402") return finish(stage, await checkX402(ctx, profile));
+    // Polymarket orders (N12) likewise: their own rule set, never the swap checks.
+    if (stage === "postNormalize" && ctx.params?.kind === "polymarket") return finish(stage, await checkPolymarket(ctx, profile));
 
     // postNormalize and postCore
     const mutating = descriptor ? !descriptor.readOnly : true;
@@ -443,6 +472,7 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
     checkAssets(v, ctx, profile, effectivelyReducing);
     await checkStocks(v, ctx, profile, effectivelyReducing, decoded);
     checkVenue(v, ctx, profile, policy, effectivelyReducing);
+    checkPolymarketVenue(v, ctx, profile, effectivelyReducing);
     checkSlippageAndLeverage(v, ctx, profile, mutating, effectivelyReducing);
     checkParamRecipients(v, ctx);
     if (stage === "postCore") checkTargets(v, ctx, decoded);
