@@ -2,6 +2,8 @@
 pragma solidity ^0.8.20;
 
 import {IAggregatorV3} from "../../../src/interfaces/IAggregatorV3.sol";
+import {IHederaScheduleService} from "../../../src/interfaces/IHederaScheduleService.sol";
+import {IRuleModule} from "../../../src/interfaces/IRuleModule.sol";
 import {RuleModule, IVaultExit} from "../../../src/rules/RuleModule.sol";
 import {PriceCross} from "../../../src/rules/PriceCross.sol";
 import {Node, Op, RuleReasons} from "../../../src/rules/RuleTypes.sol";
@@ -119,6 +121,43 @@ contract BrokenCallsOtherFunction is RuleModule {
 
     function _afterPoke(bool, uint8) internal override {
         IVaultWithdraw(vault).withdraw(address(0), 1);
+    }
+}
+
+/// @notice 10. S4: re-arms after every poke, also after the exit it just made (a triggered rule keeps scheduling).
+contract BrokenRearmsWhenTriggered is RuleModule {
+    constructor(address factory_) RuleModule(factory_) {}
+
+    function _afterPoke(bool, uint8) internal override {
+        _arm();
+    }
+}
+
+/// @notice 11. S4: believes every take is open, so it keeps scheduling for a closed or never-opened take.
+contract BrokenRearmsWhenClosed is RuleModule {
+    constructor(address factory_) RuleModule(factory_) {}
+
+    function _isTakeOpen() internal view override returns (bool) {
+        return initialized;
+    }
+}
+
+/// @notice 12. S4: never re-arms (the module goes silent after the first poke).
+contract BrokenNeverRearms is RuleModule {
+    constructor(address factory_) RuleModule(factory_) {}
+
+    function _afterPoke(bool, uint8) internal override {}
+}
+
+/// @notice 13. S4: books the wake-up for the vault instead of itself (the schedule would poke nothing).
+contract BrokenSchedulesWrongTarget is RuleModule {
+    constructor(address factory_) RuleModule(factory_) {}
+
+    function _afterPoke(bool triggered, uint8) internal override {
+        if (triggered || !_isTakeOpen()) return;
+        HSS_ADDRESS.call(
+            abi.encodeCall(IHederaScheduleService.scheduleCall, (vault, block.timestamp + 900, POKE_GAS_LIMIT, 0, abi.encodeCall(IRuleModule.poke, ())))
+        );
     }
 }
 

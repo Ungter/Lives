@@ -26,6 +26,10 @@ export const VARIANTS = [
   { contract: "HalmosBrokenAcceptsZeroAnswer", expect: "fail", defect: "a zero answer is trusted" },
   { contract: "HalmosBrokenCallsOtherFunction", expect: "fail", defect: "poke() also calls vault.withdraw" },
   { contract: "HalmosBrokenExitsOtherTake", expect: "fail", defect: "poke() exits a different take" },
+  { contract: "HalmosBrokenRearmsWhenTriggered", expect: "fail", defect: "poke() re-arms its HSS schedule after the exit it just made" },
+  { contract: "HalmosBrokenRearmsWhenClosed", expect: "fail", defect: "the module keeps scheduling for a take that is not open" },
+  { contract: "HalmosBrokenNeverRearms", expect: "fail", defect: "poke() never re-arms: the module goes silent after the first poke" },
+  { contract: "HalmosBrokenSchedulesWrongTarget", expect: "fail", defect: "the booked schedule targets the vault instead of the module's own poke()" },
 ];
 
 /**

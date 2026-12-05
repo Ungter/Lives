@@ -5,14 +5,18 @@ import {SymTest} from "halmos-cheatcodes/SymTest.sol";
 import {PriceCross} from "../../src/rules/PriceCross.sol";
 import {DrawdownBelow} from "../../src/rules/DrawdownBelow.sol";
 import {RuleModule} from "../../src/rules/RuleModule.sol";
+import {IRuleModule} from "../../src/interfaces/IRuleModule.sol";
 import {Kind, Node, Op, RuleReasons} from "../../src/rules/RuleTypes.sol";
 import {SymFeed} from "./TakeVaultHalmosMocks.sol";
 import {SpyVault} from "../mocks/RuleMocks.sol";
+import {MockScheduleService} from "../mocks/MockScheduleService.sol";
 import {Intruder, RevertingMarket, ShortMarket, SymMarket} from "./RuleHalmosMocks.sol";
 
 interface IRuleHevm {
     function assume(bool condition) external pure;
     function warp(uint256 timestamp) external;
+    function etch(address target, bytes calldata code) external;
+    function deal(address who, uint256 newBalance) external;
 }
 
 /// @notice Symbolic proofs for the rule primitives and modules (PROPOSAL 6.8, 6.20). Run from contracts/:
@@ -36,9 +40,13 @@ abstract contract RuleHalmosBase is SymTest {
     uint256 internal constant MAX_ANSWER = 2 ** 120;
 
     SpyVault internal spy;
+    /// @dev The Hedera Schedule Service, etched at 0x16b (storage starts empty: no bookings, every future second has capacity).
+    MockScheduleService internal hss;
 
     function setUp() public virtual {
         spy = new SpyVault();
+        vm.etch(address(0x16b), address(new MockScheduleService()).code);
+        hss = MockScheduleService(address(0x16b));
     }
 
     /// @dev The module under test (real, or a deliberately broken variant). This contract is its factory.
@@ -355,6 +363,41 @@ abstract contract RuleHalmosBase is SymTest {
         assert(address(m).balance == 0);
     }
 
+    // ---- S4 self-scheduling: re-arm iff the take is open and the rule did not trigger; always the module's own poke() ----
+
+    /// For every take status, block time, deadline and drawdown figures: after one `poke()` the module has booked a schedule IFF the
+    /// take is open and `check()` was false (no pending schedule existed, it was funded, HSS had capacity); a booking is made by the module
+    /// itself (the payer, so the call came from its own frame), targets the module itself with exactly `poke()` as calldata and no value,
+    /// at a second after now; a second `poke()` while that second is ahead books nothing more; and the module never exits unless
+    /// `check()` is true.
+    function _propRearm(uint256 a, uint256 nowTs, uint8 status, uint256 entry, uint256 current, uint256 bps) internal {
+        vm.assume(a > 0 && a <= type(uint64).max && bps > 0 && bps <= 10_000);
+        vm.assume(nowTs > 0 && nowTs < 2 ** 62 && status <= 2);
+        spy.setNav(status, entry, true, current, true);
+        Node[] memory nodes = new Node[](3);
+        nodes[0] = _comb(Kind.AnyOf, 6);
+        nodes[1] = _time(a);
+        nodes[2] = _drawdown(bps);
+        RuleModule m = _init(nodes);
+        vm.deal(address(m), 10 ether);
+        vm.warp(nowTs);
+        (bool t,) = m.check();
+        m.poke();
+        assert(spy.exitCalls() == (t ? 1 : 0));
+        uint256 booked = hss.count();
+        assert((booked == 1) == (status == 1 && !t));
+        if (booked == 1) {
+            (address caller, address to, uint256 expiry,, uint64 value, bytes memory data,,) = hss.bookingAt(0);
+            assert(caller == address(m));
+            assert(to == address(m));
+            assert(value == 0);
+            assert(keccak256(data) == keccak256(abi.encodeCall(IRuleModule.poke, ())));
+            assert(expiry > nowTs);
+            m.poke();
+            assert(hss.count() == 1);
+        }
+    }
+
     /// Only the factory initializes, and only once.
     function _propInit(uint256 a) internal {
         vm.assume(a > 0 && a <= type(uint64).max);
@@ -450,6 +493,10 @@ contract RuleModuleHalmos is RuleHalmosBase {
         _propPoke(a, nowTs, entry, current, bps);
     }
 
+    function check_poke_rearms_iffOpenAndNotTriggered_targetIsItself(uint256 a, uint256 nowTs, uint8 status, uint256 entry, uint256 current, uint256 bps) public {
+        _propRearm(a, nowTs, status, entry, current, bps);
+    }
+
     function check_initialize_onlyFactory_andOnce(uint256 a) public {
         _propInit(a);
     }
@@ -491,5 +538,9 @@ abstract contract RuleBrokenChecks is RuleHalmosBase {
 
     function checkBroken_poke_onlyExit(uint256 a, uint256 nowTs, uint256 entry, uint256 current, uint256 bps) public {
         _propPoke(a, nowTs, entry, current, bps);
+    }
+
+    function checkBroken_poke_rearm(uint256 a, uint256 nowTs, uint8 status, uint256 entry, uint256 current, uint256 bps) public {
+        _propRearm(a, nowTs, status, entry, current, bps);
     }
 }

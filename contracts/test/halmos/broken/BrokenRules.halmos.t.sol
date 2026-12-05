@@ -13,7 +13,11 @@ import {
     BrokenIgnoresRound,
     BrokenAcceptsZeroAnswer,
     BrokenCallsOtherFunction,
-    BrokenExitsOtherTake
+    BrokenExitsOtherTake,
+      BrokenRearmsWhenTriggered,
+      BrokenRearmsWhenClosed,
+      BrokenNeverRearms,
+      BrokenSchedulesWrongTarget
 } from "./BrokenRules.sol";
 
 /// @notice Template strength check (PROPOSAL 6.20): the rule properties run against modules with one defect each. `scripts/dev/strength-check.mjs`
@@ -84,5 +88,29 @@ contract HalmosBrokenCallsOtherFunction is RuleBrokenChecks {
 contract HalmosBrokenExitsOtherTake is RuleBrokenChecks {
     function _newModule() internal override returns (RuleModule) {
         return new BrokenExitsOtherTake(address(this));
+    }
+}
+
+contract HalmosBrokenRearmsWhenTriggered is RuleBrokenChecks {
+    function _newModule() internal override returns (RuleModule) {
+        return new BrokenRearmsWhenTriggered(address(this));
+    }
+}
+
+contract HalmosBrokenRearmsWhenClosed is RuleBrokenChecks {
+    function _newModule() internal override returns (RuleModule) {
+        return new BrokenRearmsWhenClosed(address(this));
+    }
+}
+
+contract HalmosBrokenNeverRearms is RuleBrokenChecks {
+    function _newModule() internal override returns (RuleModule) {
+        return new BrokenNeverRearms(address(this));
+    }
+}
+
+contract HalmosBrokenSchedulesWrongTarget is RuleBrokenChecks {
+    function _newModule() internal override returns (RuleModule) {
+        return new BrokenSchedulesWrongTarget(address(this));
     }
 }

@@ -56,7 +56,7 @@ describe("strength-check runner", () => {
     expect(mod.judge(control, [{ verdict: "PASS", test: "a" }, { verdict: "PASS", test: "b" }], 0, expected)).toMatchObject({ ok: true });
     expect(mod.judge(control, [{ verdict: "PASS", test: "a" }, { verdict: "PASS", test: "b" }], 1, expected)).toMatchObject({ ok: false });
     expect(mod.judge(broken, [{ verdict: "PASS", test: "a" }], 1)).toMatchObject({ ok: true });
-    expect(mod.expectedProperties().length).toBe(9);
+    expect(mod.expectedProperties().length).toBe(10);
   });
 
   it("a broken module must produce a counterexample; passing everything is a verdict failure", () => {
