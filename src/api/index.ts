@@ -54,6 +54,8 @@ import { createIdentityService, createPgIdentityStore, createPgOutcomeSource, re
 import { createLeaderboardService, type LeaderboardApi } from "../leaderboard/service.js";
 import { mirrorClientFor } from "../lib/mirror.js";
 import { registerLeaderboardRoutes } from "./leaderboard-routes.js";
+import { registerStocksRoutes, createStocksApi, type StocksApi } from "./stocks-routes.js";
+import { stockGateFromEnv } from "../stocks/index.js";
 
 export interface ApiDeps {
   env: Env;
@@ -105,6 +107,8 @@ export interface ApiDeps {
   identity?: IdentityService;
   /** x402-gated evidence feed (N4), mounted only when X402_SELL_ENABLED=1. Overrides: facilitator (tests), price source, payee. */
   x402?: Partial<Omit<X402SellDeps, "env" | "db">>;
+  /** Tokenized-stock eligibility behind /profile/stocks-eligibility (N2). Default: built over db. */
+  stocks?: StocksApi;
   /** Leaderboard behind GET /leaderboard (N11): computed from HCS (mirror node or the local hcs_messages index). Default: built over db and mirror. */
   leaderboard?: LeaderboardApi;
 }
@@ -171,6 +175,7 @@ export function createApi(deps: ApiDeps): Hono {
       ...(sodaxAdapter ? { limit: createSodaxLimitOrders({ adapter: sodaxAdapter, catalog: getCatalog(network), liveTx: deps.env.LIVE_TX }) } : {}),
     });
 
+  const stockGate = stockGateFromEnv(deps.env, deps.db);
   const service = createTakeService({
     repo,
     executor: deps.executor,
@@ -183,12 +188,18 @@ export function createApi(deps: ApiDeps): Hono {
     planBasket:
       deps.planBasket ??
       ((input) =>
-        planBasket(input, {
-          llm: deps.llm,
-          catalog: getCatalog(network),
-          venues: getVenueAdapters(network, { env: deps.env, mirror: deps.mirror }),
-          clock: deps.clock,
-        })),
+        Promise.resolve(stockGate.eligible(input.profile.userId)).then((stocksEligible) =>
+          planBasket(
+            { ...input, stocksEligible },
+            {
+              llm: deps.llm,
+              catalog: getCatalog(network),
+              venues: getVenueAdapters(network, { env: deps.env, mirror: deps.mirror }),
+              clock: deps.clock,
+              stocks: { enabled: stockGate.enabled && network === "mainnet", failureMode: deps.env.STOCK_FAILURE_MODE },
+            },
+          ),
+        )),
     getProfile: profileOf,
     sanitize: deps.sanitize ?? sanitizeUntrusted,
     clock: deps.clock,
@@ -403,6 +414,9 @@ export function createApi(deps: ApiDeps): Hono {
       }
     },
   });
+
+  // --- tokenized-stock eligibility (N2) ---------------------------------------------------------------------------------------
+  registerStocksRoutes(app, { stocks: deps.stocks ?? createStocksApi({ env: deps.env, db: deps.db, ...(deps.clock ? { clock: deps.clock } : {}) }), userOf });
 
   // --- ERC-8004 identity + reputation (N5) ------------------------------------------------------------------------------------
   registerIdentityRoutes(app, {

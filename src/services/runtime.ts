@@ -22,6 +22,7 @@ import type { Clock, Embeddings, HcsPublisher, LlmClient, PriceSource, VenueAdap
 import type { Catalog, Network, Profile } from "../shared/schemas.js";
 import type { FlashPort } from "../tools/index.js";
 import { createBonzoAdapter } from "../tools/index.js";
+import { createSodaxStockQuoter, stockFeedIds, stockGateFromEnv, withStockPrices } from "../stocks/index.js";
 import { endpointOrigins, parseEndpoints } from "../x402/news.js";
 import { getVenueAdapters, saucerSwapAddresses, STADER_MAINNET } from "../venues/index.js";
 import { createChainlinkPriceSource, createFallbackPriceSource, createPythPriceSource, pythOptionsFromEnv, type HealthFactorReader } from "../watcher/index.js";
@@ -110,15 +111,27 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
   const llm = options.llm ?? lazyLlm(env);
   const embeddings = options.embeddings ?? (env.OPENROUTER_API_KEY ? createOpenRouterEmbeddings(env) : undefined);
   // Pyth first (streaming, real confidence); Chainlink on Hedera serves the pairs PYTH_API_KEY has no feed or grant for (HBAR/USD).
-  const prices =
+  const stocksOn = env.STOCKS_ENABLED && network === "mainnet";
+  const pythOptions = pythOptionsFromEnv(env);
+  const basePrices =
     options.prices ??
     createFallbackPriceSource(
       [
-        createPythPriceSource({ ...pythOptionsFromEnv(env), logger: createLogger("pyth") }),
+        // Equity feeds (N2) are mapped from the catalog; a key without that grant falls back to SODAX quotes (withStockPrices below).
+        createPythPriceSource({ ...pythOptions, ...(stocksOn ? { feedIds: { ...pythOptions.feedIds, ...stockFeedIds(getCatalog(network)) } } : {}), logger: createLogger("pyth") }),
         ...(networkInfo(network).capabilities.oracles.chainlink ? [createChainlinkPriceSource({ network, rpc, logger: createLogger("chainlink") })] : []),
       ],
       { logger: createLogger("prices") },
     );
+  const prices: PriceSource =
+    options.prices || !stocksOn
+      ? basePrices
+      : withStockPrices(basePrices, {
+          stocks: new Set(getCatalog(network).assets.filter((a) => a.kind === "stock").map((a) => a.id)),
+          quote: createSodaxStockQuoter(() => venues.find((v) => v.id === "sodax"), getCatalog(network)),
+          clock: options.clock,
+          logger: createLogger("stock-prices"),
+        });
   const hcs = options.hcs ?? createHcsPublisherFromEnv(env, { network, db, logger: createLogger("hcs") });
   const catalog = getCatalog(network);
 
@@ -180,6 +193,8 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     // x402 data purchases (N4): env caps on top of the profile's, and only the configured paid endpoints may be paid.
     x402Caps: { perRequestUsd: env.X402_MAX_PER_REQUEST_USD, perTakeUsd: env.X402_TAKE_BUDGET_USD, perDayUsd: env.X402_DAILY_CAP_USD },
     x402Origins: endpointOrigins(parseEndpoints(env.X402_NEWS_ENDPOINTS)),
+    // Tokenized stocks (N2): denied unless STOCKS_ENABLED=1 and the user holds a signed jurisdiction attestation.
+    stocks: stockGateFromEnv(env, db),
     ...(account ? { allowedRecipients: [account, ...(operator ? [operator.accountId] : [])] } : {}),
     decoders,
     logger: createLogger("policy"),

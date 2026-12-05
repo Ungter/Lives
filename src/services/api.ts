@@ -12,6 +12,7 @@ import type { Runtime } from "./runtime.js";
 import { buildIdentity } from "./identity.js";
 import { buildSkeptic } from "./skeptic.js";
 import { buildSkills } from "./skills.js";
+import { stockGateFromEnv } from "../stocks/index.js";
 
 /** Lessons relevant to the take, rendered for the thesis prompt. Best effort: no embeddings or a failed call means no memories. */
 export async function memoriesFor(rt: Pick<Runtime, "db" | "embeddings" | "userId" | "logger">, text: string): Promise<string[]> {
@@ -60,7 +61,11 @@ export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort; 
         { ...input, memories: input.memories.some((m) => !m.startsWith(SKEPTIC_NOTE)) ? input.memories : [...(await memoriesFor(rt, input.text)), ...input.memories] },
         { llm: rt.llm, catalog: rt.catalog },
       ),
-    planBasket: (input) => planBasket({ ...input, fundingAsset: rt.fundingAsset }, { llm: rt.llm, catalog: rt.catalog, venues: rt.venues, policy: rt.policy }),
+    planBasket: async (input) =>
+      planBasket(
+        { ...input, fundingAsset: rt.fundingAsset, stocksEligible: await stockGateFromEnv(rt.env, rt.db).eligible(input.profile.userId) },
+        { llm: rt.llm, catalog: rt.catalog, venues: rt.venues, policy: rt.policy, stocks: { enabled: rt.env.STOCKS_ENABLED && rt.network === "mainnet", failureMode: rt.env.STOCK_FAILURE_MODE } },
+      ),
     ...(rt.env.WEB_ORIGIN ? { webOrigins: rt.env.WEB_ORIGIN.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
   };
 }
