@@ -12,7 +12,7 @@ import { createMockLlm } from "../llm/index.js";
 import { ownerEvmAddress, rawKeyHex, vaultScope } from "../multisig/index.js";
 import { fakePrices } from "../policy/fixtures.js";
 import { takeVaultAbi } from "../vault/abis.js";
-import { buildMultisig, limitTokensOf } from "./multisig.js";
+import { installMultisig, limitTokensOf } from "./multisig.js";
 import { createRuntime } from "./runtime.js";
 
 const db = await createTestDb();
@@ -55,9 +55,23 @@ describe.skipIf(!db)("multisig over the runtime (postgres)", () => {
     await rt.close();
   });
 
-  it("a hard-rule caps change proposes setLimits to the registered threshold owner; a soft change proposes nothing", async () => {
+  it("installMultisig (what dev.ts calls) registers the profile hook once, and only when a vault is configured", async () => {
+    const withVault = await runtime();
+    expect(withVault.profileHooks).toHaveLength(0);
+    expect(installMultisig(withVault)).toBeDefined();
+    expect(installMultisig(withVault)).toBeUndefined(); // already installed: no duplicate proposals
+    expect(withVault.profileHooks).toHaveLength(1);
+    await withVault.close();
+
+    const noVault = await createRuntime({ env: parseEnv({ NETWORK: "testnet" }), db: db!.pool, mirror, hcs: createMockHcsPublisher(), llm: createMockLlm({}), pgEvents: false });
+    expect(installMultisig(noVault)).toBeUndefined();
+    expect(noVault.profileHooks).toHaveLength(0);
+    await noVault.close();
+  });
+
+  it("a hard-rule caps change proposes setLimits to the registered threshold owner; a soft change proposes nothing (wired as dev.ts does)", async () => {
     const rt = await runtime();
-    const { service } = buildMultisig(rt);
+    const { service } = installMultisig(rt)!;
     const first = await rt.saveProfile({ ...(await rt.getProfile()), ownerSig: "sig" });
     // not registered yet: no proposals
     expect(await rt.approvals.list({ takeId: vaultScope(service.vaultAddress()) })).toEqual([]);

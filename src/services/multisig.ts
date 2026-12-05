@@ -4,6 +4,7 @@ import { createPgApprovalStore } from "../approvals/index.js";
 import { assetEvmAddress } from "../catalog/index.js";
 import { createLogger } from "../lib/log.js";
 import { NATIVE_TOKEN, createMultisigService, createPgOwnerStore, type LimitToken, type MultisigService } from "../multisig/index.js";
+import { vaultAddressFor } from "../vault/client.js";
 import { usdPairFor } from "../watcher/feeds.js";
 import type { Runtime } from "./runtime.js";
 
@@ -26,6 +27,18 @@ export async function limitTokensOf(rt: Pick<Runtime, "catalog" | "network" | "p
     }
   }
   return out;
+}
+
+const installed = new WeakSet<object>();
+
+/**
+ * What the running services call (src/services/dev.ts): registers the profile -> vault `setLimits` hook once per runtime, and only when a
+ * TakeVault is configured for the network (TAKE_VAULT_<NETWORK>). Dry-run unless LIVE_TX=1. Undefined when nothing was installed.
+ */
+export function installMultisig(rt: Runtime): MultisigServices | undefined {
+  if (installed.has(rt) || !vaultAddressFor(rt.env, rt.network)) return undefined;
+  installed.add(rt);
+  return buildMultisig(rt);
 }
 
 export function buildMultisig(rt: Runtime): MultisigServices {

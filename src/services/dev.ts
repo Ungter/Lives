@@ -13,6 +13,7 @@ import { createEvidenceAgent, withEvidenceSeeding, withPolymarketExit } from "./
 import { buildPolymarket, startPolymarketJobs } from "./polymarket.js";
 import { createCron, registerConsolidationJob } from "./cron.js";
 import { buildIdentity } from "./identity.js";
+import { installMultisig } from "./multisig.js";
 import { createRuntime } from "./runtime.js";
 import { startWatcherServices } from "./watcher.js";
 import { startXbotService, xbotConfigured } from "./xbot.js";
@@ -59,6 +60,9 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   // A resumed saga (approval resolved) seeds the evidence graph like a fresh take does.
   rt.approvals.setResumer(createApprovalResumer({ executor, logger: log.child("approvals") }));
   if (part === "api" || part === "all") {
+    // Profile cap changes become scheduled vault setLimits owner actions (N8) when a TakeVault is configured; dry-run unless LIVE_TX=1.
+    const multisig = installMultisig(rt);
+    if (multisig) log.info("multisig owner wiring on", { vault: multisig.service.vaultAddress(), liveTx: env.LIVE_TX });
     const api = await startApiService(rt, { executor, agent });
     stops.push(() => api.stop());
     log.info("api up", { port: api.port, network: rt.network, liveTx: env.LIVE_TX });
