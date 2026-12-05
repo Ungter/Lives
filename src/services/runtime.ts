@@ -58,6 +58,8 @@ export interface RuntimeOptions {
   polymarket?: PolymarketBase;
 }
 
+export type ProfileSavedHook = (saved: Profile, previous: Profile | undefined) => Promise<void>;
+
 export interface Runtime {
   env: Env;
   network: Network;
@@ -91,6 +93,8 @@ export interface Runtime {
   logger: Logger;
   getProfile(): Promise<Profile>;
   saveProfile(profile: Profile): Promise<Profile>;
+  /** Called after every saved profile with the stored profile and the one before it (N8: hard-rule caps -> vault limits). Failures are logged, never thrown. */
+  profileHooks: ProfileSavedHook[];
   /** Stops the event bridge and closes the pool when this runtime created it. */
   close(): Promise<void>;
 }
@@ -275,6 +279,8 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
         }
       : undefined;
 
+  const profileHooks: ProfileSavedHook[] = [];
+
   return {
     env,
     network,
@@ -302,7 +308,15 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     decoders,
     logger,
     getProfile: () => getProfile(db, userId),
-    saveProfile: (profile) => saveProfile(db, profile),
+    profileHooks,
+    saveProfile: async (profile) => {
+      const previous = profileHooks.length > 0 ? await getProfile(db, userId).catch(() => undefined) : undefined;
+      const saved = await saveProfile(db, profile);
+      for (const hook of profileHooks) {
+        await hook(saved, previous).catch((err: unknown) => logger.warn("profile hook failed", { error: err instanceof Error ? err.message : String(err) }));
+      }
+      return saved;
+    },
     async close() {
       await stopEvents?.().catch(() => undefined);
       if (ownsPool) await db.end().catch(() => undefined);
