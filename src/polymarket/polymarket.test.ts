@@ -450,6 +450,64 @@ describe("fills, evidence, exits, redemption, sweep", () => {
   });
 });
 
+describe("the whole life of one event trade, chained (all mocked)", () => {
+  it("search -> match -> Skeptic -> price-blind forecast -> edge -> size -> policy -> order -> partial fill -> cancel on evidence -> redeem -> sweep", async () => {
+    const t = setup({ withRedeem: true, objects: [matchAnswer, approve, forecast(P), forecast(0.56)] });
+    await t.ready();
+
+    // 1. search: the market passes the liquidity / spread / date filters
+    expect((await t.service.search(EVENT.question)).kept.map((m) => m.id)).toEqual([MARKET.id]);
+
+    // 2. match, Skeptic review, forecast (no price in any prompt), edge, Kelly size, policy, limit order at the ask
+    const placed = await t.service.trade(input());
+    const order = placed.order!;
+    expect(placed.status).toBe("placed");
+    expect(t.llm.objectCalls).toHaveLength(3);
+    const forecastPrompt = t.llm.objectCalls[2]!.prompt;
+    for (const field of priceFields) expect(forecastPrompt).not.toContain(field);
+    expect(order).toMatchObject({ side: "buy", outcome: "yes", price: 0.57, status: "open", forecastP: P, dryRun: false });
+    expect(t.trader.placed).toHaveLength(1);
+    expect(t.hcs.ofType("POLY_ORDER")).toHaveLength(1);
+
+    // 3. a partial fill arrives on the user stream: a position, the float is debited by the cost only
+    const filled = Math.floor((order.size * 0.5) * 100) / 100;
+    await t.service.applyStreamEvent({ kind: "fill", tradeId: "c1", orderId: order.clobOrderId!, tokenId: order.tokenId, conditionId: order.conditionId, side: "buy", size: filled, price: 0.57, status: "matched" });
+    expect(await t.store.getOrder(order.id)).toMatchObject({ status: "partial", filled });
+    expect((await t.store.getPosition(TAKE, order.tokenId))!.shares).toBeCloseTo(filled, 6);
+    expect(t.hcs.ofType("POLY_FILL")).toHaveLength(1);
+
+    // 4. new evidence lowers the forecast to 0.56: the resting remainder (edge gone at 0.57) is cancelled, the filled shares are kept (bid 0.55)
+    const review = await t.service.reviewTake(TAKE, { evidence: ["Approval odds fell after the SEC comment period."] });
+    expect(review).toMatchObject({ cancelled: [order.id], sold: [] });
+    expect(t.trader.cancelled).toEqual([order.clobOrderId]);
+    expect(t.trader.placed).toHaveLength(1); // no sell
+    expect((await t.store.getOrder(order.id))!.status).toBe("cancelled");
+    expect((await t.store.getPosition(TAKE, order.tokenId))!.status).toBe("open");
+    expect(t.hcs.ofType("POLY_CANCEL")[0]!.body.reason).toMatch(/new evidence/);
+
+    // 5. UMA resolves YES: the position redeems (CTF call through the RedeemPort), the float is credited with $1 per share
+    t.gamma.setRaw(MARKET.id, { closed: true, umaResolutionStatus: "resolved", outcomes: '["Yes","No"]', outcomePrices: '["1","0"]' });
+    const before = await t.store.settledUsd(false);
+    expect((await t.service.redeemResolved()).redeemed).toEqual([`${TAKE}:${MARKET.id}`]);
+    expect(t.redeemed).toHaveLength(1);
+    expect(await t.store.settledUsd(false)).toBeCloseTo(before + filled, 4);
+    expect(t.hcs.ofType("POLY_REDEEM")[0]!.body).toMatchObject({ payoutUsd: filled, winningOutcome: "yes", dryRun: false });
+
+    // 6. the proceeds are over the ceiling: the float manager parks the withdrawal for the owner (nothing is sent)
+    const swept = await t.float.manage();
+    expect(swept.action.kind).toBe("sweep");
+    expect(swept.transfer).toMatchObject({ direction: "in", status: "awaiting_owner" });
+
+    // the audit trail, in order
+    const types = t.hcs.published.map((p) => p.envelope.type).filter((x) => x.startsWith("POLY_") || x.startsWith("BRIDGE_"));
+    expect(types).toEqual(expect.arrayContaining(["POLY_ORDER", "POLY_FILL", "POLY_CANCEL", "POLY_REDEEM", "BRIDGE_IN"]));
+    expect(types.indexOf("POLY_ORDER")).toBeLessThan(types.indexOf("POLY_FILL"));
+    expect(types.indexOf("POLY_FILL")).toBeLessThan(types.indexOf("POLY_CANCEL"));
+    expect(types.indexOf("POLY_CANCEL")).toBeLessThan(types.indexOf("POLY_REDEEM"));
+    expect(types.indexOf("POLY_REDEEM")).toBeLessThan(types.indexOf("BRIDGE_IN"));
+  });
+});
+
 describe("resolution and redeem encoding", () => {
   it("reads only a final 1/0 UMA resolution as resolved", () => {
     expect(readResolution(undefined).resolved).toBe(false);
