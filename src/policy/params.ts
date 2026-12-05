@@ -25,6 +25,10 @@ export const VENUE_MIN_DIAL: Record<VenueId, number> = {
   bonzo: 2,
   polymarket: 2,
   hliquity: 3,
+  // Bridges move funds off Hedera: not for spot-only profiles (dial 0), where SODAX bridge-in covers funding.
+  layerzero: 1,
+  ccip: 1,
+  axelar: 1,
 };
 
 /** Lowest risk dial that may run a venue action. Actions not listed (swap, bridge, exits) need no dial. */

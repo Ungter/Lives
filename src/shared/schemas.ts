@@ -65,6 +65,10 @@ export const VenueIdSchema = z.enum([
   "polymarket",
   "hliquity",
   "vault",
+  // Additional bridges (N10): explicit bridge in/out only; SODAX stays the default bridge.
+  "layerzero",
+  "ccip",
+  "axelar",
 ]);
 export type VenueId = z.infer<typeof VenueIdSchema>;
 

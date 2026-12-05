@@ -168,6 +168,10 @@ export const EnvSchema = z.object({
     POLY_KELLY_K: withDefault(z.coerce.number().positive().max(0.25), 0.25),
     POLY_TAKE_BUDGET_USD: withDefault(z.coerce.number().nonnegative(), 10),
     POLY_DAILY_BUDGET_USD: withDefault(z.coerce.number().nonnegative(), 20),
+    /** Bridges (N10): JSON `{"ethereum":["0x.."],"*":["0x.."]}` of destination-chain addresses we own; `*` applies to every EVM chain. Default: the operator's EVM address everywhere. */
+    BRIDGE_DEST_ADDRESSES: optional(z.string().min(2)),
+    /** Largest USD value one bridge transaction may move (LayerZero / CCIP / Axelar). */
+    BRIDGE_MAX_PER_TX_USD: withDefault(z.coerce.number().nonnegative(), 100),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

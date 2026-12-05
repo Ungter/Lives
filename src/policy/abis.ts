@@ -44,6 +44,23 @@ export interface DecodedAmount {
   amount: bigint;
 }
 
+/** What a bridge send (LayerZero OFT, CCIP router, Axelar ITS) does on the destination chain (N10); checked by `evaluateBridgeCall`. */
+export interface DecodedBridge {
+  protocol: "layerzero" | "ccip" | "axelar";
+  /** Destination chain key from src/venues/bridges/chains.ts, or undefined when the chain id / selector / name is unknown. */
+  dstChain: string | undefined;
+  /** The destination identifier as it appears in the calldata (EID, selector or Axelar chain name). */
+  dstChainRaw: string;
+  /** Recipient on the destination chain, lowercase `0x` hex (a 20-byte EVM address when `recipientIsEvm`). */
+  recipient: string;
+  recipientIsEvm: boolean;
+  /** Token on Hedera (lowercase EVM address), undefined when the calldata names a token we do not know. */
+  token: string | undefined;
+  amount: bigint;
+  /** The send carries a payload (CCIP data, Axelar metadata, LayerZero compose message): arbitrary execution on the destination. */
+  hasPayload: boolean;
+}
+
 export interface DecodedCall {
   functionName: string;
   selector: Hex;
@@ -63,6 +80,8 @@ export interface DecodedCall {
   riskReducing: boolean;
   /** An ERC-20 approval: checked against the per-tx cap and the spender allowlist only. */
   isApproval: boolean;
+  /** Set by the bridge decoders (N10): the destination-side checks run in the policy engine. */
+  bridge?: DecodedBridge;
 }
 
 const lower = (a: unknown): string => String(a).toLowerCase();

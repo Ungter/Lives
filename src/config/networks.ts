@@ -52,6 +52,10 @@ export const NETWORKS: Readonly<Record<Network, NetworkInfo>> = {
         bonzo: true, // seed liquidity first
         polymarket: false,
         hliquity: false, // [verify]
+          // Bridges (N10): endpoint/router/gateway contracts verified on the testnet mirror node 2026-12-05 (src/venues/bridges/README.md).
+        layerzero: true,
+        ccip: true,
+        axelar: true,
       },
       oracles: { pythHermes: true, pythOnchain: false, chainlink: true, supra: false },
       erc8004: true,
@@ -78,6 +82,9 @@ export const NETWORKS: Readonly<Record<Network, NetworkInfo>> = {
         bonzo: false, // paused since the Jul 11, 2026 oracle exploit
         polymarket: true, // geo-restricted, nice-to-have N12
         hliquity: true, // min debt 1,800 HCHF: out of scope for small takes
+          layerzero: true, // EndpointV2 0x3a73...9aa9, EID 30316
+        ccip: true, // Router 0x87b4...5b76, selector 3229138320728879060
+        axelar: true, // Gateway 0xe432...8E31 + ITS 0xB5FB...e3C
       },
       oracles: { pythHermes: true, pythOnchain: false, chainlink: true, supra: false },
       erc8004: false, // [verify]

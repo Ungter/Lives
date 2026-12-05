@@ -19,6 +19,9 @@ export const PYTH_FEED_IDS: Readonly<Record<string, string>> = {
 /** Wrapped assets priced by their underlying feed (WHBAR is 1:1 with HBAR). */
 export const PAIR_ALIASES: Readonly<Record<string, string>> = {
   "WHBAR/USD": "HBAR/USD",
+  // Bridge-only stables (N10) trade at the peg of the token they wrap.
+  "USDT0/USD": "USDT/USD",
+  "AXLUSDC/USD": "USDC/USD",
 };
 
 /** Stable assets treated as exactly 1 USD when marking to market without a feed. */
