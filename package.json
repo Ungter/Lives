@@ -18,6 +18,7 @@
     "contracts:test": "node scripts/dev/with-foundry.mjs --cwd contracts forge test",
     "contracts:fork": "node scripts/dev/with-foundry.mjs --env FORK_TESTS=1 --cwd contracts forge test --ffi --match-path test/fork/*",
     "contracts:halmos": "node scripts/dev/with-foundry.mjs --cwd contracts halmos",
+    "contracts:strength": "node scripts/dev/strength-check.mjs",
     "web:build": "npm --prefix web run build",
     "dev": "tsx src/services/dev.ts",
     "dev:api": "tsx src/services/dev.ts --only=api",
