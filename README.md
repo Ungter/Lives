@@ -5,12 +5,12 @@ A Hedera DeFi agent prototype. You type a *take* ("HBAR is going to the moon", $
 runs every step through a **four-stage policy engine** and a **mirror-node simulation**, executes it as an **idempotent saga**, and writes
 every decision to an **HCS audit trail**. A **watcher** exits the position automatically when a kill condition fires; an **evidence graph**
 with a code-scored **conviction** decides hold / trim / exit as new findings arrive. The spec is [PROPOSAL.md](PROPOSAL.md) (this build
-covers the must-have tier M1–M11, §12).
+covers the must-have tier M1–M11 and, backend and CLI only, the should/nice tiers S1–S7 and N1–N12, §12).
 
 > **Nothing here sends a Hedera transaction by default.** Every sender (swaps, vault calls, flash runs, HCS submits, SODAX intents) is
 > dry-run unless `LIVE_TX=1`. The prototype has never been run live; see [Known gaps](#known-gaps-and-verify-items).
 
-## Status (M1–M11)
+## Status (M1–M11, S1–S7, N1–N12)
 
 | | Module | Status | Key files |
 |---|---|---|---|
@@ -25,6 +25,27 @@ covers the must-have tier M1–M11, §12).
 | M9 | Profile and hybrid-retrieval memory | implemented | `src/memory` |
 | M10 | This README | done | `README.md`, `docs/modules.md` |
 | M11 | Flash executor on Bonzo testnet + liquidation monitor | implemented; all four strategies and a monitor-driven liquidation run end to end on a local testnet fork (`npm run demo:fork`); live testnet **blocked** by Bonzo's oracle and incentives controller | `contracts/`, `src/flash`, `src/watcher/liquidation` |
+| S1 | TakeVault: on-chain caps, adapter allowlist, committed exit routes | implemented; Foundry + Halmos (6 invariants, `ExitMath`), fork demo `npm run demo:vault`; **never deployed**, no audit | `contracts/src/TakeVault.sol`, `contracts/src/adapters`, `src/vault` |
+| S2 | Rule modules: on-chain kill conditions anyone can `poke()` | implemented; Halmos 20/20, strength check; factory **never deployed**, dry-run installs | `contracts/src/rules`, `src/rules`, `scripts/dev/strength-check.mjs` |
+| S3 | Contract factory: per-take Halmos gate, optional free-form + audit | implemented; composition run end to end locally; free-form and audit **never run (paid)**, ship dry-run | `src/factory`, `tools/factory-agent` |
+| S4 | HSS self-scheduling of rule modules (HIP-1215) | implemented against a mock HSS and anvil; **needs a live testnet step** (module-frame schedule, HBAR reserve) | `contracts/src/rules/RuleSchedule.sol`, `src/rules/schedule.ts`, cron `rule-schedule` |
+| S5 | Nightly memory consolidation + `MEMORY_DIFF` | implemented; diffs need `ownerSig` (presence-checked), HCS dry-run, memory writes need embeddings; no UI | `src/memory/consolidate.ts`, `src/api/memory-routes.ts`, `npm run memory:consolidate` |
+| S6 | Conviction trims/exits with guards and owner approval | implemented; `GET/POST /takes/:id/pending*`; auth is the dev-user seam; sends dry-run | `src/agent/evidence/guards.ts`, `src/services/agent.ts`, `src/api/pending-routes.ts` |
+| S7 | Rule-triggered flash deleverage from the vault | implemented; fork demo `npm run demo:deleverage` (HF 1.08 to 1.56); **testnet blocked** by Bonzo | `contracts/src/rules/DeleverageRuleModule.sol`, `src/flash/deleverage.ts`, `src/rules/deleverage.ts` |
+| N1 | X bot: mention intake, `in`/`fade`/`if`/`exit`/`status`/`trim`/`confirm`, handle binding | implemented against a fake X API; posting needs `X_POSTING_ENABLED=1` + `LIVE_TX=1` + credentials | `src/xbot`, `src/services/xbot.ts`, `src/agent/thesis/fade.ts` |
+| N2 | Tokenized stock legs via SODAX | implemented, off unless `STOCKS_ENABLED=1` + owner-signed eligibility; mocks only | `src/stocks`, `src/api/stocks-routes.ts`, `src/catalog/sodax-stocks.ts` |
+| N3 | Conditional takes (limit orders or watcher triggers) | implemented; limit orders need a wallet-bound SODAX gateway, otherwise watcher | `src/conditional`, `src/venues/sodax/gateway.ts`, `npm run takes:arm` |
+| N4 | x402-paid news and a sellable evidence feed | implemented; dry-run default, tested against a local fake seller/facilitator | `src/x402`, `npm run x402` |
+| N5 | ERC-8004 identity + reputation, HCS-14 UAID | implemented; testnet registries are live, **nothing registered** (dry-run) | `src/identity`, `npm run identity` |
+| N6 | Skeptic agent between plan and confirm | implemented; API/X only (no UI) | `src/agent/skeptic`, `src/services/skeptic.ts` |
+| N7 | Scheduled-transaction approvals (HashPack `ScheduleSign`) | implemented; dry-run, HashPack UX **[verify]**, no inbox UI | `src/approvals`, `npm run approvals` |
+| N8 | Threshold-key (multisig) vault owners | implemented; nothing created or signed on a network | `src/multisig`, `npm run multisig` |
+| N9 | Saved macro skills | implemented; runs through the executor, dry-run | `src/skills`, `npm run skills` |
+| N10 | Bridges: LayerZero, CCIP, Axelar | implemented; quotes are live reads, **no send ever made** | `src/venues/bridges`, `npm run bridges` |
+| N11 | HCS-computed leaderboard | implemented; read-only, mirror run not done live | `src/leaderboard`, `npm run leaderboard` |
+| N12 | Polymarket legs on breaking news | implemented with mocks; **geoblocked here**, needs funding and a Deposit Wallet | `src/polymarket`, `npm run poly` |
+
+The S and N rows are backend and CLI only: **the web UI for these features is not built** (`web/` still covers M1–M10). Every manual step they need is in [docs/blockers.md](docs/blockers.md).
 
 Should-have tier: **S5** nightly memory consolidation (`src/memory/consolidate.ts`, cron at `CONSOLIDATION_HOUR_UTC`, `npm run memory:consolidate`, `/memory/*` API) is implemented. Hard-rule profile changes it finds are proposals that need `POST /memory/diffs/:id/confirm` with an `ownerSig`; the MEMORY_DIFF hash is dry-run on HCS until `LIVE_TX=1`; applying memories needs `OPENROUTER_API_KEY` (embeddings). The diff has no UI yet (backend only).
 
@@ -109,6 +130,23 @@ flowchart LR
   EV --> DB[(Postgres + pgvector)]
   EX --> DB
   RT -.wires.-> API & Agent & Exec & Watch
+    subgraph Chain["on-chain (contracts/, never deployed yet)"]
+    TV[TakeVault<br/>caps · adapters · committed exits]
+    RM[rule modules<br/>poke · HSS self-schedule · deleverage]
+  end
+  subgraph Edge["entry and owner surfaces (backend only)"]
+    XB[X bot · conditional takes · macros]
+    AP[approvals · multisig owner]
+    SK[skeptic · x402 · identity · leaderboard]
+    PM[Polymarket · bridges · stocks]
+  end
+  EX -->|TAKE_VAULT_NETWORK set| TV
+  RM -->|vault.exit / deleverage| TV
+  FAC[contract factory] -->|registerRule| RM
+  XB --> SVC
+  AP -->|ScheduleCreate| EX
+  SK --> SVC
+  PM --> EX
 ```
 
 The lanes only touch through `src/shared/schemas.ts` (zod), `src/shared/ports.ts` (interfaces) and each module's `index.ts`
@@ -131,9 +169,15 @@ The lanes only touch through `src/shared/schemas.ts` (zod), `src/shared/ports.ts
 | `src/memory` | profile store and hybrid (BM25 + vector + recency + outcome) memory retrieval |
 | `src/api` | Hono HTTP API, SSE graph stream, Postgres repository |
 | `src/services` | composition root, evidence agent, watcher and API services, entry triggers, HAK toolkit, `dev.ts` |
-| `contracts` | Foundry project: `FlashExecutor.sol`, unit, fork and Halmos tests |
+| `contracts` | Foundry project: `FlashExecutor.sol`, `TakeVault.sol` + adapters, `rules/` (rule modules, factory, HSS schedule, deleverage variant), unit, fork and Halmos tests |
+| `src/vault`, `src/rules`, `src/factory` | TakeVault client/encoders/routing, rule-module compiler, installer, keeper and schedule keeper, contract factory pipeline (`tools/factory-agent` is its sandboxed Agent SDK subprocess) |
+| `src/xbot`, `src/conditional`, `src/skills` | X bot (mention polling, grammar, handle binding), conditional take arming and limit orders, saved macros |
+| `src/approvals`, `src/multisig`, `src/identity` | scheduled-transaction approvals, threshold-key vault owners, ERC-8004 identity/reputation and HCS-14 UAID |
+| `src/agent/skeptic`, `src/x402`, `src/leaderboard` | Skeptic review and fades, x402 client/news/sell feed, HCS-computed leaderboard |
+| `src/stocks`, `src/polymarket`, `src/venues/bridges` | stock legs and eligibility, Polymarket trading and float, LayerZero/CCIP/Axelar adapters |
 | `web` | standalone Next.js app (own `package.json`) |
-| `scripts/demo` | `dry-run.ts`, the end-to-end dry-run demo; `m11-fork.ts`, M11 on a local testnet fork |
+| `scripts/demo` | `dry-run.ts`, the end-to-end dry-run demo; `m11-fork.ts`, M11 on a local testnet fork; `vault-fork.ts` and `vault-deleverage-fork.ts`, the vault and the flash deleverage on a fork |
+| `scripts/takes`, `scripts/dev` | conditional take CLI; Foundry/uv PATH wrapper and `strength-check.mjs` |
 | `scripts/setup`, `scripts/dev` | HCS topic creation, `doctor`, the Foundry/uv PATH wrapper |
 
 ## Setup
@@ -162,6 +206,18 @@ The lanes only touch through `src/shared/schemas.ts` (zod), `src/shared/ports.ts
 | `npm run dev:web` | the Next.js app on `:3000` (`NEXT_PUBLIC_API_URL`, default `http://localhost:8787`) |
 | `npm run demo:dry` | the end-to-end dry-run demo; `-- --mock-llm` scripts the model (no paid calls); also `--text=`, `--amount=`, `--risk=` |
 | `npm run demo:fork` | M11 on a local fork of Hedera testnet (below); `-- --drop=12` sets the HBAR drop, `--keep` leaves anvil running |
+| `npm run demo:vault` | S1 on a local fork: vault legs within limits, on-chain denials (`PerTxLimit`, `PerDayLimit`, `AdapterNotAllowed`, `NotOwner`, `NotAuthorized`), committed exit |
+| `npm run demo:deleverage` | S7 on a local fork: HBAR drops, one rule-module `poke()` flashes the vault's Bonzo position back to the target health factor |
+| `npm run dev:xbot` / `xbot:once` / `xbot:parse -- "<text>"` | N1 X bot loop, one poll, offline grammar check (`dev` starts it when `X_BEARER_TOKEN` and `X_BOT_USER_ID` are set) |
+| `npm run takes:arm` / `takes:armed` / `takes:cancel` | N3 conditional takes |
+| `npm run rules` | S2/S4/S7 rule modules: `compile`, `hashes`, `install`, `check`, `poke`, `schedule` (`-- --help`) |
+| `npm run factory` | S3 contract factory jobs (`strength` subcommand; `--audit` or `FACTORY_AUDIT=1` for the paid audit) |
+| `npm run memory:consolidate` | S5 nightly consolidation by hand (`--dry`, `--user`, `--day`) |
+| `npm run skills` | N9 `list`, `save --take <id>`, `run <id> --dry` |
+| `npm run x402` | N4 `probe`, `payments`, `news` |
+| `npm run approvals` / `identity` / `multisig` | N7 (`list`, `show`, `sign --dry`, `reject`, `sync`), N5 (`show`, `uaid`, `register --dry`, `reputation`, `publish`, `verify`, `sync`), N8 (`create`, `propose`, `status`, `sign`, `register`) |
+| `npm run bridges` / `poly` / `leaderboard` | N10 (`list`, `quote`, `build`, `status`, `verify`), N12 (`search`, `forecast --dry`, float), N11 (read-only; `-- --source=mirror --topic <id>`) |
+| `npm run stocks:refresh [-- --pyth]` | N2 regenerates `src/catalog/sodax-stocks.ts` from the SODAX registry |
 
 `npm run demo:dry` runs, on testnet, in a throwaway Postgres schema: take → thesis → basket (every leg dry-evaluated by the policy engine)
 → mirror-node simulation → dry-run execution → HCS envelopes (printed, never sent) → a synthetic price crosses the kill level → the
@@ -219,8 +275,14 @@ live testnet state.
 | `npm run contracts:test` | Foundry unit tests with mocks (fork tests skip without `FORK_TESTS`) |
 | `npm run contracts:fork` | read-only fork tests against Bonzo testnet |
 | `npm run contracts:halmos` | symbolic `check_*` properties (several minutes) |
+| `npm run contracts:strength` | S2/S3/S4 strength check: the Halmos properties must pass on the controls and produce a counterexample for every deliberately broken module (15 variants) |
 | `npm run web:build` | web typecheck, lint and production build |
-| `set LIVE_READ=1&& npx vitest run src/venues src/flash src/watcher` | live read-only tests (mirror node, JSON-RPC, SaucerSwap, Hermes, Chainlink); Windows cmd syntax |
+| `set LIVE_READ=1&& npx vitest run src/venues src/flash src/watcher` | live read-only tests (mirror node, JSON-RPC, SaucerSwap, Hermes, Chainlink); Windows cmd syntax. Also gates the live-read cases of `src/stocks`, `src/identity`, `src/venues/bridges` |
+
+Last full run (see [handoff.md](handoff.md), integration entry): `tsc` clean; vitest 1,700 passed / 28 skipped; forge 287 passed / 1 skipped;
+Halmos 66 properties in 7 contracts (DeleverageModule 2, DeleverageVault 4, FlashExecutor 10, FlashExecutorVault 6, RuleModule 20, ExitMath 8,
+TakeVault 16), 0 failed or timed out; `contracts:strength` 15 variants (2 controls pass, 13 broken variants caught); `demo:dry --mock-llm`,
+`demo:fork`, `demo:vault`, `demo:deleverage` and `web:build` pass. Postgres-backed tests skip without a reachable database.
 
 ## Safety switches
 
@@ -232,6 +294,14 @@ live testnet state.
   `src/services/decoders.ts`).
 - Idempotency keys (`<takeId>:<stepId>`) on every step, SODAX intents included; a crashed send is reconciled from the mirror node, never re-sent.
 - Tests never hit paid APIs or send transactions; live read tests are gated by `LIVE_READ=1`.
+- Further gates added by S/N (all off or dry-run by default, listed in `env.example`):
+  - Vault routing needs `TAKE_VAULT_<NETWORK>` (+ `TAKE_VAULT_ADAPTERS_<NETWORK>`); rule modules need `RULE_FACTORY_<NETWORK>`, the S7 variant `DELEVERAGE_RULE_FACTORY_<NETWORK>`. Unset means the previous behaviour.
+  - `FACTORY_AUDIT=1` (paid audit; free-form generation also needs `ANTHROPIC_API_KEY`). A factory ship is dry unless `LIVE_TX=1` and the job is not a dry run.
+  - X bot posts only with `X_POSTING_ENABLED=1` and `LIVE_TX=1`; handle trades need both an X sign-in and a verified wallet signature.
+  - `STOCKS_ENABLED=1` plus an owner-signed jurisdiction attestation for stock legs; `POLYMARKET_ENABLED=1` plus a passing geoblock check for Polymarket; `X402_SELL_ENABLED=1` to sell evidence. x402 purchases are bounded by `X402_*` caps and only configured origins.
+  - Bridges: the policy engine denies any recipient outside `BRIDGE_DEST_ADDRESSES` (default our own address) and anything above `BRIDGE_MAX_PER_TX_USD`.
+  - Owner-level changes (profile hard rules, memory diffs, stock eligibility) need `ownerSig`, still only checked for presence unless `STOCKS_OWNER_ADDRESS` is set; vault owner actions can go through a threshold-key owner (N8) and scheduled approvals (N7).
+  - `SKEPTIC_ENABLED` (default on) blocks `confirm` on high-severity objections.
 
 ## Going live (testnet)
 
@@ -245,6 +315,10 @@ None of this has been done; each item needs an operator.
 3. Optional: add HBAR/USD to the `PYTH_API_KEY` grants for streaming HBAR prices; until then HBAR/USD comes from Chainlink (`npm run doctor`
    lists which feeds the key reads).
 4. Mainnet (SODAX, Stader, real SaucerSwap prices) only with a small float and a wallet-bound SODAX gateway.
+5. Should/Nice tiers (each is dry-run until its step is done; the full deduplicated list with exact actions is [docs/blockers.md](docs/blockers.md)):
+   - Contracts: deploy `DeployTakeVault.s.sol`, `DeployRuleModuleFactory.s.sol` and the deleverage factory (funded key, `LIVE_TX=1`, `--broadcast`), then owner setup (limits, feeds, `setAdapter`, `approveRuleTemplate` / `approveDeleverageTemplate`, `setFlashExecutor`), HBAR to each module, and set `TAKE_VAULT_*`, `RULE_FACTORY_*`, `DELEVERAGE_RULE_FACTORY_*`. Run an audit before real funds.
+   - Accounts and keys: `OPENROUTER_API_KEY` (consolidation), `ANTHROPIC_API_KEY` (factory), X app + OAuth tokens (N1), x402 facilitator and news endpoint (N4), `AGENT_PUBLIC_URL` and `LIVE_TX=1 npm run identity -- register` (N5), Polymarket Deposit Wallet and Session Key (N12), key holders' public keys (N8).
+   - Humans: HashPack `ScheduleSign` (N7, N8), owner wallet signatures for `ownerSig`, stock attestation and Polymarket withdrawals.
 
 ## Known gaps and [verify] items
 
@@ -312,7 +386,14 @@ None of this has been done; each item needs an operator.
   wallet-bound gateway is injected; the default gateway has none), everything else is watched by the trigger loop. A filled limit order
   marks the take `open` but the executor ledger does not reconcile the fill (no execution rows); the SDK hash `getStatus` keys on for
   limit orders is a [verify] item.
-- **Not built (Should/Could tiers):** (the take vault is built: S1, the on-chain rule modules: S2), ERC-8004, Polymarket, Supra (x402 data purchases: see N4; untested against a real facilitator). Capabilities marked `[verify]` in PROPOSAL §11 (Stader testnet, HLiquity, ERC-8004) are `false` in `src/config/networks.ts`.
+- **S and N tiers are backend and CLI only; the web UI for them is not built** (no diff, pending-decision, Skeptic, approvals inbox, macro, leaderboard, identity or vault screens). Still not built: Supra as a second oracle (unverified on Hedera), the HSS keeper-module alternative, Hedera DID issuance for the UAID (documented only), a CCIP bridge-in, contract-key owners for N8, and a Polygon signer/`RedeemPort`/`WithdrawPort` for live Polymarket sweeps and redemptions. Capabilities marked `[verify]` in PROPOSAL §11 (Stader testnet, HLiquity) stay `false` in `src/config/networks.ts`.
+- **Contracts S1/S2/S4/S7 were never deployed and never audited.** The six vault invariants and the rule primitives are proved with Halmos on the real contracts (66 properties, 0 failed) and fuzzed with Foundry (287 tests), but only against mocks and local forks; the vault's adapters' HTS behaviour is only exercised on the fork. Day limits use a fixed UTC day, not a rolling window; a failed exit route emits `ExitRouteFailed` and keeps the take open. SODAX legs stay on the operator account (SODAX intents from a contract are **[verify]**), and Chainlink feeds on testnet exist only for HBAR/USD and USDC/USD.
+- **Auth and signatures:** the S6 pending-decision endpoints trust the `userOf` dev-user seam (real auth belongs in `resolveUser`); `ownerSig` is presence-checked except for stock eligibility with `STOCKS_OWNER_ADDRESS`; HashPack's `signMessages` format and `ScheduleSign` UX are **[verify]**.
+- **Approvals/multisig:** a schedule that executed is trusted as done (a reverted inner `ContractExecute` is not re-read); owner approvals publish to the agent topic; a threshold owner needs the vault deployed first and a `transferOwnership` from the current owner's wallet.
+- **Memory (S5):** `tauTrim`/`tauExit` changes are proposals (only `preferredVenues` and `trimPct` apply directly); without embeddings the nightly job applies retirements and the profile part and defers memory writes.
+- **Skeptic/X/stocks/macros:** a model failure asks the owner to confirm instead of clearing; X replies go to the mention post; stock swaps and the $5 floor were never tested with SODAX, and `BLOCKED_STOCK_JURISDICTIONS` needs legal review; macro takes only unwind through the legs `attachMacroLegs` records and native Hedera steps (association, transfers) are not expressible; a limit-order fill opens the take without executor ledger rows.
+- **Bridges/Polymarket/x402:** nothing was sent; bridge steps do not go through the TakeVault; the USDC take funding asset is not bridgeable with LayerZero/CCIP/Axelar; x402 was tested against a local fake seller and facilitator only (facilitator HBAR/`0.0.0` fee-payer support is **[verify]**); this machine is geoblocked for Polymarket.
+- **Leaderboard (N11):** P&L uses USD amounts from receipts, not on-chain price lookups; fades are paper positions scored as the negative of the faded take's return (floored at -100%).
 - **`web/`** pins TypeScript 5.9 (Next compatibility); the root uses TypeScript 7.
 - **[verify] markers in code:** Bonzo reserve list on testnet, SaucerSwap fee tier 1500 tick spacing, SODAX bridge fee and money-market rates,
   Stader contract IDs (plugin defaults confirmed by a live `isStakePaused()` read).
