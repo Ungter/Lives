@@ -3,6 +3,14 @@
 // policy checks apply to every tool.
 import type { MirrorClient } from "../lib/mirror.js";
 import type { Clock, ExecutorPort, PriceSource, VenueAdapter } from "../shared/ports.js";
+
+/** Macro skills behind run_macro_tool / list_macros_tool; bound to the acting user by the services layer (src/skills/port.ts). */
+export interface MacroPort {
+  list(): Promise<{ id: string; name: string; description?: string; parameters: { name: string; type: string; description?: string }[]; steps: string[] }[]>;
+  /** Expands and executes through the executor (policy-gated, dry-run unless LIVE_TX). */
+  run(input: { macroId: string; params: Record<string, unknown>; takeId?: string; notionalUsd?: number; invocationId?: string }): Promise<{ takeId: string; invocationId: string; report: import("../shared/schemas.js").ExecutionReport }>;
+}
+
 import type { Catalog, CatalogAsset, FlashPlan, FlashRequest, FlashRun, Network } from "../shared/schemas.js";
 
 /** Flash-strategy passthrough (lane D: src/flash). Integrate wires `planFlash` / `executeFlash` with their deps. */
@@ -29,4 +37,6 @@ export interface ToolDeps {
   clock?: Clock;
   /** Slippage used when the model gives none. Default 50 bps (the policy clamps to the profile cap anyway). */
   defaultSlippageBps?: number;
+  /** Saved macro skills (N9, src/skills): list_macros_tool / run_macro_tool. Absent = those tools do not exist. */
+  macros?: MacroPort;
 }

@@ -57,6 +57,8 @@ export const TOOL_NAMES = {
   factoryGenerateRule: "factory_generate_rule_tool",
   factoryVerifyRule: "factory_verify_rule_tool",
   factoryDeployRule: "factory_deploy_rule_tool",
+  listMacros: "list_macros_tool",
+  runMacro: "run_macro_tool",
 } as const;
 
 const C = CORE_TOOL_NAMES;
@@ -97,6 +99,9 @@ const SPECS: readonly ToolSpec[] = [
   // monitor: trim / exit
   { name: T.vaultTrim, description: "Trim every open leg of a take by a percentage.", phases: ["monitor"], readOnly: WRITE, venue: "vault" },
   { name: T.vaultExit, description: "Exit a take through its committed exit routes.", phases: ["execute", "monitor"], readOnly: WRITE, venue: "vault" },
+  // macro skills (N9): listing is read-only; running goes through the executor, which gates every expanded step with the policy engine
+  { name: T.listMacros, description: "List the user's saved macro skills and their parameters.", phases: ["plan"], readOnly: READ },
+  { name: T.runMacro, description: "Run a saved macro skill; every step still passes the policy engine.", phases: ["execute"], readOnly: WRITE },
   // factory
   { name: T.factoryGenerateRule, description: "Generate a rule module from a kill condition.", phases: ["factory"], readOnly: WRITE },
   { name: T.factoryVerifyRule, description: "Run Halmos and static analysis on a generated rule module.", phases: ["factory"], readOnly: READ },

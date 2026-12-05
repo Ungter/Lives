@@ -7,8 +7,10 @@ import { ACTION_SPECS, VenueActionTool, createActionTools } from "./action-tools
 import { CatalogSearchTool, GetLiquidityTool, GetPriceTool, GetQuoteTool, SimulateTxTool, searchAssets } from "./query-tools.js";
 import { FlashStrategyTool, VaultExitTool, VaultTrimTool } from "./special-tools.js";
 import type { ToolDeps } from "./types.js";
+import { ListMacrosTool, RunMacroTool } from "./macro-tools.js";
 
-export type { ToolDeps, FlashPort } from "./types.js";
+export type { ToolDeps, FlashPort, MacroPort } from "./types.js";
+export { ListMacrosTool, RunMacroTool } from "./macro-tools.js";
 export { VenueActionTool, ACTION_SPECS, createActionTools } from "./action-tools.js";
 export { CatalogSearchTool, GetLiquidityTool, GetPriceTool, GetQuoteTool, SimulateTxTool, searchAssets } from "./query-tools.js";
 export { FlashStrategyTool, VaultExitTool, VaultTrimTool } from "./special-tools.js";
@@ -27,6 +29,8 @@ export function createTools(deps: ToolDeps): Tool[] {
     new VaultExitTool(deps),
     new VaultTrimTool(deps),
     new FlashStrategyTool(deps),
+    new ListMacrosTool(deps),
+    new RunMacroTool(deps),
   ];
   return tools.filter((t) => {
     if (!toolAvailable(t.method, deps.network)) return false;
@@ -34,6 +38,7 @@ export function createTools(deps: ToolDeps): Tool[] {
     if (t.method === TOOL_NAMES.simulateTx && !deps.mirror) return false;
     if (t.method === TOOL_NAMES.flashStrategy && !deps.flash) return false;
     if (t.method === TOOL_NAMES.vaultTrim && !deps.executor.trimTake) return false;
+    if ((t.method === TOOL_NAMES.listMacros || t.method === TOOL_NAMES.runMacro) && !deps.macros) return false;
     if (t instanceof VenueActionTool) {
       const spec = ACTION_SPECS.find((s) => s.method === t.method);
       return !!spec && spec.venues.some((v) => deps.venues.some((a) => a.id === v && a.networks.includes(deps.network) && a.actions.includes(spec.action)));

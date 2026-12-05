@@ -18,10 +18,10 @@ import {
 const C = CORE_TOOL_NAMES;
 
 const intake = [T.catalogSearch, T.getQuote, T.getPrice, C.exchangeRate];
-const plan = [T.getQuote, T.getPrice, C.exchangeRate, T.getLiquidity, T.simulateTx, C.hbarBalance, C.tokenBalances, C.contractInfo];
+const plan = [T.getQuote, T.getPrice, C.exchangeRate, T.getLiquidity, T.simulateTx, C.hbarBalance, C.tokenBalances, C.contractInfo, T.listMacros];
 const executeCommon = [
   C.hbarBalance, C.tokenBalances, C.transactionRecord, T.saucerswapSwap, T.saucerswapAddLiquidity, T.saucerswapRemoveLiquidity,
-  C.transferHbar, C.transferToken, C.associateToken, C.submitTopicMessage, T.vaultExit,
+  C.transferHbar, C.transferToken, C.associateToken, C.submitTopicMessage, T.vaultExit, T.runMacro,
 ];
 const bonzoTools = [T.bonzoSupply, T.bonzoWithdraw, T.bonzoBorrow, T.bonzoRepay, T.flashStrategy];
 const mainnetTools = [T.staderStake, T.staderUnstake, T.sodaxSwapIntent, T.sodaxBridgeIntent];
