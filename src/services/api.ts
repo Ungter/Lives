@@ -25,8 +25,9 @@ export async function memoriesFor(rt: Pick<Runtime, "db" | "embeddings" | "userI
  * ApiDeps over the runtime. `executor` may be a wrapped executor (see agent.ts: seeds the evidence graph when a take opens).
  * The planner gets the policy engine, so a leg the engine would deny is noted and dropped at proposal time, not at execution time.
  */
-export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort } = {}): ApiDeps {
+export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort; agent?: ApiDeps["agent"] } = {}): ApiDeps {
   return {
+    ...(overrides.agent ? { agent: overrides.agent } : {}),
     env: rt.env,
     db: rt.db,
     executor: overrides.executor ?? rt.executor,
@@ -51,6 +52,6 @@ export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort }
   };
 }
 
-export async function startApiService(rt: Runtime, options: { executor?: ExecutorPort; port?: number } = {}): Promise<ApiServer> {
-  return startApi(buildApiDeps(rt, { executor: options.executor }), { port: options.port ?? rt.env.API_PORT });
+export async function startApiService(rt: Runtime, options: { executor?: ExecutorPort; agent?: ApiDeps["agent"]; port?: number } = {}): Promise<ApiServer> {
+  return startApi(buildApiDeps(rt, { executor: options.executor, agent: options.agent }), { port: options.port ?? rt.env.API_PORT });
 }

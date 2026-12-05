@@ -35,12 +35,20 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     events: rt.events,
     executor: rt.executor,
     getProfile: (userId) => getProfile(rt.db, userId),
+    policy: rt.policy,
+    network: rt.network,
+    guard: {
+      cooldownMs: env.AGENT_TRIM_COOLDOWN_MIN * 60_000,
+      rearmBand: env.AGENT_TRIM_REARM_BAND,
+      minRemainingFraction: env.AGENT_MIN_POSITION_PCT / 100,
+    },
+    pendingTtlMs: env.AGENT_PENDING_TTL_MIN * 60_000,
   });
   const stops: (() => Promise<void>)[] = [];
 
   const executor = withEvidenceSeeding(rt.executor, agent);
   if (part === "api" || part === "all") {
-    const api = await startApiService(rt, { executor });
+    const api = await startApiService(rt, { executor, agent });
     stops.push(() => api.stop());
     log.info("api up", { port: api.port, network: rt.network, liveTx: env.LIVE_TX });
   }
@@ -53,6 +61,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     // Lanes register their jobs here (rule re-arm, nightly consolidation, ...); none yet.
     const cron = createCron({ logger: log.child("cron") });
     registerConsolidationJob(cron, rt);
+    cron.registerJob({ name: "pending-decision-expiry", everyMs: 60_000, run: async () => void (await agent.expirePending()) });
     cron.start();
     stops.push(() => cron.stop());
     log.info("cron up", { jobs: cron.jobs() });

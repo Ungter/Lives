@@ -42,6 +42,7 @@ import { createMemoryConditionalStore, createPgConditionalStore, type Conditiona
 import { registerEventRoutes } from "./sse.js";
 import { ClarifyBodySchema, ComposeBodySchema, ExitBodySchema, ListQuerySchema, ProfileUpdateSchema } from "./types.js";
 import { createMemoryApi, registerMemoryRoutes, type MemoryApi } from "./memory-routes.js";
+import { registerPendingRoutes, type PendingDecisionsApi } from "./pending-routes.js";
 
 export interface ApiDeps {
   env: Env;
@@ -79,6 +80,8 @@ export interface ApiDeps {
   /** Conditional takes (src/conditional): defaults to a pg store (memory store when `repo` is injected) and, on mainnet, SODAX limit orders. */
   conditional?: ConditionalTakes;
   conditionalStore?: ConditionalStore;
+  /** Evidence agent behind /takes/:id/pending (S6). Without it the routes answer 404 (nothing can be parked). */
+  agent?: PendingDecisionsApi;
 }
 
 export interface ApiServer extends Stoppable {
@@ -327,6 +330,12 @@ export function createApi(deps: ApiDeps): Hono {
       if (err instanceof Error && /owner.?sig/i.test(err.message)) throw new ApiError("owner_signature_required", err.message);
       throw err;
     }
+  });
+
+  // --- parked conviction decisions (S6) ---------------------------------------------------------------------------------
+  registerPendingRoutes(app, {
+    agent: deps.agent ?? { listPending: async () => [], approveDecision: async () => undefined, reject: async () => undefined },
+    takeIdOf: async (c) => (await service.loadTake(await userOf(c), takeIdParam(c))).id,
   });
 
   // --- memory consolidation (S5) ----------------------------------------------------------------------------------------
