@@ -11,6 +11,8 @@ import { migrate } from "../db/migrate.js";
 import { startApiService } from "./api.js";
 import { createEvidenceAgent, withEvidenceSeeding, withPolymarketExit } from "./agent.js";
 import { buildPolymarket, startPolymarketJobs } from "./polymarket.js";
+import { buildRules } from "./rules.js";
+import { withRuleModules } from "../rules/wire.js";
 import { createCron, registerConsolidationJob } from "./cron.js";
 import { buildIdentity } from "./identity.js";
 import { installMultisig } from "./multisig.js";
@@ -56,7 +58,10 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   const stops: (() => Promise<void>)[] = [];
 
   const seeded = withEvidenceSeeding(rt.executor, agent);
-  const executor = poly ? withPolymarketExit(seeded, poly.service) : seeded;
+  // Rule modules (S2): a take that opens on the vault gets an on-chain rule for the kill conditions the chain can decide (dry-run unless LIVE_TX=1).
+  const rules = buildRules(rt);
+  const ruled = rules ? withRuleModules(seeded, rules.service) : seeded;
+  const executor = poly ? withPolymarketExit(ruled, poly.service) : ruled;
   // A resumed saga (approval resolved) seeds the evidence graph like a fresh take does.
   rt.approvals.setResumer(createApprovalResumer({ executor, logger: log.child("approvals") }));
   if (part === "api" || part === "all") {
@@ -81,6 +86,8 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     // ERC-8004 reputation (N5): one outcome record per closed take (dry run unless LIVE_TX=1; policy-gated).
     const identity = buildIdentity(rt);
     cron.registerJob({ name: "reputation-sweep", everyMs: 120_000, run: async () => void (await identity.sweep()) });
+    // Rule modules (S2): poke the modules whose on-chain rule fired (permissionless; dry run unless LIVE_TX=1).
+    if (rules) cron.registerJob({ name: "rule-keeper", everyMs: env.RULE_POKE_INTERVAL_SEC * 1000, run: async () => void (await rules.keep()) });
     // Polymarket float refill / sweep / redemption jobs and the user order stream (N12).
     if (poly) {
       const jobs = startPolymarketJobs(rt, poly, cron);

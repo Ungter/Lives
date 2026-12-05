@@ -38,6 +38,7 @@
     "bridges": "tsx src/venues/bridges/cli.ts",
     "multisig": "tsx src/multisig/cli.ts",
     "poly": "tsx src/polymarket/cli.ts",
+    "rules": "tsx src/rules/cli.ts",
     "demo:dry": "tsx scripts/demo/dry-run.ts",
     "demo:fork": "tsx scripts/demo/m11-fork.ts",
     "demo:vault": "tsx scripts/demo/vault-fork.ts",

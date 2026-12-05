@@ -30,6 +30,9 @@ import { polymarketBaseFromEnv, createPolymarketAdapter, type PolymarketBase, ty
 import { getVenueAdapters, saucerSwapAddresses, STADER_MAINNET } from "../venues/index.js";
 import { createChainlinkPriceSource, createFallbackPriceSource, createPythPriceSource, pythOptionsFromEnv, type HealthFactorReader } from "../watcher/index.js";
 import { vaultContracts, vaultRoutingFromEnv, type VaultRouting } from "../vault/routing.js";
+import { createRuleFactoryDecoder } from "../rules/decoder.js";
+import { ruleFactoryFromEnv } from "../rules/config.js";
+import type { Address } from "viem";
 import { createFlashExecutorDecoder, createSaucerSwapPositionDecoder, createStaderDecoder, createTakeVaultDecoder, type CalldataDecoder } from "./decoders.js";
 
 export interface RuntimeOptions {
@@ -86,6 +89,10 @@ export interface Runtime {
   account?: string;
   /** TakeVault routing when TAKE_VAULT_<NETWORK> is set (S1). */
   vault?: VaultRouting;
+  /** RuleModuleFactory when RULE_FACTORY_<NETWORK> is set next to a vault (S2). */
+  ruleFactory?: Address;
+  /** The live transaction transport (only used when LIVE_TX=1), when an operator key or an injected sender exists. */
+  sender?: TxSender;
   /** Flash client deps (testnet only). */
   flashDeps?: FlashDeps;
   flash?: FlashPort;
@@ -187,6 +194,9 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
   // TakeVault (S1): venue legs and exits go through the vault when TAKE_VAULT_<NETWORK> is set; unset changes nothing.
   const vault = vaultRoutingFromEnv(env, network, { rpc });
   if (vault) decoders.push(createTakeVaultDecoder(vault.address, saucer.whbar));
+  // Rule modules (S2): the factory that clones a take's on-chain kill conditions; unset changes nothing.
+  const ruleFactory = vault ? ruleFactoryFromEnv(env, network) : undefined;
+  if (ruleFactory) decoders.push(createRuleFactoryDecoder(ruleFactory));
   // Additional bridges (N10): LayerZero OFT, CCIP router and Axelar ITS sends are decoded and checked for an own-address recipient and caps.
   decoders.push(...createBridgeDecoders(network));
   // Venue contracts the agent may call or approve (the env-derived list covers testnet tokens, Bonzo and the routers named in env).
@@ -198,6 +208,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     ...(network === "mainnet" ? [STADER_MAINNET.stakingContractId, STADER_MAINNET.undelegationContractId, STADER_MAINNET.hbarxTokenId] : []),
     ...(flashAddress ? [flashAddress] : []),
     ...(vault ? vaultContracts(vault) : []),
+    ...(ruleFactory ? [ruleFactory] : []),
     ...bridgeContracts(network),
   ];
 
@@ -305,6 +316,8 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     polymarket,
     ...(account ? { account } : {}),
     ...(vault ? { vault } : {}),
+    ...(ruleFactory ? { ruleFactory } : {}),
+    ...(sender ? { sender } : {}),
     ...(flashDeps ? { flashDeps } : {}),
     ...(flash ? { flash } : {}),
     ...(healthFactors ? { healthFactors } : {}),

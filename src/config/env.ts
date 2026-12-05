@@ -113,6 +113,9 @@ export const EnvSchema = z.object({
     TAKE_VAULT_ADAPTERS_TESTNET: optional(z.string().min(1)),
     TAKE_VAULT_ADAPTERS_MAINNET: optional(z.string().min(1)),
     RULE_POKE_INTERVAL_SEC: withDefault(z.coerce.number().int().min(1), 3600),
+    /** Deployed RuleModuleFactory (S2): its clones are the vault's approved rule modules. */
+    RULE_FACTORY_TESTNET: optional(contractRef),
+    RULE_FACTORY_MAINNET: optional(contractRef),
     FACTORY_AUDIT: flag,
     FACTORY_MAX_FIX_ITERATIONS: withDefault(z.coerce.number().int().min(0).max(20), 3),
     CONSOLIDATION_HOUR_UTC: withDefault(z.coerce.number().int().min(0).max(23), 3),
