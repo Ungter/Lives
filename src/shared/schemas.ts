@@ -357,16 +357,6 @@ export const GraphMetaSchema = z.object({
   bearsOn: z.array(z.string()).optional(),
   /** x402 data cost attributed to the finding. */
   costUsd: z.number().nonnegative().optional(),
-  /** x402 payment behind the finding (N4): atomic amount, asset ("USDC" / "HBAR"), settlement tx id and endpoint. */
-  cost: z
-    .object({
-      amount: z.string(),
-      token: z.string(),
-      txId: z.string().optional(),
-      usd: z.number().nonnegative().optional(),
-      endpoint: z.string().optional(),
-    })
-    .optional(),
   /** Set when a fold replaced bulky content with a stub. */
   foldedSummary: z.string().optional(),
 });

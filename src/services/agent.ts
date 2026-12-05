@@ -39,8 +39,6 @@ export interface RawEvidence {
   sourceRef?: string;
   label?: string;
   costUsd?: number;
-  /** x402 payment that bought this evidence (becomes the finding's meta.cost). */
-  cost?: FindingInput["cost"];
 }
 
 export interface EvidenceAgentDeps {
@@ -401,7 +399,6 @@ export function createEvidenceAgent(deps: EvidenceAgentDeps): EvidenceAgent {
           strength: label.strength,
           bearsOn: label.bearsOn,
           ...(item.costUsd !== undefined ? { costUsd: item.costUsd } : {}),
-            ...(item.cost ? { cost: item.cost } : {}),
         });
       } catch (err) {
         logger.warn("could not label a finding; skipped", { takeId, err: String(err) });
@@ -558,8 +555,6 @@ export interface MarketSamplerDeps {
   intervalMs?: number;
   clock?: Clock;
   logger?: Logger;
-  /** Paid news / sentiment (x402, N4): polled per take after the oracle pass; its items are untrusted `x402` findings carrying their cost. */
-  news?: { poll(take: { id: string; assets: readonly string[] }): Promise<readonly RawEvidence[]> };
 }
 
 /**
@@ -575,8 +570,7 @@ export function startMarketSampler(deps: MarketSamplerDeps): Stoppable & { sampl
 
   async function sampleOnce(): Promise<number> {
     let emitted = 0;
-    const takes = await loadWatchedTakes(deps.db, deps.network);
-    for (const take of takes) {
+    for (const take of await loadWatchedTakes(deps.db, deps.network)) {
       const entryRow = await deps.db.query<{ value: { prices?: Record<string, number> } }>("SELECT value FROM watcher_state WHERE key = $1", [`entry:${take.id}`]);
       const entry = entryRow.rows[0]?.value.prices;
       if (!entry) continue;
@@ -615,19 +609,6 @@ export function startMarketSampler(deps: MarketSamplerDeps): Stoppable & { sampl
         },
       ]);
       emitted += 1;
-    }
-    if (deps.news) {
-      for (const take of takes) {
-        const assets = [...new Set(take.legs.filter((l) => l.status === "open").map((l) => l.asset.toUpperCase()).filter((a) => !USD_STABLES.has(a)))];
-        try {
-          const items = await deps.news.poll({ id: take.id, assets });
-          if (items.length === 0) continue;
-          await deps.agent.ingest(take.id, items);
-          emitted += 1;
-        } catch (err) {
-          logger.warn("paid news pass failed", { takeId: take.id, err: String(err) });
-        }
-      }
     }
     return emitted;
   }

@@ -6,7 +6,6 @@ import { createLogger, type Logger } from "../../lib/log.js";
 import type { Clock, GraphEvents, HcsPublisher } from "../../shared/ports.js";
 import {
   FindingSourceTypeSchema,
-  GraphMetaSchema,
   GraphSourceSchema,
   type ActionDecision,
   type ConvictionInput,
@@ -30,8 +29,6 @@ export const FindingInputSchema = z.object({
   /** Hypothesis IDs; unknown IDs are ignored. */
   bearsOn: z.array(z.string()).default([]),
   costUsd: z.number().nonnegative().optional(),
-  /** x402 payment that bought the finding (GraphMeta.cost). */
-  cost: GraphMetaSchema.shape.cost,
 });
 export type FindingInput = z.input<typeof FindingInputSchema>;
 
@@ -117,7 +114,7 @@ export async function recordFindings(
             type: "finding",
             content: f.content,
             source: f.source,
-            meta: { polarity: f.polarity, strength: f.strength, ...(bearsOn.length ? { bearsOn } : {}), ...(f.costUsd !== undefined ? { costUsd: f.costUsd } : {}), ...(f.cost ? { cost: f.cost } : {}) },
+            meta: { polarity: f.polarity, strength: f.strength, ...(bearsOn.length ? { bearsOn } : {}), ...(f.costUsd !== undefined ? { costUsd: f.costUsd } : {}) },
           },
         });
         for (const h of bearsOn) ops.push({ op: "link", from: id, to: h, relation: "bears_on" });
