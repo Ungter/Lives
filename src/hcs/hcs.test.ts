@@ -53,6 +53,7 @@ describe("envelope", () => {
       "IDENTITY", "POLICY_SET", "TOOL_AUDIT", "TAKE_OPENED", "THESIS", "PLAN", "LEG_EXECUTED", "FLASH_EXECUTED", "RULE_DEPLOYED", "EVIDENCE",
       "CONVICTION", "TRIM", "EXIT", "POSTMORTEM", "MEMORY_DIFF", "X402_PAYMENT", "BRIDGE_OUT", "BRIDGE_IN", "POLY_ORDER",
       "POLY_CANCEL", "POLY_FILL", "POLY_REDEEM",
+      "SKEPTIC_REVIEW", "APPROVAL_REQUESTED", "APPROVAL_RESOLVED", "REPUTATION", "SKILL_SAVED", "SCHEDULE_ARMED", "X_REPLY",
     ]);
     for (const type of HcsMessageTypeSchema.options) expect(buildEnvelope({ type, ts: TS }).type).toBe(type);
   });
