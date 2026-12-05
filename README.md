@@ -248,7 +248,14 @@ None of this has been done; each item needs an operator.
   does not enforce associations.
 - **Flash:** `FlashExecutor` is not deployed to testnet; `check_ceilDiv_isCeiling` is proven only below 2^24 (fuzz-covered above); only some `reach_*` /
   `checkBroken_*` Halmos functions were run (commands in `contracts/README.md`).
-- **Identity and approval:** one dev user; no HashPack or X OAuth binding; owner approval is an API-level flag, `ownerSig` is checked for presence,
+- **X bot (N1):** `src/xbot` polls `GET /2/users/{id}/mentions` (`npm run dev:xbot`, `xbot:once`, `xbot:parse -- "<text>"`; the all-in-one `npm run dev`
+  starts it only when `X_BEARER_TOKEN` and `X_BOT_USER_ID` are set). Commands are parsed by code (`in`, `fade`, `if … , in`, `exit`, `status`, `trim`);
+  the model reads only the cleaned referenced post. Posting needs `LIVE_TX=1` **and** `X_POSTING_ENABLED=1`, otherwise replies are logged. It has only run
+  against a fake X API: going live needs an X developer account with pay-per-use credits, the app keys and the bot's OAuth 2.0 user tokens.
+  Handle binding is backend only (`POST /bind/x/start|complete`, `POST /bind/wallet`; migration 031); a handle trades only with both an X
+  sign-in and a verified wallet signature. Mentions older than 30 minutes are ignored, `fade` of a bullish post needs risk dial 3 (it is a short),
+  and a take that needs clarification must be answered in the app. X replies to a take opened by a *different* process are found by polling `hcs_messages`.
+- **Identity and approval:** one dev user (X handles bind to app users, but policy and profile still resolve through the runtime's single user); owner approval is an API-level flag, `ownerSig` is checked for presence,
   not verified. Approval and clarifications still live in `watcher_state` under `api:intake:<id>`; the entry condition moved to
   `conditional_triggers` (migration 030; old entries are backfilled and still read as a fallback).
 - **Conditional takes:** `POST /takes/conditional`, `POST /takes/:id/cancel`, `npm run takes:arm|takes:armed|takes:cancel`. Mainnet price
@@ -256,8 +263,7 @@ None of this has been done; each item needs an operator.
   wallet-bound gateway is injected; the default gateway has none), everything else is watched by the trigger loop. A filled limit order
   marks the take `open` but the executor ledger does not reconcile the fill (no execution rows); the SDK hash `getStatus` keys on for
   limit orders is a [verify] item.
-- **Not built (Should/Could tiers):** on-chain rule modules and the take vault, ERC-8004, Polymarket, x402 data purchases, Supra, HCS-driven
-  X mentions. Capabilities marked `[verify]` in PROPOSAL §11 (Stader testnet, HLiquity, ERC-8004) are `false` in `src/config/networks.ts`.
+- **Not built (Should/Could tiers):** on-chain rule modules and the take vault, ERC-8004, Polymarket, x402 data purchases, Supra. Capabilities marked `[verify]` in PROPOSAL §11 (Stader testnet, HLiquity, ERC-8004) are `false` in `src/config/networks.ts`.
 - **`web/`** pins TypeScript 5.9 (Next compatibility); the root uses TypeScript 7.
 - **[verify] markers in code:** Bonzo reserve list on testnet, SaucerSwap fee tier 1500 tick spacing, SODAX bridge fee and money-market rates,
   Stader contract IDs (plugin defaults confirmed by a live `isStakePaused()` read).
