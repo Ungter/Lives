@@ -59,12 +59,17 @@ export function judge(variant, results, exitCode, expectedTests) {
   const passed = results.filter((r) => r.verdict === "PASS");
   const inconclusive = results.filter((r) => r.verdict === "TIMEOUT" || r.verdict === "ERROR");
   if (variant.expect === "fail") {
-    // a nonzero halmos exit with no timeout/error is a counterexample even if its verdict line was not parsed
-    const caughtByExit = results.length > 0 && exitCode !== 0 && inconclusive.length === 0;
-    if (failed.length === 0 && !caughtByExit) {
-      return { ok: false, message: `no counterexample found (${passed.length} passed, ${inconclusive.length} inconclusive, exit ${exitCode}): the properties do not catch "${variant.defect}"` };
+    // only a reported FAIL (counterexample) is a catch: a nonzero exit alone can be a compile error, a crash or a timeout
+    if (failed.length === 0) {
+      if (inconclusive.length > 0) {
+        return { ok: false, message: `check failure: ${inconclusive.map((r) => `${r.test} ${r.verdict}`).join(", ")} (exit ${exitCode}); a compile error or timeout is not a counterexample for "${variant.defect}"` };
+      }
+      if (exitCode !== 0) {
+        return { ok: false, message: `check failure: halmos exited ${exitCode} without reporting a failed property (compile error or crash?); not counted as a catch for "${variant.defect}"` };
+      }
+      return { ok: false, message: `no counterexample found (${passed.length} passed, exit ${exitCode}): the properties do not catch "${variant.defect}"` };
     }
-    return { ok: true, message: failed.length > 0 ? `caught by ${failed.map((r) => r.test).join(", ")}` : `caught (halmos exit ${exitCode})` };
+    return { ok: true, message: `caught by ${failed.map((r) => r.test).join(", ")}` };
   }
   if (failed.length > 0 || inconclusive.length > 0 || passed.length === 0 || exitCode !== 0) {
     return { ok: false, message: `control must pass every property: ${passed.length} passed, ${failed.length} failed (${failed.map((r) => r.test).join(", ")}), ${inconclusive.length} inconclusive, exit ${exitCode}` };
