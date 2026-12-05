@@ -39,4 +39,6 @@ export interface ToolDeps {
   defaultSlippageBps?: number;
   /** Saved macro skills (N9, src/skills): list_macros_tool / run_macro_tool. Absent = those tools do not exist. */
   macros?: MacroPort;
+  /** Polymarket (N12, src/polymarket): search, order listing, moves and cancels. Absent = those tools do not exist. */
+  polymarket?: import("./polymarket-tools.js").PolymarketToolPort;
 }

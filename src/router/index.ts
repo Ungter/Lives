@@ -70,6 +70,7 @@ export function toolNameForStep(venue: string, action: string): string | undefin
     "ccip:bridge": TOOL_NAMES.ccipBridge,
     "axelar:bridge": TOOL_NAMES.axelarBridge,
     "axelar:bridgeIn": TOOL_NAMES.axelarBridge,
+    "polymarket:trade": TOOL_NAMES.polymarketTrade,
     "bonzo:supply": TOOL_NAMES.bonzoSupply,
     "bonzo:withdraw": TOOL_NAMES.bonzoWithdraw,
     "bonzo:borrow": TOOL_NAMES.bonzoBorrow,

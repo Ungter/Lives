@@ -18,10 +18,11 @@ import {
   type PlanStep,
   type Precondition,
 } from "../../shared/schemas.js";
+import { POLYMARKET_STEP_ACTION, zeroQuote } from "../../polymarket/step.js";
 import { STOCK_QUOTE_MIN_USD, type StockFailureMode } from "../../stocks/constants.js";
 import { applyStockMinimum } from "../../stocks/minimum.js";
 import { sanitizeUntrusted } from "../thesis/sanitize.js";
-import { PlanningError, adapterOf, assetOf, makeStep, priceUsd, quoteParams, quoteWith, toJson, type PlanCtx } from "./context.js";
+import { PlanningError, adapterOf, assetOf, compensation, makeStep, priceUsd, quoteParams, quoteWith, toJson, type PlanCtx } from "./context.js";
 import { enumerateCandidates, type CandidateSpec, type RejectedCandidate } from "./instruments.js";
 import { buildLeg, type LegBuild } from "./legs.js";
 import { normalizeWeights, reserveFraction } from "./normalizer.js";
@@ -41,6 +42,8 @@ export interface PlannerDeps {
   policy?: PolicyEngine;
   /** Tokenized stocks (N2): `enabled` is STOCKS_ENABLED. Omitted: stocks are never planned. */
   stocks?: { enabled: boolean; failureMode?: StockFailureMode };
+  /** Polymarket legs (N12): `enabled` is POLYMARKET_ENABLED, `budgetUsd` the take's budget (POLY_TAKE_BUDGET_USD). Omitted: events are not traded. */
+  polymarket?: { enabled: boolean; budgetUsd: number };
 }
 
 /** Optional planning inputs on top of PlanBasketInput. */
@@ -334,6 +337,54 @@ export async function planBasket(input: PlanBasketInput & PlanBasketExtras, deps
     }
   }
   if (legs.length === 0) throw new PlanningError("every leg failed its checks at the final size", rejected);
+
+  // --- 6. Polymarket legs (N12): event exposures at risk dial 2+ on mainnet ---------------------------------------------------------------
+  // Weight 0: the order is funded from the Polymarket float, not from the take's notional. The step is an async intent that runs the
+  // price-blind forecast -> edge -> Kelly -> policy pipeline when the plan executes (src/polymarket/adapter.ts) and never fails the plan.
+  if (deps.polymarket?.enabled && parsed.network === "mainnet" && parsed.riskDial >= 2 && (parsed.thesis.events?.length ?? 0) > 0) {
+    const poly = adapterOf(ctx, "polymarket");
+    if (!poly) notes.push("Polymarket legs skipped: no Polymarket adapter on this network");
+    else {
+      const events = parsed.thesis.events!.slice(0, 2);
+      const budget = Number((Math.min(deps.polymarket.budgetUsd, caps.perTakeUsd) / events.length).toFixed(2));
+      const summary = sanitizeUntrusted(`${parsed.thesis.direction}: ${parsed.thesis.exposures.map((e) => e.factor).join(", ")}. ${parsed.thesis.assumptions.join(" ")}`, 600);
+      for (const [i, ev] of events.entries()) {
+        const legId = `leg-poly-${i + 1}`;
+        const verdict = ctx.policy
+          ? await ctx.policy.evaluate("postNormalize", PolicyContextSchema.parse({ network: ctx.network, phase: "plan", takeId: ctx.takeId, venue: "polymarket", action: "trade", params: {}, assets: ["USDC"], usdValue: 0, profile: ctx.profile, actor: "agent" }))
+          : undefined;
+        if (verdict?.outcome === "deny") {
+          const why = verdict.reasons.map((r) => `${r.rule}: ${r.message}`).join("; ");
+          rejected.push({ id: legId, reason: `policy denied: ${why}` });
+          notes.push(`Polymarket leg for "${ev.question.slice(0, 80)}" skipped (${why})`);
+          continue;
+        }
+        const step = makeStep(ctx, {
+          legId,
+          name: "order",
+          adapter: poly,
+          action: POLYMARKET_STEP_ACTION,
+          params: toJson({ kind: "polymarket", question: ev.question, side: ev.side, budgetUsd: budget, thesisText: summary, quote: zeroQuote() }),
+          compensation: compensation("none", "Nothing is held on Hedera: orders are cancelled and positions sold by the Polymarket module on exit."),
+          usdValue: 0,
+        });
+        legs.push({
+          id: legId,
+          venue: "polymarket",
+          action: POLYMARKET_STEP_ACTION,
+          asset: "USDC",
+          weight: 0,
+          amountUsd: budget,
+          reason: `Express the event "${ev.question.slice(0, 200)}" (${ev.side.toUpperCase()}) on Polymarket only where an independent forecast beats the price after fees.`,
+          gainsIfRight: `Gains if the market resolves ${ev.side.toUpperCase()}; the order is sized by fractional Kelly and capped by the Polymarket budgets.`,
+          exitRoute: await poly.exitRoute({ asset: "USDC", action: POLYMARKET_STEP_ACTION, venue: "polymarket" }, parsed.network),
+          stepIds: [step.id],
+          status: "planned",
+        });
+        steps.push(step);
+      }
+    }
+  }
 
   // The bridge only needs to cover the legs that survived.
   const result = BasketPlanSchema.parse({
