@@ -1,5 +1,6 @@
 // `npm run dev`: API + kill-condition watcher + evidence agent (+ liquidation monitor with LIQUIDATION_MONITOR=1) in one process.
-// `--only=api|watcher` starts just one half (npm run dev:api / dev:watcher); graph events then travel through Postgres LISTEN/NOTIFY.
+// `--only=api|watcher|cron` starts just one part (npm run dev:api / dev:watcher); graph events then travel through Postgres LISTEN/NOTIFY.
+// The cron part (src/services/cron.ts) also runs in the all-in-one mode; lanes register their jobs there.
 import { pathToFileURL } from "node:url";
 import { loadEnv } from "../config/env.js";
 import { getProfile } from "../memory/index.js";
@@ -7,16 +8,17 @@ import { createLogger } from "../lib/log.js";
 import { migrate } from "../db/migrate.js";
 import { startApiService } from "./api.js";
 import { createEvidenceAgent, withEvidenceSeeding } from "./agent.js";
+import { createCron } from "./cron.js";
 import { createRuntime } from "./runtime.js";
 import { startWatcherServices } from "./watcher.js";
 
-export type DevPart = "api" | "watcher" | "all";
+export type DevPart = "api" | "watcher" | "cron" | "all";
 
 export function parseOnly(argv: readonly string[]): DevPart {
   const arg = argv.find((a) => a.startsWith("--only="))?.slice("--only=".length);
   if (arg === undefined) return "all";
-  if (arg === "api" || arg === "watcher") return arg;
-  throw new Error(`--only must be api or watcher (got "${arg}")`);
+  if (arg === "api" || arg === "watcher" || arg === "cron") return arg;
+  throw new Error(`--only must be api, watcher or cron (got "${arg}")`);
 }
 
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
@@ -37,15 +39,22 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   const stops: (() => Promise<void>)[] = [];
 
   const executor = withEvidenceSeeding(rt.executor, agent);
-  if (part !== "watcher") {
+  if (part === "api" || part === "all") {
     const api = await startApiService(rt, { executor });
     stops.push(() => api.stop());
     log.info("api up", { port: api.port, network: rt.network, liveTx: env.LIVE_TX });
   }
-  if (part !== "api") {
+  if (part === "watcher" || part === "all") {
     const services = startWatcherServices(rt, { agent, executor });
     stops.push(() => services.stop());
     log.info("watcher up", { network: rt.network, liquidation: services.liquidation !== undefined, liveTx: env.LIVE_TX });
+  }
+  if (part === "cron" || part === "all") {
+    // Lanes register their jobs here (rule re-arm, nightly consolidation, ...); none yet.
+    const cron = createCron({ logger: log.child("cron") });
+    cron.start();
+    stops.push(() => cron.stop());
+    log.info("cron up", { jobs: cron.jobs() });
   }
   if (env.LIVE_TX) log.warn("LIVE_TX=1: transactions will be sent");
   else log.info("dry-run mode (LIVE_TX unset): nothing is sent to Hedera");
