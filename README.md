@@ -28,6 +28,8 @@ covers the must-have tier M1–M11, §12).
 
 Should-have tier: **S5** nightly memory consolidation (`src/memory/consolidate.ts`, cron at `CONSOLIDATION_HOUR_UTC`, `npm run memory:consolidate`, `/memory/*` API) is implemented. Hard-rule profile changes it finds are proposals that need `POST /memory/diffs/:id/confirm` with an `ownerSig`; the MEMORY_DIFF hash is dry-run on HCS until `LIVE_TX=1`; applying memories needs `OPENROUTER_API_KEY` (embeddings). The diff has no UI yet (backend only).
 
+**N6** Skeptic agent (`src/agent/skeptic`, `SKEPTIC_ENABLED`, default on) reviews every proposal between plan and confirm: a high-severity wrong-sign leg or missing on-chain-checkable kill condition blocks `confirm` (after one bounded revision round), medium objections need `POST /takes/:id/confirm {"acknowledgeSkeptic": true}`, low ones are notes. The review is on `take.skeptic`, in the evidence graph and in a `SKEPTIC_REVIEW` HCS envelope. `SKEPTIC_FADE=1` opens paper-only fade records (`skeptic_fades`, no transactions) for the N11 leaderboard. Known gap: the review appears in the API only (no UI), and the X bot's hand-built `ServiceDeps` must pass `skeptic` to be reviewed.
+
 "Dry-run only" means: simulated against the mirror node, logged, never sent. "Needs a live testnet step" means an operator action is
 required before it can run for real (listed in [Going live](#going-live-testnet)).
 
