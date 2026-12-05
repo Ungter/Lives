@@ -291,10 +291,15 @@ async function main(): Promise<void> {
   }
 }
 
-main().then(
-  () => process.exit(0),
-  (err: unknown) => {
-    console.error(err instanceof Error ? err.stack ?? err.message : String(err));
-    process.exit(1);
-  },
-);
+// S7: `npm run demo:fork -- --vault` runs the vault-owned position + rule-module flash deleverage demo instead (scripts/demo/vault-deleverage-fork.ts).
+if (arg("vault") !== undefined) {
+  await import("./vault-deleverage-fork.js");
+} else {
+  main().then(
+    () => process.exit(0),
+    (err: unknown) => {
+      console.error(err instanceof Error ? err.stack ?? err.message : String(err));
+      process.exit(1);
+    },
+  );
+}
