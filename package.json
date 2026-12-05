@@ -20,6 +20,7 @@
     "dev": "tsx src/services/dev.ts",
     "dev:api": "tsx src/services/dev.ts --only=api",
     "dev:watcher": "tsx src/services/dev.ts --only=watcher",
+    "memory:consolidate": "tsx src/memory/cli.ts",
     "dev:web": "npm --prefix web run dev",
     "takes:arm": "tsx scripts/takes/cli.ts arm",
     "takes:armed": "tsx scripts/takes/cli.ts armed",

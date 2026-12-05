@@ -25,3 +25,30 @@ export {
   type RetrieveQueryLike,
   type RetrieveWeights,
 } from "./memory.js";
+export {
+  consolidate,
+  diffHash,
+  gatherDay,
+  normalizeDiff,
+  outcomeOf,
+  previousUtcDay,
+  runNightlyConsolidation,
+  usersWithActivity,
+  utcDay,
+  type ConsolidateOptions,
+  type ConsolidationDeps,
+  type ConsolidationOutcome,
+  type DayDigest,
+} from "./consolidate.js";
+export {
+  MemoryDiffError,
+  confirmDiff,
+  getDiff,
+  getDiffByDay,
+  isProposalField,
+  listDiffs,
+  renderDiff,
+  type DiffRecord,
+  type DiffResult,
+  type Rejection,
+} from "./diffs.js";
