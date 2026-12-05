@@ -286,7 +286,7 @@ describe("npm run poly", () => {
     expect(JSON.parse(f.out[0]!)).toMatchObject({ action: { kind: "refill", usd: 11.5 }, config: { targetUsd: 17.5 } });
     const s = io();
     await runPolyCli(["supported"], s.io, { env, fetchImpl });
-    expect(JSON.parse(s.out[0]!).polygonUsdc[0]).toMatchObject({ symbol: "USDC", minCheckoutUsd: 2 });
+    expect(JSON.parse(s.out[0]!).polygonStable[0]).toMatchObject({ symbol: "USDC", minCheckoutUsd: 2 });
     const u = io();
     expect(await runPolyCli(["bogus"], u.io, { env })).toBe(1);
     expect(u.err[0]).toContain("usage:");

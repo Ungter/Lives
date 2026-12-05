@@ -4,7 +4,7 @@
 //                                                         price-blind forecast (model, or --p), live CLOB book read, edge and Kelly size; sends nothing
 //   npm run poly -- geoblock                              live read of polymarket.com/api/geoblock (exit 2 when blocked)
 //   npm run poly -- float [--settled N] [--reserved N] [--pending-in N] [--pending-out N] [--scheduled]   what the float manager would do
-//   npm run poly -- supported                             live read of the Bridge API's supported deposit assets (minimums)
+//   npm run poly -- supported                             live read of the Bridge API's supported Polygon stable deposit assets (minimums)
 import { pathToFileURL } from "node:url";
 import { loadEnv, type Env } from "../config/env.js";
 import { createLlmClient } from "../llm/index.js";
@@ -133,7 +133,7 @@ export async function runPolyCli(argv: readonly string[], io: CliIo, deps: CliDe
       }
       case "supported": {
         const assets = await createPolyBridgeClient({ baseUrl: env.POLYMARKET_BRIDGE_URL, ...fetchImpl }).supportedAssets();
-        io.out(json({ polygonUsdc: assets.filter((a) => a.chainId === "137"), total: assets.length }));
+        io.out(json({ polygonStable: assets.filter((a) => a.chainId === "137" && /usd/i.test(a.symbol)), total: assets.length }));
         return 0;
       }
       default:
