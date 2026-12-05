@@ -74,17 +74,6 @@ abstract contract RuleNodes {
     }
 }
 
-/// @notice Exposes the factory's EIP-1167 code builders so a test can pin them to known bytes.
-contract CloneCodeHarness is RuleModuleFactory {
-    function runtimeCodeOf(address impl) external pure returns (bytes memory) {
-        return _runtimeCode(impl);
-    }
-
-    function creationCodeOf(address impl) external pure returns (bytes memory) {
-        return _creationCode(impl);
-    }
-}
-
 /// @notice Primitives, combinators, the initializer and the factory, on a spy vault (no real vault needed).
 contract RuleModuleTest is Test, RuleNodes {
     uint256 internal constant T0 = 1_800_000_000;
@@ -106,7 +95,7 @@ contract RuleModuleTest is Test, RuleNodes {
     }
 
     function _make(Node[] memory nodes) internal returns (RuleModule) {
-        return RuleModule(factory.create(address(spy), TAKE, nodes));
+        return RuleModule(payable(factory.create(address(spy), TAKE, nodes)));
     }
 
     function _check(RuleModule m) internal view returns (bool t, uint8 r) {
@@ -117,28 +106,34 @@ contract RuleModuleTest is Test, RuleNodes {
     // Factory and clones
     // ---------------------------------------------------------------------------------------------
 
-    function test_factory_cloneCodehash_isTheSameForEveryComposition() public {
+    function test_factory_moduleCodehash_isTheSameForEveryComposition() public {
         RuleModule a = _make(_one(_time(T0 + 1)));
         RuleModule b = _make(_one(_price(address(feed), Op.Lt, 5_000_000, 3600)));
         RuleModule c = _make(_three(_comb(Kind.AnyOf, 6), _time(T0 + 5), _drawdown(500)));
-        assertEq(address(a).codehash, factory.cloneCodehash());
-        assertEq(address(b).codehash, factory.cloneCodehash());
-        assertEq(address(c).codehash, factory.cloneCodehash());
-        assertEq(address(a).code.length, 45);
+        assertEq(address(a).codehash, factory.moduleCodehash());
+        assertEq(address(b).codehash, factory.moduleCodehash());
+        assertEq(address(c).codehash, factory.moduleCodehash());
+        assertEq(factory.cloneCodehash(), factory.moduleCodehash(), "the S2 name is an alias");
         assertTrue(address(a) != address(b));
     }
 
     function test_factory_differentFactoriesHaveDifferentCodehashes() public {
         RuleModuleFactory other = new RuleModuleFactory();
         assertTrue(other.implementation() != factory.implementation());
-        assertTrue(other.cloneCodehash() != factory.cloneCodehash());
+        assertTrue(other.moduleCodehash() != factory.moduleCodehash());
     }
 
-    function test_factory_cloneRuntimeEmbedsTheImplementation() public {
+    /// S4: a module is a full contract, never an EIP-1167 proxy, so its HSS calls are made from its own frame.
+    function test_factory_modulesAreFullContracts_notProxies() public {
         RuleModule m = _make(_one(_time(T0 + 1)));
-        assertEq(
-            address(m).code, abi.encodePacked(hex"363d3d373d3d3d363d73", factory.implementation(), hex"5af43d82803e903d91602b57fd5bf3")
-        );
+        assertGt(address(m).code.length, 1000);
+        bytes memory code = address(m).code;
+        bytes memory head = new bytes(10);
+        for (uint256 i = 0; i < 10; i++) {
+            head[i] = code[i];
+        }
+        assertTrue(keccak256(head) != keccak256(hex"363d3d373d3d3d363d73"), "not the EIP-1167 runtime prefix");
+        assertEq(address(m).code, address(RuleModule(payable(factory.implementation()))).code, "same code as the reference module");
     }
 
     function test_factory_predict_matchesCreate_and_isIdempotent() public {
@@ -150,7 +145,7 @@ contract RuleModuleTest is Test, RuleNodes {
         address created = factory.create(address(spy), TAKE, nodes);
         assertEq(created, predicted);
         assertEq(factory.create(address(spy), TAKE, nodes), created, "same composition, same module");
-        assertEq(RuleModule(created).paramsHash(), factory.paramsHashOf(address(spy), TAKE, nodes));
+        assertEq(RuleModule(payable(created)).paramsHash(), factory.paramsHashOf(address(spy), TAKE, nodes));
     }
 
     function test_factory_differentParams_differentAddress() public view {
@@ -182,7 +177,7 @@ contract RuleModuleTest is Test, RuleNodes {
         direct.initialize(address(spy), TAKE, _one(_time(T0 + 1)));
 
         // nobody can initialize the implementation except its factory (which never does)
-        RuleModule impl = RuleModule(factory.implementation());
+        RuleModule impl = RuleModule(payable(factory.implementation()));
         assertFalse(impl.initialized());
         vm.expectRevert(RuleModule.NotFactory.selector);
         impl.initialize(address(spy), TAKE, _one(_time(T0 + 1)));
@@ -349,10 +344,6 @@ contract RuleModuleTest is Test, RuleNodes {
         nodes[2] = _time(1_800_000_000);
         nodes[3] = _drawdown(2000);
         assertEq(factory.paramsHashOf(address(0xA11CE), bytes32(uint256(1)), nodes), 0x5a92078775e5b297533dd17e723f91e63cf265522297371319787a7942b89829);
-
-        CloneCodeHarness harness = new CloneCodeHarness();
-        assertEq(keccak256(harness.runtimeCodeOf(address(0xBEEF))), 0x667aba68552654bd3140530ab2e451e9ad33621d48edfa3d6aabbe508e3d58ec);
-        assertEq(keccak256(harness.creationCodeOf(address(0xBEEF))), 0x5697cd44146094e8f128ebba44afd22c351a9eec57978bac3d000b3db70fca01);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -683,13 +674,19 @@ contract RuleModuleTest is Test, RuleNodes {
         assertEq(address(m).balance, 0);
     }
 
-    function test_poke_hasNoPayableEntry() public {
+    /// S4: the module takes HBAR only through `receive` (the reserve that pays its scheduled pokes); no other entry is payable.
+    function test_poke_hasNoPayableEntry_onlyReceive() public {
         RuleModule m = _make(_one(_time(T0 + 100)));
         vm.deal(address(this), 1 ether);
-        (bool ok,) = address(m).call{value: 1}("");
-        assertFalse(ok, "no receive or payable fallback");
-        (ok,) = address(m).call{value: 1}(abi.encodeCall(RuleModule.poke, ()));
+        (bool ok,) = address(m).call{value: 1}(abi.encodeCall(RuleModule.poke, ()));
         assertFalse(ok, "poke is not payable");
+        (ok,) = address(m).call{value: 1}(abi.encodeWithSignature("arm()"));
+        assertFalse(ok, "arm is not payable");
+        (ok,) = address(m).call{value: 1}(hex"deadbeef");
+        assertFalse(ok, "no payable fallback");
+        (ok,) = address(m).call{value: 7}("");
+        assertTrue(ok, "receive accepts the reserve");
+        assertEq(address(m).balance, 7);
     }
 }
 
@@ -710,7 +707,7 @@ contract RuleModuleVaultTest is VaultFixture, RuleNodes {
     }
 
     function _priceRule(bytes32 takeId, uint256 level) internal returns (RuleModule) {
-        return RuleModule(factory.create(address(vault), takeId, _one(_price(address(hbarFeed), Op.Lt, level, 3600))));
+        return RuleModule(payable(factory.create(address(vault), takeId, _one(_price(address(hbarFeed), Op.Lt, level, 3600)))));
     }
 
     /// @dev An open take that holds `amount` WHBAR (minted by the scripted adapter) and a V1 exit route WHBAR -> USDC.
@@ -821,7 +818,7 @@ contract RuleModuleVaultTest is VaultFixture, RuleNodes {
         _openHolding(TAKE, 50e8);
         _openHolding(TAKE2, 50e8);
         RuleModule a = _priceRule(TAKE, 5_000_000);
-        RuleModule b = RuleModule(factory.create(address(vault), TAKE2, _three(_comb(Kind.AnyOf, 6), _time(block.timestamp + 5), _drawdown(500))));
+        RuleModule b = RuleModule(payable(factory.create(address(vault), TAKE2, _three(_comb(Kind.AnyOf, 6), _time(block.timestamp + 5), _drawdown(500)))));
         vm.startPrank(operator);
         vault.registerRule(TAKE, address(a));
         vault.registerRule(TAKE2, address(b));
@@ -859,7 +856,7 @@ contract RuleModuleVaultTest is VaultFixture, RuleNodes {
         _approve();
         _openHolding(TAKE, 50e8);
         TakeVault other = new TakeVault(owner, operator);
-        RuleModule foreign = RuleModule(factory.create(address(other), TAKE, _one(_time(1))));
+        RuleModule foreign = RuleModule(payable(factory.create(address(other), TAKE, _one(_time(1)))));
         vm.prank(operator);
         vault.registerRule(TAKE, address(foreign)); // codehash and take id match; it is simply bound to the other vault
         vm.expectRevert(abi.encodeWithSelector(TakeVault.TakeNotOpen.selector, TAKE));
@@ -871,7 +868,7 @@ contract RuleModuleVaultTest is VaultFixture, RuleNodes {
     function test_drawdownRule_overTheRealVault() public {
         _approve();
         _open(TAKE); // value recorded at open: 10,000 WHBAR ($1,000) + 5,000 USDC (HBAR has no feed) = $6,000
-        RuleModule m = RuleModule(factory.create(address(vault), TAKE, _one(_drawdown(1000)))); // 10%
+        RuleModule m = RuleModule(payable(factory.create(address(vault), TAKE, _one(_drawdown(1000))))); // 10%
         vm.prank(operator);
         vault.registerRule(TAKE, address(m));
         (bool t,) = m.check();

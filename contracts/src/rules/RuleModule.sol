@@ -3,9 +3,10 @@ pragma solidity ^0.8.20;
 
 import {IAggregatorV3} from "../interfaces/IAggregatorV3.sol";
 import {IRuleModule} from "../interfaces/IRuleModule.sol";
-import {DrawdownBelow} from "./DrawdownBelow.sol";
+import {DrawdownBelow, IVaultNav} from "./DrawdownBelow.sol";
 import {HealthFactorBelow} from "./HealthFactorBelow.sol";
 import {PriceCross} from "./PriceCross.sol";
+import {RuleSchedule} from "./RuleSchedule.sol";
 import {TimeAfter} from "./TimeAfter.sol";
 import {Kind, Node, Op, RuleReasons} from "./RuleTypes.sol";
 
@@ -19,17 +20,19 @@ interface IVaultExit {
 ///         AnyOf, AllOf) and registered on its TakeVault (`registerRule`). PROPOSAL 6.8, 6.20.
 ///
 /// Code-hash approval. The owner approves ONE code hash and every composition has to match it, so parameters are NOT immutables (those are
-/// part of the runtime code and would change the hash). They are storage, written once by `initialize`, and modules are deployed as EIP-1167
-/// minimal-proxy clones by `RuleModuleFactory`: a clone's runtime code is the fixed 45-byte proxy that embeds the implementation address, so
-/// `extcodehash(clone)` is the same for every clone of that implementation and different for any other contract. The implementation's
-/// only immutable is the factory address, which makes the approved hash imply "produced by that factory": `initialize` is callable by the
-/// factory alone, once, with validated parameters.
+/// part of the runtime code and would change the hash). They are storage, written once by `initialize`. `RuleModuleFactory` deploys every
+/// module as a FULL contract (CREATE2, not an EIP-1167 proxy, see RuleSchedule: HSS schedules must be booked from the module's own frame),
+/// all from the same creation code and the same constructor argument, so `extcodehash` is identical for every module of one factory and
+/// different for any other contract. The only immutable is the factory address, which makes the approved hash imply "produced by that
+/// factory": `initialize` is callable by the factory alone, once, with validated parameters.
 ///
-/// Power. The module holds no funds and no allowance. Its only state-changing external call is `vault.exit(takeId, reason)` for its own
-/// take, made by `poke()` when `check()` reports triggered; everything else it calls is a `staticcall` read of a feed, a pool or the vault.
-/// The vault independently requires the caller to be that take's registered module and re-runs `check()`. The worst a hostile or
-/// mis-parameterized module can do is exit its own take early, which the operator may do anyway.
-contract RuleModule is IRuleModule {
+/// Power. The module holds no allowance and no vault funds; its HBAR is a small reserve for its own scheduled pokes (RuleSchedule), which
+/// can leave only through the network's schedule fees and `reclaim()` back to the vault. Its only state-changing calls on the vault are
+/// `vault.exit(takeId, reason)` for its own take, made by `poke()` when `check()` reports triggered; the rest are `staticcall` reads of a
+/// feed, a pool or the vault, and the HSS booking calls. The vault independently requires the caller to be that take's registered module
+/// and re-runs `check()`. The worst a hostile or mis-parameterized module can do is exit its own take early, which the operator may do
+/// anyway.
+contract RuleModule is IRuleModule, RuleSchedule {
     uint256 public constant MAX_NODES = 16;
 
     error NotFactory();
@@ -159,9 +162,40 @@ contract RuleModule is IRuleModule {
         _afterPoke(triggered, reason);
     }
 
-    /// @dev Hook for S4 (HSS scheduling): called at the end of every `poke()`, after the exit when there was one. A schedule re-arm for the
-    ///      not-triggered case belongs here. Must not call anything that moves funds.
-    function _afterPoke(bool triggered, uint8 reason) internal virtual {}
+    /// @dev Called at the end of every `poke()`, after the exit when there was one. S4: a poke that did not trigger re-arms the module's
+    ///      HSS schedule (`_arm` itself requires the take to be open and no booked second ahead). A triggered poke exits and does not
+    ///      re-arm. Booking never reverts, so it can never block an exit.
+    function _afterPoke(bool triggered, uint8) internal virtual {
+        if (!triggered) _arm();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // RuleSchedule hooks
+    // ---------------------------------------------------------------------------------------------
+
+    function _scheduleTakeId() internal view override returns (bytes32) {
+        return takeId;
+    }
+
+    function _scheduleVault() internal view override returns (address) {
+        return vault;
+    }
+
+    /// @dev `takeInfo(takeId).status == Open (1)`; an unreadable vault or a short answer is "not open".
+    function _isTakeOpen() internal view virtual override returns (bool) {
+        if (!initialized) return false;
+        (bool ok, bytes memory info) = vault.staticcall(abi.encodeCall(IVaultNav.takeInfo, (takeId)));
+        if (!ok || info.length < 224) return false;
+        return abi.decode(info, (uint256)) == 1;
+    }
+
+    function _nextDeadline() internal view override returns (uint256 best) {
+        uint256 n = _nodes.length;
+        for (uint256 i = 0; i < n; i++) {
+            Node storage node = _nodes[i];
+            if (node.kind == Kind.TimeAfter && node.level > block.timestamp && (best == 0 || node.level < best)) best = node.level;
+        }
+    }
 
     function _eval(uint256 index, uint256 count) internal view returns (bool, uint8) {
         Node storage node = _nodes[index];
