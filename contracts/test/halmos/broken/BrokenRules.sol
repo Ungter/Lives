@@ -6,7 +6,7 @@ import {IHederaScheduleService} from "../../../src/interfaces/IHederaScheduleSer
 import {IRuleModule} from "../../../src/interfaces/IRuleModule.sol";
 import {RuleModule, IVaultExit} from "../../../src/rules/RuleModule.sol";
 import {PriceCross} from "../../../src/rules/PriceCross.sol";
-import {Node, Op, RuleReasons} from "../../../src/rules/RuleTypes.sol";
+import {Kind, Node, Op, RuleReasons} from "../../../src/rules/RuleTypes.sol";
 
 /// @notice Deliberately broken rule modules (template strength check, PROPOSAL 6.20). Each one differs from `RuleModule` by exactly one
 ///         defect and MUST be caught: `npm run contracts:strength` runs the Halmos properties against each and fails unless every one
@@ -168,5 +168,69 @@ contract BrokenExitsOtherTake is RuleModule {
     function poke() external override {
         (bool triggered, uint8 reason) = check();
         if (triggered) IVaultExit(vault).exit(bytes32(uint256(takeId) ^ 1), reason);
+    }
+}
+
+/// @notice 14-18. S3 per-take template strength: one module for the four non-price primitives, with ONE off-by-one or missing guard switched
+///         on by `defect`. It evaluates the take's conditions (a single leaf, or an AnyOf of leaves: what the planner produces) with the same
+///         reads as the real primitives, so the generated per-take properties must be what catches each defect.
+contract BrokenLeaves is RuleModule {
+    /// @dev `TimeAfter` fires strictly after the deadline, not at it.
+    uint256 internal constant TIME_EXCLUSIVE = 1;
+    /// @dev `HealthFactorBelow` fires at a health factor equal to the level.
+    uint256 internal constant HEALTH_INCLUSIVE = 2;
+    /// @dev `HealthFactorBelow` ignores that the vault has no debt.
+    uint256 internal constant HEALTH_IGNORES_DEBT = 4;
+    /// @dev `DrawdownBelow` needs a loss strictly above `bps`, not at least.
+    uint256 internal constant DRAWDOWN_STRICT = 8;
+    /// @dev `DrawdownBelow` does not care whether the take is open.
+    uint256 internal constant DRAWDOWN_IGNORES_STATUS = 16;
+
+    uint256 public immutable DEFECT;
+
+    constructor(address factory_, uint256 defect_) RuleModule(factory_) {
+        DEFECT = defect_;
+    }
+
+    function check() public view override returns (bool, uint8) {
+        if (!initialized) return (false, 0);
+        uint256 n = _nodes.length;
+        for (uint256 i = n == 1 ? 0 : 1; i < n; i++) {
+            (bool t, uint8 r) = _leaf(_nodes[i]);
+            if (t) return (true, r);
+        }
+        return (false, 0);
+    }
+
+    function _leaf(Node storage node) internal view returns (bool, uint8) {
+        uint256 level = node.level;
+        if (node.kind == Kind.PriceCross) return _priceCross(node) ? (true, RuleReasons.PRICE) : (false, 0);
+        if (node.kind == Kind.TimeAfter) {
+            bool t = DEFECT & TIME_EXCLUSIVE != 0 ? block.timestamp > level : block.timestamp >= level;
+            return t ? (true, RuleReasons.TIME) : (false, 0);
+        }
+        if (node.kind == Kind.HealthFactorBelow) {
+            (bool called, bytes memory ret) = node.source.staticcall(abi.encodeWithSignature("getUserAccountData(address)", vault));
+            if (!called || ret.length < 192) return (false, 0);
+            (, uint256 debt,,,, uint256 hf) = abi.decode(ret, (uint256, uint256, uint256, uint256, uint256, uint256));
+            if (debt == 0 && DEFECT & HEALTH_IGNORES_DEBT == 0) return (false, 0);
+            bool t = DEFECT & HEALTH_INCLUSIVE != 0 ? hf <= level : hf < level;
+            return t ? (true, RuleReasons.HEALTH) : (false, 0);
+        }
+        if (node.kind == Kind.DrawdownBelow) {
+            (bool ok, bytes memory info) = vault.staticcall(abi.encodeWithSignature("takeInfo(bytes32)", takeId));
+            if (!ok || info.length < 224) return (false, 0);
+            (uint256 status,,, uint256 entry, uint256 entryComplete,,) = abi.decode(info, (uint256, uint256, uint256, uint256, uint256, uint256, uint256));
+            if (status != 1 && DEFECT & DRAWDOWN_IGNORES_STATUS == 0) return (false, 0);
+            bytes memory nav;
+            (ok, nav) = vault.staticcall(abi.encodeWithSignature("navValue()"));
+            if (!ok || nav.length < 64) return (false, 0);
+            (uint256 current, uint256 complete) = abi.decode(nav, (uint256, uint256));
+            if (entryComplete != 1 || complete != 1 || entry == 0 || entry > 2 ** 192 || current >= entry) return (false, 0);
+            uint256 loss = (entry - current) * 10_000;
+            bool t = DEFECT & DRAWDOWN_STRICT != 0 ? loss > level * entry : loss >= level * entry;
+            return t ? (true, RuleReasons.DRAWDOWN) : (false, 0);
+        }
+        return (false, 0);
     }
 }
