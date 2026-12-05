@@ -219,6 +219,31 @@ Not proved symbolically: `minOut(grossUp(x, s), s) >= x` and `fairOut(fairIn(x))
 fixed slippage and amounts below 2**24); they are fuzzed (512 runs, `DeleverageMathTest`) and fast-checked in TypeScript, and the vault-level consequence
 (`minOut >= repay + premium` for symbolic prices) is proved in `check_deleverage_numbersAreCommitted`.
 
+## The per-take deploy gate (S3, PROPOSAL 6.8 "Per-take symbolic checks")
+
+`test/halmos/PerTakeBase.sol` is the reviewed, fixed half of the gate: the vault spy (`DeleverageSpyVault`: records `exit`, `deleverage` and every other call), the
+HSS mock, what a usable Chainlink answer is (written without the module's code), node builders and `_pokeAndAssert` (nothing but `vault.exit` /
+`vault.deleverage`, for the module's own take, only when `check()` is true, no funds moved). `src/factory/templates.ts` fills the other half, the properties,
+from a take's kill conditions with literals only (levels, feed decimals, ages, deadlines): the model never writes a property. Output goes to
+`.factory/<jobId>/project/test/generated/` (`PerTakeProps.sol`, `PerTake.halmos.t.sol`, `PerTake.t.sol`); nothing generated is committed.
+
+| Kill condition | Properties (`check_L<i>_...`) |
+|---|---|
+| `priceCross` | fires on a fresh, complete, positive answer past the level; holds while a usable answer is on the safe side; never fires on a stale answer, a non-positive one, an incomplete round or an `updatedAt` ahead of `block.timestamp`; with a second feed: fires only while it is usable and within the deviation |
+| `healthFactorBelow` | fires iff the pool reports debt and a health factor strictly below the level; holds at or above it and with no debt; a pool that reverts or answers short never fires |
+| `timeAfter` | fires at and after the deadline, holds before |
+| `drawdownBelow` | fires iff the take is open, both values are complete and the loss is at least `bps`; holds below it; never on a closed take or an incomplete valuation |
+| the module | `poke()` with nothing fired calls nothing on the vault; `poke()` with condition `i` fired makes exactly one call, `exit` (S7 variant: `deleverage` for the health rule), and moves no funds |
+
+Every other leaf is held at a neutral value (a fresh answer exactly at its level, a pool at its level, no loss, a time before every deadline), so `AnyOf` of the take's
+conditions is proved leaf by leaf and 15 conditions cost 15 small proofs, not one large one. Run by `npm run factory` (about 2 minutes for four conditions) against the
+`RuleModule` the factory will really create; a generated free-form contract (`src/generated/GeneratedRule.sol`, constructor `(vault, takeId, feeds[], pool)`) faces the
+same properties.
+
+Strength: `PerTakeBrokenChecks` re-exports the same properties as `checkBroken_*`; `npm run factory -- strength` runs them against the nine broken modules of the S2 check
+plus `BrokenLeaves` (time exclusive, health inclusive / ignores debt, drawdown strict / ignores status). Each must produce a counterexample; the two controls (the real
+module and `BrokenLeaves` with every defect off) must pass them all.
+
 ## Deploy
 
 `script/DeployFlashExecutor.s.sol`, `script/DeployTakeVault.s.sol` and `script/DeployRuleModuleFactory.s.sol` are written, never executed by the
