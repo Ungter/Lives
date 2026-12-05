@@ -39,6 +39,8 @@ import { ArmBodySchema, armConditionalTake } from "../conditional/arm.js";
 import { createConditionalTakes, type ConditionalTakes } from "../conditional/controller.js";
 import { createSodaxLimitOrders } from "../conditional/limit-order.js";
 import { createMemoryConditionalStore, createPgConditionalStore, type ConditionalStore } from "../conditional/store.js";
+import { createBindingService, type BindingService } from "../xbot/binding.js";
+import { registerBindRoutes } from "../xbot/routes.js";
 import { registerEventRoutes } from "./sse.js";
 import { ClarifyBodySchema, ComposeBodySchema, ExitBodySchema, ListQuerySchema, ProfileUpdateSchema } from "./types.js";
 import { createMemoryApi, registerMemoryRoutes, type MemoryApi } from "./memory-routes.js";
@@ -80,6 +82,8 @@ export interface ApiDeps {
   /** Conditional takes (src/conditional): defaults to a pg store (memory store when `repo` is injected) and, on mainnet, SODAX limit orders. */
   conditional?: ConditionalTakes;
   conditionalStore?: ConditionalStore;
+  /** Handle binding behind /bind/* (N1): default built from db, mirror and the X_* env. */
+  binding?: BindingService;
   /** Evidence agent behind /takes/:id/pending (S6). Without it the routes answer 404 (nothing can be parked). */
   agent?: PendingDecisionsApi;
 }
@@ -341,6 +345,12 @@ export function createApi(deps: ApiDeps): Hono {
   // --- memory consolidation (S5) ----------------------------------------------------------------------------------------
   registerMemoryRoutes(app, {
     memory: deps.memory ?? createMemoryApi({ db: deps.db, llm: deps.llm, hcs: deps.hcs, embeddings: deps.embeddings, clock: deps.clock, logger }),
+    userOf,
+  });
+
+  // --- X handle binding (N1) --------------------------------------------------------------------------------------------
+  registerBindRoutes(app, {
+    binding: deps.binding ?? createBindingService({ db: deps.db, mirror: deps.mirror, env: deps.env, clock: deps.clock }),
     userOf,
   });
 

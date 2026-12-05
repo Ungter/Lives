@@ -132,6 +132,8 @@ export const EnvSchema = z.object({
     X_USER_REFRESH_TOKEN: optional(z.string().min(1)),
     X_POSTING_ENABLED: flag,
     XBOT_POLL_MS: withDefault(z.coerce.number().int().min(1_000), 60_000),
+    /** OAuth 2.0 redirect URI registered for the X app (handle binding: POST /bind/x/start). */
+    X_REDIRECT_URI: optional(url),
     X402_FACILITATOR_URL: optional(url),
     /** Comma-separated paid news endpoints. */
     X402_NEWS_ENDPOINTS: optional(z.string().min(1)),
