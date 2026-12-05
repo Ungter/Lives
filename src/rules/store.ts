@@ -22,6 +22,12 @@ export interface RuleModuleRow {
   testReportUri?: string;
   halmosReportUri?: string;
   halmosHash?: string;
+  /** S3 (contract factory): the generated unit/fuzz test report, the audit report, the runtime code's sha256 and the job that built the module. */
+  testHash?: string;
+  auditReportUri?: string;
+  auditHash?: string;
+  codeHash?: string;
+  factoryJobId?: string;
 }
 
 /** What the schedule keeper (schedule.ts) reads about a module: the database's view of its take and of its HSS self-schedule. */
@@ -62,6 +68,8 @@ export interface RuleStore {
   markOnchain(takeId: string, assignments: readonly { id: string; moduleAddress: string }[]): Promise<void>;
   /** The take's on-chain conditions went off: status triggered. */
   markTriggered(takeId: string): Promise<void>;
+  /** S3: the factory rejected the take's rule, so its conditions stay with the off-chain watcher (`enforcement = 'offchain'`, no module). */
+  markOffchain(takeId: string): Promise<void>;
   upsertModule(row: RuleModuleRow): Promise<void>;
   moduleOf(takeId: string): Promise<RuleModuleRow | undefined>;
   /** Takes with a registered module that are still open (the keeper's work list). */
@@ -94,14 +102,40 @@ export function createPgRuleStore(db: Db): RuleStore {
       await db.query("UPDATE kill_conditions SET status = 'triggered', triggered_at = now() WHERE take_id = $1 AND enforcement = 'onchain' AND status = 'active'", [takeId]);
     },
 
-    async upsertModule(row) {
-      await db.query(
-        `INSERT INTO rule_modules (address, take_id, codehash, template_id, test_report_uri, halmos_report_uri, halmos_hash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+    async markOffchain(takeId) {
+      await db.query("UPDATE kill_conditions SET enforcement = 'offchain', module_address = NULL WHERE take_id = $1 AND status = 'active'", [takeId]);
+      },
+
+      async upsertModule(row) {
+        // the S3 columns keep what an earlier write stored when this one has none (the installer re-upserts without them)
+        await db.query(
+        `INSERT INTO rule_modules (address, take_id, codehash, template_id, test_report_uri, halmos_report_uri, halmos_hash,
+                                     test_hash, audit_report_uri, audit_hash, code_hash, factory_job_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          ON CONFLICT (address) DO UPDATE
             SET take_id = EXCLUDED.take_id, codehash = EXCLUDED.codehash, template_id = EXCLUDED.template_id,
-                test_report_uri = EXCLUDED.test_report_uri, halmos_report_uri = EXCLUDED.halmos_report_uri, halmos_hash = EXCLUDED.halmos_hash`,
-        [row.address.toLowerCase(), row.takeId, row.codehash, row.templateId, row.testReportUri ?? null, row.halmosReportUri ?? null, row.halmosHash ?? null],
+                test_report_uri = COALESCE(EXCLUDED.test_report_uri, rule_modules.test_report_uri),
+                halmos_report_uri = COALESCE(EXCLUDED.halmos_report_uri, rule_modules.halmos_report_uri),
+                halmos_hash = COALESCE(EXCLUDED.halmos_hash, rule_modules.halmos_hash),
+                test_hash = COALESCE(EXCLUDED.test_hash, rule_modules.test_hash),
+                audit_report_uri = COALESCE(EXCLUDED.audit_report_uri, rule_modules.audit_report_uri),
+                audit_hash = COALESCE(EXCLUDED.audit_hash, rule_modules.audit_hash),
+                code_hash = COALESCE(EXCLUDED.code_hash, rule_modules.code_hash),
+                factory_job_id = COALESCE(EXCLUDED.factory_job_id, rule_modules.factory_job_id)`,
+        [
+          row.address.toLowerCase(),
+          row.takeId,
+          row.codehash,
+          row.templateId,
+          row.testReportUri ?? null,
+          row.halmosReportUri ?? null,
+          row.halmosHash ?? null,
+          row.testHash ?? null,
+          row.auditReportUri ?? null,
+          row.auditHash ?? null,
+          row.codeHash ?? null,
+          row.factoryJobId ?? null,
+        ],
       );
     },
 
@@ -239,8 +273,16 @@ export function createMemoryRuleStore(seed: Record<string, readonly KillConditio
     async markTriggered(takeId) {
       for (const r of rows.get(takeId) ?? []) if (r.enforcement === "onchain" && r.status === "active") r.status = "triggered";
     },
+    async markOffchain(takeId) {
+      for (const r of rows.get(takeId) ?? []) {
+          if (r.status !== "active") continue;
+        r.enforcement = "offchain";
+        delete r.moduleAddress;
+      }
+    },
     async upsertModule(row) {
-      modules.set(row.address.toLowerCase(), { ...row, address: row.address.toLowerCase() });
+      const key = row.address.toLowerCase();
+      modules.set(key, { ...(modules.get(key) ?? {}), ...row, address: key });
     },
     async moduleOf(takeId) {
       return [...modules.values()].reverse().find((m) => m.takeId === takeId);

@@ -31,8 +31,8 @@ export class RuleArtifactsMissingError extends Error {
   }
 }
 
-function readOne(root: string, file: string, name: string): RuleArtifacts["module"] {
-  const path = join(root, "contracts", "out", file, `${name}.json`);
+function readOne(root: string, file: string, name: string, outDir?: string): RuleArtifacts["module"] {
+  const path = join(outDir ?? join(root, "contracts", "out"), file, `${name}.json`);
   if (!existsSync(path)) throw new RuleArtifactsMissingError(path);
   const raw = JSON.parse(readFileSync(path, "utf8")) as RawArtifact;
   const immutables = Object.values(raw.deployedBytecode.immutableReferences ?? {}).flat();
@@ -51,9 +51,10 @@ export const ruleArtifactsAvailable = (root: string = process.cwd(), variant: Ru
   return existsSync(join(root, "contracts", "out", `${module}.sol`, `${module}.json`)) && existsSync(join(root, "contracts", "out", `${factory}.sol`, `${factory}.json`));
 };
 
-export function readRuleArtifacts(root: string = process.cwd(), variant: RuleVariant = "exit"): RuleArtifacts {
+/** `outDir` reads another forge `out/` (the factory builds in its own project copy); default: `<root>/contracts/out`. */
+export function readRuleArtifacts(root: string = process.cwd(), variant: RuleVariant = "exit", outDir?: string): RuleArtifacts {
   const { module, factory } = VARIANT_CONTRACTS[variant];
-  return { module: readOne(root, `${module}.sol`, module), factory: readOne(root, `${factory}.sol`, factory) };
+  return { module: readOne(root, `${module}.sol`, module, outDir), factory: readOne(root, `${factory}.sol`, factory, outDir) };
 }
 
 /** Runtime code with every immutable slot (a 32-byte word) set to `address`. */
