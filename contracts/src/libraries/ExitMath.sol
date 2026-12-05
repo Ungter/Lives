@@ -52,6 +52,36 @@ library ExitMath {
         return (amountIn * priceIn) / (priceOut * pow10(d - e));
     }
 
+    /// @notice Inverse of `fairOut`, rounded UP: the least token-in amount whose fair value is at least `amountOut` (token-out base units).
+    ///         `fairOut(fairIn(x, ...), ...) >= x` for every x (S7 sizes the collateral a flash deleverage sells with it).
+    function fairIn(
+        uint256 amountOut,
+        uint256 priceOut,
+        uint256 feedDecOut,
+        uint256 tokDecOut,
+        uint256 priceIn,
+        uint256 feedDecIn,
+        uint256 tokDecIn
+    ) internal pure returns (uint256) {
+        if (priceIn == 0) revert ZeroPrice();
+        uint256 e = feedDecOut + tokDecOut;
+        uint256 d = feedDecIn + tokDecIn;
+        // token-in per token-out = priceOut * 10^d / (priceIn * 10^e)
+        if (d >= e) return _ceilDiv(amountOut * priceOut * pow10(d - e), priceIn);
+        return _ceilDiv(amountOut * priceOut, priceIn * pow10(e - d));
+    }
+
+    /// @notice ceil(amount * 10_000 / (10_000 - slippageBps)): the amount that still covers `amount` after losing `slippageBps` of it.
+    ///         So `minOut(grossUp(x, s), s) >= x` for every x and every s < 10_000.
+    function grossUp(uint256 amount, uint256 slippageBps) internal pure returns (uint256) {
+        if (slippageBps >= BPS) revert SlippageTooHigh(slippageBps);
+        return _ceilDiv(amount * BPS, BPS - slippageBps);
+    }
+
+    function _ceilDiv(uint256 x, uint256 y) private pure returns (uint256) {
+        return x == 0 ? 0 : (x - 1) / y + 1;
+    }
+
     /// @notice Exit floor: ceil(fair * (10_000 - slippageBps) / 10_000). Never above `fair`, never below the exact slippage bound
     ///         fair * (1 - slippageBps / 10_000), and within one unit of it (rounding favours the vault).
     function minOut(uint256 fair, uint256 slippageBps) internal pure returns (uint256) {

@@ -9,6 +9,23 @@ struct ExitRoute {
     uint16 maxSlippageBps;
 }
 
+/// @notice S7: the flash deleverage committed for one take (PROPOSAL 6.8, 6.18). Everything a caller could want to choose is fixed here:
+///         the vault derives the exact amounts at run time from its own debt, the committed caps and the Chainlink prices.
+///  - `debtAsset`: the Bonzo debt repaid with the flash loan (e.g. USDC); `collateralAsset`: the supplied asset sold to repay it (e.g. WHBAR).
+///  - `maxRepay`: cap on the flash amount in `debtAsset` units; the vault repays min(maxRepay, its outstanding debt).
+///  - `targetHealthFactor`: WAD (>= 1e18). The flash executor reverts the whole deleverage unless the position ends at or above it
+///    (or the debt is fully closed).
+///  - `maxSlippageBps`: the sale's `minOut` is the Chainlink fair value of the collateral sold, less this slippage.
+///  - `via`: optional hop token of the swap path (0 = direct).
+struct DeleverageRoute {
+    address debtAsset;
+    address collateralAsset;
+    uint256 maxRepay;
+    uint256 targetHealthFactor;
+    uint16 maxSlippageBps;
+    address via;
+}
+
 /// @notice PROPOSAL 6.7. The owner is the user (possibly a threshold-key account); the operator is the agent.
 interface ITakeVault {
     // owner
@@ -26,4 +43,11 @@ interface ITakeVault {
 
     // owner, operator, or the take's registered rule module
     function exit(bytes32 takeId, uint8 reason) external;
+
+    // S7 (flash deleverage): the owner approves the executor and the deleverage-capable rule templates, the operator commits the route
+    function setFlashExecutor(address executor) external;
+    function approveDeleverageTemplate(bytes32 codehash, bool allowed) external;
+    function setDeleverageRoute(bytes32 takeId, DeleverageRoute calldata route) external;
+    // owner, operator, or the take's registered rule module (an approved deleverage template whose HealthFactorBelow fired)
+    function deleverage(bytes32 takeId, uint8 reason) external;
 }

@@ -6,10 +6,14 @@ import {IERC20} from "./interfaces/IERC20.sol";
 import {IERC20Decimals} from "./interfaces/IERC20Decimals.sol";
 import {IHederaTokenService} from "./interfaces/IHederaTokenService.sol";
 import {IRuleModule} from "./interfaces/IRuleModule.sol";
-import {ITakeVault, ExitRoute} from "./interfaces/ITakeVault.sol";
+import {ITakeVault, ExitRoute, DeleverageRoute} from "./interfaces/ITakeVault.sol";
 import {IVaultAdapter} from "./interfaces/IVaultAdapter.sol";
+import {IFlashExecutor} from "./interfaces/IFlashExecutor.sol";
+import {ILendingPool} from "./interfaces/ILendingPool.sol";
 import {ExitMath} from "./libraries/ExitMath.sol";
+import {FlashMath} from "./libraries/FlashMath.sol";
 import {SafeToken} from "./libraries/SafeToken.sol";
+import {RuleReasons} from "./rules/RuleTypes.sol";
 
 /// @dev Variable debt token credit delegation (Aave v2 / Bonzo): lets an adapter borrow on behalf of the vault.
 interface ICreditDelegation {
@@ -74,6 +78,9 @@ contract TakeVault is ITakeVault {
         /// @dev Vault value (USD, 1e18) at `openTake`, from the owner-set feeds. S2's DrawdownBelow compares against it.
         uint256 entryValue;
         ExitRoute[] exits;
+        /// @dev S7: the committed flash deleverage (set once by the operator, `deleverageSet`).
+        bool deleverageSet;
+        DeleverageRoute deleverage;
     }
 
     /// @dev The three-word prefix of an adapter call plus the vault's balances before it.
@@ -96,6 +103,13 @@ contract TakeVault is ITakeVault {
     uint256 internal constant PREFIX_END = 4 + 3 * 32;
     uint256 internal constant IDLE = 1;
     uint256 internal constant BUSY = 2;
+    /// @dev Gas that must remain after a failed deleverage for the full-exit fallback to run. Without it a caller could starve the flash
+    ///      call of gas on purpose and push the take into the fallback; the whole transaction reverts instead (and is simply retried).
+    uint256 internal constant FALLBACK_GAS = 500_000;
+    /// @dev Extra repayment on top of the exact need (interest accrued before the swap, rounding), in bps of it.
+    uint256 internal constant DELEVERAGE_MARGIN_BPS = 500;
+    /// @dev Upper bound of a committed target health factor (10.0): keeps the sizing arithmetic far from overflow.
+    uint256 internal constant MAX_TARGET_HF = 10e18;
 
     // ---------------------------------------------------------------------------------------------
     // Storage
@@ -118,6 +132,11 @@ contract TakeVault is ITakeVault {
     mapping(bytes32 takeId => mapping(address token => uint256 amount)) public held;
 
     uint256 internal _lock = IDLE;
+
+    /// @notice S7: the owner-approved FlashExecutor whose `vault()` is this vault (0 = flash deleverage off).
+    address public flashExecutor;
+    /// @notice S7: rule-module code hashes (a subset of `ruleTemplateApproved`) whose registered module may call `deleverage`.
+    mapping(bytes32 codehash => bool) public deleverageTemplateApproved;
 
     // ---------------------------------------------------------------------------------------------
     // Events and errors
@@ -144,6 +163,15 @@ contract TakeVault is ITakeVault {
     event TakeExited(bytes32 indexed takeId, uint8 reason, address indexed caller, bool complete);
     event ExitRouteDone(bytes32 indexed takeId, uint256 indexed index, address tokenIn, uint256 amountIn, address tokenOut, uint256 received);
     event ExitRouteFailed(bytes32 indexed takeId, uint256 indexed index, bytes4 reason);
+    event FlashExecutorSet(address indexed executor);
+    event DeleverageTemplateSet(bytes32 indexed codehash, bool allowed);
+    event DeleverageRouteSet(
+        bytes32 indexed takeId, address debtAsset, address collateralAsset, uint256 maxRepay, uint256 targetHealthFactor, uint16 maxSlippageBps, address via
+    );
+    /// @dev `repaid` is in debt-asset units, `collateralSold` in collateral units, `minOut` the on-chain floor of the sale (debt units).
+    event Deleveraged(bytes32 indexed takeId, uint8 reason, address indexed caller, uint256 repaid, uint256 collateralSold, uint256 minOut);
+    /// @dev The flash deleverage reverted (`reason` = the first four bytes of its revert data); the take is being exited in full instead.
+    event DeleverageFailed(bytes32 indexed takeId, bytes4 reason);
 
     error NotOwner();
     error NotOperator();
@@ -180,6 +208,18 @@ contract TakeVault is ITakeVault {
     error ExitBelowMin(uint256 received, uint256 minOut);
     error NativeTransferFailed();
     error AssociationFailed(address token, int64 responseCode);
+    error FlashExecutorMismatch(address executor, address executorVault);
+    error NoFlashExecutor();
+    error NoDeleverageRoute(bytes32 takeId);
+    error DeleverageRouteExists(bytes32 takeId);
+    error BadDeleverageRoute();
+    error DeleverageTemplateNotApproved(bytes32 codehash);
+    error NotHealthTrigger(uint8 reason);
+    error NothingToRepay();
+    error AlreadyAboveTarget(uint256 healthFactor, uint256 target);
+    error TargetUnreachable(uint256 target, uint256 costWad);
+    error SaleBelowRepayment(uint256 minOut, uint256 owed);
+    error NotEnoughGas(uint256 remaining);
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
@@ -394,6 +434,8 @@ contract TakeVault is ITakeVault {
         if (!ruleTemplateApproved[codehash]) revert RuleTemplateNotApproved(codehash);
         bytes32 reported = IRuleModule(module).takeId();
         if (reported != takeId) revert RuleTakeMismatch(takeId, reported);
+        // A deleverage-capable module is only useful with a committed route: commit it first (`setDeleverageRoute`).
+        if (deleverageTemplateApproved[codehash] && !t.deleverageSet) revert NoDeleverageRoute(takeId);
         t.rule = module;
         emit RuleRegistered(takeId, module);
     }
@@ -424,7 +466,12 @@ contract TakeVault is ITakeVault {
             (bool triggered,) = IRuleModule(rule).check();
             if (!triggered) revert RuleNotTriggered();
         }
+        _unwind(takeId, reason);
+    }
 
+    /// @dev The exit body, shared by `exit` and the full-exit fallback of a failed `deleverage`. Callers have authorized and hold the lock.
+    function _unwind(bytes32 takeId, uint8 reason) internal {
+        Take storage t = _takes[takeId];
         uint256 n = t.exits.length;
         for (uint256 i = 0; i < n; i++) {
             if (t.doneMask & uint8(uint256(1) << i) != 0) continue;
@@ -465,6 +512,186 @@ contract TakeVault is ITakeVault {
     }
 
     // ---------------------------------------------------------------------------------------------
+    // Flash deleverage (S7, PROPOSAL 6.8 / 6.18)
+    // ---------------------------------------------------------------------------------------------
+
+    /// @notice Owner. Approves the FlashExecutor this vault uses (0 turns the feature off). The executor must already list this vault as its
+    ///         `vault()`, so the vault is the position owner of everything the executor does for it.
+    function setFlashExecutor(address executor) external onlyOwner {
+        if (executor != address(0)) {
+            if (executor.code.length == 0) revert NotAContract(executor);
+            address registered = IFlashExecutor(executor).vault();
+            if (registered != address(this)) revert FlashExecutorMismatch(executor, registered);
+        }
+        flashExecutor = executor;
+        emit FlashExecutorSet(executor);
+    }
+
+    /// @notice Owner. Marks a rule-module code hash as deleverage-capable: its registered module may call `deleverage` for its own take
+    ///         while its `check()` reports the HealthFactorBelow reason. The hash must also be approved with `approveRuleTemplate`.
+    function approveDeleverageTemplate(bytes32 codehash, bool allowed) external onlyOwner {
+        if (codehash == bytes32(0)) revert ZeroHash();
+        deleverageTemplateApproved[codehash] = allowed;
+        emit DeleverageTemplateSet(codehash, allowed);
+    }
+
+    /// @notice Operator, once per open take (and before a deleverage-capable module is registered): commits the flash deleverage. Nobody can
+    ///         change or choose any of it afterwards; a rule module only decides WHEN. Needs a feed for both assets (the sale's `minOut` and
+    ///         the amount of collateral sold come from the Chainlink prices) and a FlashExecutor.
+    function setDeleverageRoute(bytes32 takeId, DeleverageRoute calldata route) external onlyOperator whenNotPaused {
+        Take storage t = _takes[takeId];
+        if (t.status != TakeStatus.Open) revert TakeNotOpen(takeId);
+        if (t.deleverageSet) revert DeleverageRouteExists(takeId);
+        if (flashExecutor == address(0)) revert NoFlashExecutor();
+        if (
+            route.debtAsset == address(0) || route.collateralAsset == address(0) || route.debtAsset == route.collateralAsset
+                || route.maxRepay == 0 || route.targetHealthFactor < 1e18 || route.targetHealthFactor > MAX_TARGET_HF
+                || route.maxSlippageBps >= MAX_SLIPPAGE_BPS
+        ) revert BadDeleverageRoute();
+        if (_feeds[route.debtAsset].source == address(0)) revert BadFeed(route.debtAsset);
+        if (_feeds[route.collateralAsset].source == address(0)) revert BadFeed(route.collateralAsset);
+        t.deleverageSet = true;
+        t.deleverage = route;
+        _associate(route.debtAsset);
+        _associate(route.collateralAsset);
+        emit DeleverageRouteSet(
+            takeId, route.debtAsset, route.collateralAsset, route.maxRepay, route.targetHealthFactor, route.maxSlippageBps, route.via
+        );
+    }
+
+    /// @notice Cuts the take's Bonzo risk with a flash deleverage instead of a full exit. Callable by the owner, the operator, or the take's
+    ///         registered rule module when (a) its code hash is an approved deleverage template, (b) its own `check()` is triggered and (c)
+    ///         the reason is HealthFactorBelow: a module of another take, or one with no health rule, cannot reach it. Works while paused.
+    ///
+    ///         The vault, not the caller, fixes every number. It repays what the position needs to get back to the committed target health
+    ///         factor, computed from the pool's own health factor and liquidation threshold right now (`_repayNeeded`), at most the committed
+    ///         `maxRepay` and its variable debt; sells exactly the collateral whose Chainlink value covers the repayment plus the flash
+    ///         premium grossed up by `maxSlippageBps`; sets the sale's `minOut` from the same prices; and the executor reverts unless the
+    ///         health factor ends at or above the target (or the debt is closed). Aave v2: the executor pulls the vault's aTokens, so the
+    ///         vault approves the collateral aToken for exactly the amount sold and resets it afterwards; repaying and withdrawing need no
+    ///         credit delegation (that is only for borrowing).
+    ///
+    ///         If the flash deleverage reverts for any reason (a stale or missing price, thin liquidity so the swap misses `minOut`, a cap
+    ///         too small for the target, the flash pool lacking funds, ...): when the CALLER IS THE RULE MODULE (nobody is watching) the
+    ///         vault emits `DeleverageFailed` and unwinds the take through its committed exit routes in the same transaction (exactly what
+    ///         `exit` does), so the gentler path failing never leaves the take unprotected; only when too little gas is left to run that
+    ///         fallback does the call revert. When the owner or the operator calls, the failure is returned (the call reverts with the
+    ///         reason, nothing changed) and they decide. NOTE the fallback only moves what the committed routes can move: a Bonzo position
+    ///         with debt outstanding cannot be withdrawn, so for such a take the full exit leaves the collateral supplied and the failure is
+    ///         visible in `DeleverageFailed` / `ExitRouteFailed` for the off-chain monitor (liquidation guardian) to act on.
+    ///         A deleverage that works leaves the take Open; `held` is credited with the leftover tokens the executor returns.
+    function deleverage(bytes32 takeId, uint8 reason) external nonReentrant {
+        Take storage t = _takes[takeId];
+        if (t.status != TakeStatus.Open) revert TakeNotOpen(takeId);
+        if (msg.sender != owner && msg.sender != operator) {
+            address rule = t.rule;
+            if (rule == address(0) || msg.sender != rule) revert NotAuthorized();
+            bytes32 hash = rule.codehash;
+            if (!deleverageTemplateApproved[hash]) revert DeleverageTemplateNotApproved(hash);
+            (bool triggered, uint8 why) = IRuleModule(rule).check();
+            if (!triggered) revert RuleNotTriggered();
+            _requireHealthTrigger(why);
+        }
+        if (!t.deleverageSet) revert NoDeleverageRoute(takeId);
+
+        try this.runDeleverage(takeId) returns (uint256 repaid, uint256 sold, uint256 minOut) {
+            emit Deleveraged(takeId, reason, msg.sender, repaid, sold, minOut);
+        } catch (bytes memory data) {
+            // The owner and the operator asked for a deleverage and get the failure back, with nothing changed (they can `exit`).
+            if (msg.sender == owner || msg.sender == operator) _bubble(data);
+            // The rule module acts unattended: a failed deleverage becomes the committed full exit instead.
+            emit DeleverageFailed(takeId, data.length >= 4 ? bytes4(data) : bytes4(0));
+            if (gasleft() < FALLBACK_GAS) revert NotEnoughGas(gasleft());
+            _unwind(takeId, reason);
+        }
+    }
+
+    /// @dev Self-call wrapper so a failing deleverage reverts all its own effects (approvals, partial pool calls) and `deleverage` can fall
+    ///      back. Not callable from outside.
+    function runDeleverage(bytes32 takeId) external returns (uint256 repay, uint256 sold, uint256 minOut) {
+        if (msg.sender != address(this)) revert NotSelf();
+        DeleverageRoute memory r = _takes[takeId].deleverage;
+        IFlashExecutor executor = IFlashExecutor(flashExecutor);
+        if (address(executor) == address(0)) revert NoFlashExecutor();
+        ILendingPool pool = ILendingPool(executor.LENDING_POOL());
+
+        // Size: repay what the debt allows under the cap, and sell the collateral that covers it with the premium and the slippage.
+        (repay, sold, minOut) = _sizeDeleverage(r, pool);
+
+        address aToken = pool.getReserveData(r.collateralAsset).aTokenAddress;
+        uint256 debtBefore = _balance(r.debtAsset);
+        uint256 collateralBefore = _balance(r.collateralAsset);
+        aToken.safeApprove(address(executor), sold);
+        executor.deleverage(
+            IFlashExecutor.DeleverageParams({
+                collateral: r.collateralAsset,
+                debt: r.debtAsset,
+                amount: repay,
+                collateralAmount: sold,
+                route: IFlashExecutor.SwapRoute({via: r.via, minOut: minOut}),
+                minHealthFactor: r.targetHealthFactor
+            })
+        );
+        aToken.safeApprove(address(executor), 0);
+
+        // The aTokens that left are no longer the take's; what the executor swept back (debt surplus, collateral dust) is.
+        uint256 aHeld = held[takeId][aToken];
+        held[takeId][aToken] = aHeld > sold ? aHeld - sold : 0;
+        uint256 debtAfter = _balance(r.debtAsset);
+        uint256 collateralAfter = _balance(r.collateralAsset);
+        if (debtAfter > debtBefore) held[takeId][r.debtAsset] += debtAfter - debtBefore;
+        if (collateralAfter > collateralBefore) held[takeId][r.collateralAsset] += collateralAfter - collateralBefore;
+    }
+
+    /// @dev A module may deleverage only because its HealthFactorBelow rule fired. `virtual` only so the Halmos suite can build a
+    ///      deliberately broken vault and prove its properties catch it.
+    function _requireHealthTrigger(uint8 why) internal pure virtual {
+        if (why != RuleReasons.HEALTH) revert NotHealthTrigger(why);
+    }
+
+    /// @dev Repay what the position needs to get back to the committed target (`_repayNeeded`, from the pool's own health factor right now),
+    ///      never more than the committed cap or the vault's variable debt, and sell the collateral that covers it plus the flash premium.
+    function _sizeDeleverage(DeleverageRoute memory r, ILendingPool pool) internal view virtual returns (uint256 repay, uint256 sold, uint256 minOut) {
+        uint256 debt = IERC20(pool.getReserveData(r.debtAsset).variableDebtTokenAddress).balanceOf(address(this));
+        if (debt == 0) revert NothingToRepay();
+        repay = _repayNeeded(r, pool, debt);
+        if (repay > r.maxRepay) repay = r.maxRepay;
+        if (repay > debt) repay = debt;
+        if (repay == 0) revert NothingToRepay();
+        (sold, minOut) = _saleFor(r, repay + FlashMath.premiumCeil(repay, pool.FLASHLOAN_PREMIUM_TOTAL()));
+    }
+
+    /// @dev Debt units to repay so the health factor reaches the target. Repaying a fraction f of the debt D frees collateral worth
+    ///      c*f*D to sell (c = (1 + flash premium) / (1 - slippage)), so HF' = (HF*D - c*LT*f*D) / (D - f*D) >= T gives
+    ///      f = (T - HF) / (T - c*LT). Everything is a ratio (the pool's health factor and weighted liquidation threshold), so the Aave base
+    ///      currency does not matter. A 5% margin covers interest accrued and rounding; the executor's own health-factor check is the proof.
+    function _repayNeeded(DeleverageRoute memory r, ILendingPool pool, uint256 debt) internal view returns (uint256) {
+        (,,, uint256 thresholdBps,, uint256 hf) = pool.getUserAccountData(address(this));
+        uint256 target = r.targetHealthFactor;
+        if (hf >= target) revert AlreadyAboveTarget(hf, target);
+        uint256 costWad = ((10_000 + pool.FLASHLOAN_PREMIUM_TOTAL()) * thresholdBps * 1e18) / ((10_000 - uint256(r.maxSlippageBps)) * 10_000);
+        if (target <= costWad) revert TargetUnreachable(target, costWad);
+        uint256 fractionWad = FlashMath.ceilDiv((target - hf) * 1e18, target - costWad);
+        uint256 exact = FlashMath.ceilDiv(debt * fractionWad, 1e18);
+        return FlashMath.ceilDiv(exact * (10_000 + DELEVERAGE_MARGIN_BPS), 10_000);
+    }
+
+    /// @dev Collateral to sell and its `minOut` (debt units) so that the sale covers `owed`: sold = fairIn(grossUp(owed, slippage)),
+    ///      minOut = floor of the fair value of `sold` less the slippage. `ExitMath` guarantees minOut >= owed; the check is defensive.
+    function _saleFor(DeleverageRoute memory r, uint256 owed) internal view virtual returns (uint256 sold, uint256 minOut) {
+        (bool okD, uint256 priceD) = _price(r.debtAsset);
+        if (!okD) revert PriceUnavailable(r.debtAsset);
+        (bool okC, uint256 priceC) = _price(r.collateralAsset);
+        if (!okC) revert PriceUnavailable(r.collateralAsset);
+        Feed storage fd = _feeds[r.debtAsset];
+        Feed storage fc = _feeds[r.collateralAsset];
+        sold = ExitMath.fairIn(ExitMath.grossUp(owed, r.maxSlippageBps), priceD, fd.feedDecimals, fd.tokenDecimals, priceC, fc.feedDecimals, fc.tokenDecimals);
+        uint256 fair = ExitMath.fairOut(sold, priceC, fc.feedDecimals, fc.tokenDecimals, priceD, fd.feedDecimals, fd.tokenDecimals);
+        minOut = ExitMath.minOut(fair, r.maxSlippageBps);
+        if (minOut < owed) revert SaleBelowRepayment(minOut, owed);
+    }
+
+    // ---------------------------------------------------------------------------------------------
     // Views
     // ---------------------------------------------------------------------------------------------
 
@@ -499,6 +726,20 @@ contract TakeVault is ITakeVault {
     function routeOf(bytes32 takeId, uint256 index) external view returns (address adapter, bytes memory path, uint16 maxSlippageBps) {
         ExitRoute storage r = _takes[takeId].exits[index];
         return (r.adapter, r.path, r.maxSlippageBps);
+    }
+
+    /// @notice The committed flash deleverage of a take (`set` is false until `setDeleverageRoute`).
+    function deleverageOf(bytes32 takeId) external view returns (bool set, DeleverageRoute memory route) {
+        Take storage t = _takes[takeId];
+        return (t.deleverageSet, t.deleverage);
+    }
+
+    /// @notice What `deleverage` would repay, sell and require right now (reverts like the real call would on a missing price/route).
+    function previewDeleverage(bytes32 takeId) external view returns (uint256 repay, uint256 sold, uint256 minOut) {
+        Take storage t = _takes[takeId];
+        if (!t.deleverageSet) revert NoDeleverageRoute(takeId);
+        if (flashExecutor == address(0)) revert NoFlashExecutor();
+        return _sizeDeleverage(t.deleverage, ILendingPool(IFlashExecutor(flashExecutor).LENDING_POOL()));
     }
 
     /// @notice Value of the tokens that have a valid feed, in USD scaled 1e18. `complete` is false when a held token has no valid price.

@@ -15,15 +15,16 @@ import {SafeToken} from "./libraries/SafeToken.sol";
 ///         loan, swapping on SaucerSwap V1 (Uniswap v2 router interface). Written from scratch (PROPOSAL 6.18).
 ///
 /// Safety model
-///  - Entry points are callable only by `operator`. `executeOperation` accepts only the pool as caller and only this contract
+///  - Entry points are callable only by `operator` or by `vault` (the TakeVault, S7; unset = nobody). `executeOperation` accepts only the pool as caller and only this contract
 ///    as initiator, and only while an entry point is running (`_lock`).
 ///  - Every swap has a non-zero `minOut`, checked on the measured balance change (the router's return value is not trusted).
 ///  - Every strategy ends with an on-chain check (health factor, leverage cap, minProfit) and a repayment-balance check; any
 ///    failure reverts the whole transaction.
-///  - No token stays in the contract: outputs are swept to the operator after the loan settles.
+///  - No token stays in the contract: outputs are swept to the caller (operator or vault) after the loan settles.
 ///  - Step count is fixed per strategy (one flash loan, at most one swap, at most five pool calls, no data-dependent loops).
 ///
-/// Position owner: the position lives on the operator account (`onBehalfOf = operator`). Before calling, the operator must
+/// Position owner: the position lives on the CALLER (`onBehalfOf = msg.sender`: the operator, or the TakeVault when it calls); outputs
+///  return to the caller too, so a vault caller never leaves tokens here. Before calling, the position owner (operator or vault) must
 ///  - leverageLoop: approve the collateral token to this contract (only when `seed > 0`) and call
 ///    `variableDebtToken(debt).approveDelegation(executor, >= amount + premium)`.
 ///  - deleverage / collateralSwap: approve the collateral's aToken to this contract (`>= collateralAmount`).
@@ -105,11 +106,11 @@ contract FlashExecutor is IFlashLoanReceiver {
     IUniswapV2Router02 public immutable ROUTER;
 
     address public operator;
-    /// @notice Reserved for the TakeVault (S7); no entry point honours it yet.
+    /// @notice The TakeVault that may call the strategy entry points besides the operator (S7). One vault per executor; 0 = none.
     address public vault;
 
     uint256 internal _lock = IDLE;
-    /// @dev Position owner for the running strategy (the operator).
+    /// @dev Position owner for the running strategy (the caller: operator or vault).
     address internal _positionOwner;
 
     // ---------------------------------------------------------------------------------------------
@@ -147,6 +148,12 @@ contract FlashExecutor is IFlashLoanReceiver {
         _;
     }
 
+    /// @dev Strategy entry points: the operator, or the registered vault (never when `vault` is unset).
+    modifier onlyOperatorOrVault() {
+        if (msg.sender != operator && (vault == address(0) || msg.sender != vault)) revert NotOperator();
+        _;
+    }
+
     constructor(ILendingPoolAddressesProvider provider, IUniswapV2Router02 router, address operator_) {
         if (address(provider) == address(0) || address(router) == address(0) || operator_ == address(0)) revert ZeroAddress();
         ADDRESSES_PROVIDER = provider;
@@ -166,7 +173,7 @@ contract FlashExecutor is IFlashLoanReceiver {
         emit OperatorChanged(newOperator);
     }
 
-    /// @notice Reserved for the TakeVault integration (S7). Stored only.
+    /// @notice Registers the TakeVault that may call the strategy entry points (S7). The vault is the position owner when it calls.
     function setVault(address newVault) external onlyOperator {
         vault = newVault;
         emit VaultChanged(newVault);
@@ -192,11 +199,11 @@ contract FlashExecutor is IFlashLoanReceiver {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Strategy entry points (operator only)
+    // Strategy entry points (operator or vault)
     // ---------------------------------------------------------------------------------------------
 
     /// @notice Flash-borrow `debt` -> swap to `collateral` -> supply -> borrow `debt` (amount + premium) -> repay the loan.
-    function leverageLoop(LeverageParams calldata p) external onlyOperator {
+    function leverageLoop(LeverageParams calldata p) external onlyOperatorOrVault {
         _requireHealthParam(p.minHealthFactor);
         if (p.collateral == p.debt) revert SameToken();
         if (p.seed > 0) p.collateral.safeTransferFrom(msg.sender, address(this), p.seed);
@@ -206,7 +213,7 @@ contract FlashExecutor is IFlashLoanReceiver {
     }
 
     /// @notice Flash-borrow `debt` -> repay Bonzo debt -> withdraw collateral -> swap to `debt` -> repay the loan.
-    function deleverage(DeleverageParams calldata p) external onlyOperator {
+    function deleverage(DeleverageParams calldata p) external onlyOperatorOrVault {
         _requireHealthParam(p.minHealthFactor);
         if (p.collateral == p.debt) revert SameToken();
         _runFlash(Strategy.Deleverage, p.debt, p.amount, abi.encode(p));
@@ -216,7 +223,7 @@ contract FlashExecutor is IFlashLoanReceiver {
     }
 
     /// @notice Flash-borrow `newCollateral` -> supply -> withdraw `oldCollateral` -> swap old to new -> repay the loan.
-    function collateralSwap(CollateralSwapParams calldata p) external onlyOperator {
+    function collateralSwap(CollateralSwapParams calldata p) external onlyOperatorOrVault {
         _requireHealthParam(p.minHealthFactor);
         if (p.oldCollateral == p.newCollateral) revert SameToken();
         _runFlash(Strategy.CollateralSwap, p.newCollateral, p.amount, abi.encode(p));
@@ -226,7 +233,7 @@ contract FlashExecutor is IFlashLoanReceiver {
     }
 
     /// @notice Flash-borrow `debt` -> liquidate `user` -> swap the seized collateral to `debt` -> repay the loan; profit to the operator.
-    function liquidate(LiquidationParams calldata p) external onlyOperator {
+    function liquidate(LiquidationParams calldata p) external onlyOperatorOrVault {
         if (p.collateral == p.debt) revert SameToken();
         _runFlash(Strategy.Liquidation, p.debt, p.debtToCover, abi.encode(p));
         _sweep(p.debt, msg.sender);

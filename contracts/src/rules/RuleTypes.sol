@@ -47,4 +47,6 @@ library RuleReasons {
     uint8 internal constant HEALTH = 17;
     uint8 internal constant TIME = 18;
     uint8 internal constant DRAWDOWN = 19;
+    /// @dev S7: the reason a deleverage-capable module passes to `vault.deleverage` (the rule that fired is HEALTH).
+    uint8 internal constant DELEVERAGE = 20;
 }
