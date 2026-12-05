@@ -37,6 +37,7 @@
     "bridges": "tsx src/venues/bridges/cli.ts",
     "demo:dry": "tsx scripts/demo/dry-run.ts",
     "demo:fork": "tsx scripts/demo/m11-fork.ts",
+    "demo:vault": "tsx scripts/demo/vault-fork.ts",
     "report:git": "git --no-pager log --shortstat --oneline -n 80 && git status --short",
     "check": "npm run typecheck && npm test && npm run contracts:test && npm run contracts:halmos && npm run web:build"
   },
