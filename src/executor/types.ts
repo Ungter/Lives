@@ -94,6 +94,11 @@ export interface ExecutorDeps {
    * the revert cannot be attributed to the dependent step. Steps without dependencies always gate. Default false (strict).
    */
   dryRunDependentReverts?: boolean;
+  /**
+   * Scheduled-transaction approvals (N7). When set, a policy needs_approval on a risk-adding step with a Hedera transaction is wrapped in a
+   * ScheduleCreate for the owner to sign instead of blocking the plan; the saga resumes once the schedule executed. Unset: unchanged.
+   */
+  approvals?: import("../approvals/types.js").ExecutorApprovals;
   /** Use the oracle price (minus maxSlippageBps) as exit minOut when prices and catalog exist. Default true. */
   oracleMinOut?: boolean;
   /** Maps a token ID / "HBAR" in receipts to a catalog asset key. Default: HBAR stays, others unchanged (catalog lookup when given). */

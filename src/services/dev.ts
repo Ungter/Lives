@@ -3,6 +3,7 @@
 // The X bot (N1) also runs in the all-in-one mode, but only when X_BEARER_TOKEN and X_BOT_USER_ID are set.
 // The cron part (src/services/cron.ts) also runs in the all-in-one mode; lanes register their jobs there.
 import { pathToFileURL } from "node:url";
+import { createApprovalResumer } from "../approvals/index.js";
 import { loadEnv } from "../config/env.js";
 import { getProfile } from "../memory/index.js";
 import { createLogger } from "../lib/log.js";
@@ -49,6 +50,8 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   const stops: (() => Promise<void>)[] = [];
 
   const executor = withEvidenceSeeding(rt.executor, agent);
+  // A resumed saga (approval resolved) seeds the evidence graph like a fresh take does.
+  rt.approvals.setResumer(createApprovalResumer({ executor, logger: log.child("approvals") }));
   if (part === "api" || part === "all") {
     const api = await startApiService(rt, { executor, agent });
     stops.push(() => api.stop());
@@ -64,6 +67,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     const cron = createCron({ logger: log.child("cron") });
     registerConsolidationJob(cron, rt);
     cron.registerJob({ name: "pending-decision-expiry", everyMs: 60_000, run: async () => void (await agent.expirePending()) });
+    cron.registerJob({ name: "approvals-sync", everyMs: 30_000, run: async () => void (await rt.approvals.sync()) });
     cron.start();
     stops.push(() => cron.stop());
     log.info("cron up", { jobs: cron.jobs() });

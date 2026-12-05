@@ -42,6 +42,8 @@ import { SendUncertainError, createSdkSender, evmAddressOfAccount } from "./send
 import { loadLegs, loadTake, setTakeStatus, updateLeg, upsertLegs } from "./store.js";
 import { assetTokenId } from "../catalog/index.js";
 import type { DecisionMeta, ExecutorDeps, ExecutorHandle, NativeAction, PollOptions, SendResult, TxSender } from "./types.js";
+import { ApprovalUnavailableError, type ApprovalTicket, type ScheduledAction } from "../approvals/types.js";
+import type { PolicyReason } from "../shared/schemas.js";
 
 export const EXIT_USD_MICROS = "exitUsdMicros";
 /** A transaction ID older than this (validStart + 120 s duration + margin) that is not on the mirror node never executed. */
@@ -56,7 +58,18 @@ interface RunEnv {
   /** Risk-reducing run (exit, trim, compensation unwind): exempt from caps, uses the monitor phase. */
   exit: boolean;
   actor: "agent" | "owner";
+  /** The plan being executed: stored with a scheduled-transaction approval so the saga can resume it (N7). */
+  plan?: Plan;
 }
+
+/** A needs_approval verdict collected for a step that an approval service will schedule for the owner (N7). */
+interface DeferredApproval {
+  stage: PolicyStage;
+  reasons: PolicyReason[];
+  error: string;
+}
+
+const isAwaiting = (r: StepResult | undefined): boolean => r?.receipt?.awaitingApproval === true;
 
 const NativeAssociate = z.object({ accountId: HederaIdSchema.optional(), tokenIds: z.array(HederaIdSchema).min(1) });
 const NativeTransfer = z.object({ to: HederaIdSchema, tokenId: HederaIdSchema.optional(), amount: AmountSchema });
@@ -198,13 +211,39 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
 
   /** Returns an error message when the stage does not allow the step, else undefined. */
   async function gate(stage: PolicyStage, ctx: PolicyContext): Promise<string | undefined> {
+    return (await verdict(stage, ctx)).error;
+  }
+
+  async function verdict(stage: PolicyStage, ctx: PolicyContext): Promise<{ error?: string; needsApproval: boolean; reasons: PolicyReason[] }> {
     const d = await policy.evaluate(stage, ctx);
-    if (d.outcome === "allow") return undefined;
-    const why = d.reasons
-      .filter((r) => r.severity !== "info")
-      .map((r) => `${r.rule}: ${r.message}`)
-      .join("; ");
-    return `${d.outcome === "deny" ? "policy_denied" : "needs_approval"}(${stage}): ${why}`;
+    if (d.outcome === "allow") return { needsApproval: false, reasons: [] };
+    const reasons = d.reasons.filter((r) => r.severity !== "info");
+    const why = reasons.map((r) => `${r.rule}: ${r.message}`).join("; ");
+    return { error: `${d.outcome === "deny" ? "policy_denied" : "needs_approval"}(${stage}): ${why}`, needsApproval: d.outcome === "needs_approval", reasons };
+  }
+
+  /**
+   * Like gate, but with an approval service a needs_approval verdict on a risk-adding step that has a Hedera transaction is not a block:
+   * it is collected (when `sink` is given) so the step can be scheduled for the owner. Deny verdicts, exits and intent steps block as before.
+   */
+  async function gateOrDefer(stage: PolicyStage, ctx: PolicyContext, step: PlanStep, env_: RunEnv, sink?: DeferredApproval[]): Promise<string | undefined> {
+    const v = await verdict(stage, ctx);
+    if (!v.error) return undefined;
+    if (v.needsApproval && deps.approvals && !env_.exit && step.kind !== "asyncIntent") {
+      sink?.push({ stage, reasons: v.reasons, error: v.error });
+      return undefined;
+    }
+    return v.error;
+  }
+
+  /** True when the step's own policy verdict is needs_approval (and not a deny before it). */
+  async function needsScheduling(step: PlanStep, env_: RunEnv): Promise<boolean> {
+    for (const stage of ["preTool", "postNormalize", "postCore"] as const) {
+      const v = await verdict(stage, policyCtx(step, env_));
+      if (v.needsApproval) return true;
+      if (v.error) return false;
+    }
+    return false;
   }
 
   // --- building blocks ---------------------------------------------------------------------------------------------------
@@ -270,8 +309,8 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
   }
 
   /** Mirror-node simulation with a funded `from` (HIP-1217). A failed simulation aborts the step. */
-  async function simulate(tx: TxRequest): Promise<{ ok: true; gas: number } | { ok: false; error: string }> {
-    const from = accountAddress();
+  async function simulate(tx: TxRequest, fromAddress?: string): Promise<{ ok: true; gas: number } | { ok: false; error: string }> {
+    const from = fromAddress ?? accountAddress();
     if (!from) return { ok: false, error: "simulation_failed: no funded sender account configured (HIP-1217)" };
     try {
       const r = await mirror.callContract({ from, to: tx.target, data: tx.calldata, value: BigInt(tx.value), estimate: true });
@@ -368,7 +407,8 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
 
   async function execute(step: PlanStep, env_: RunEnv): Promise<StepResult> {
     const fail = (error: string) => failStep(step, env_, error);
-    const pre = await gate("preTool", policyCtx(step, env_));
+    const deferred: DeferredApproval[] = [];
+    const pre = await gateOrDefer("preTool", policyCtx(step, env_), step, env_, deferred);
     if (pre) return fail(pre);
 
     let quote: Quote | undefined;
@@ -389,15 +429,17 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     }
 
     const ctx = policyCtx(step, env_, { tx, quote });
-    const normalized = await gate("postNormalize", ctx);
+    const normalized = await gateOrDefer("postNormalize", ctx, step, env_, deferred);
     if (normalized) return fail(normalized);
-    const core = await gate("postCore", ctx);
+    const core = await gateOrDefer("postCore", ctx, step, env_, deferred);
     if (core) return fail(core);
 
     let gas = DEFAULT_GAS;
     let unverified: string | undefined;
     if (tx) {
-      const sim = await simulate(tx);
+      // A step that waits for the owner's signature will run from the owner's account: simulate it from there.
+      const owner = deferred.length > 0 ? await deps.approvals?.ownerOf?.(env_.takeId) : undefined;
+      const sim = await simulate(tx, owner ? toEvmAddress(owner) : undefined);
       if (!sim.ok) {
         // A dry run sends nothing, so the balances and allowances that earlier steps would have produced do not exist on chain: a
         // revert of a dependent step cannot be blamed on the step itself. It is recorded as unverified, never as simulated-ok.
@@ -405,6 +447,8 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
         else return fail(sim.error);
       } else gas = sim.gas;
     }
+
+    if (deferred.length > 0) return awaitApproval(step, env_, deferred, { tx, native, quote, gas });
 
     if (env_.dryRun) {
       const amounts = simulatedAmounts(step, quote, native);
@@ -433,6 +477,103 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     } catch (err) {
       return uncertain(step, txId, err);
     }
+  }
+
+  // --- scheduled-transaction approvals (N7) ------------------------------------------------------------------------------------
+
+  /**
+   * The step needs the owner's approval: hand the built transaction to the approval service, which wraps it in a ScheduleCreate. A dry
+   * run records a pending approval and reports the step as simulated; a live run leaves the step `submitted` (awaiting the owner's
+   * ScheduleSign). The schedule is the execution, so the step is never sent from here. Without a usable approval service the step
+   * fails with the plain needs_approval verdict, as before.
+   */
+  async function awaitApproval(
+    step: PlanStep,
+    env_: RunEnv,
+    deferred: readonly DeferredApproval[],
+    built: { tx?: TxRequest; native?: NativeAction; quote?: Quote; gas: number },
+  ): Promise<StepResult> {
+    const first = deferred[0]!;
+    const action: ScheduledAction = built.tx ? { kind: "evm", tx: built.tx, gas: bufferedGas(built.gas) } : { kind: "native", action: built.native! };
+    const amounts = simulatedAmounts(step, built.quote, built.native);
+    const reasons = [...new Map(deferred.flatMap((d) => d.reasons).map((r) => [`${r.rule}:${r.message}`, r])).values()];
+    let ticket: ApprovalTicket;
+    try {
+      ticket = await deps.approvals!.request({
+        takeId: env_.takeId,
+        stepId: step.id,
+        idempotencyKey: step.idempotencyKey,
+        dryRun: env_.dryRun,
+        action,
+        stage: deferred[deferred.length - 1]!.stage,
+        reasons,
+        venue: step.venue,
+        stepAction: step.action,
+        ...(step.usdValue !== undefined ? { usdValue: step.usdValue } : {}),
+        assets: policyCtx(step, env_).assets ?? [],
+        amounts,
+        ...(env_.plan ? { plan: env_.plan } : {}),
+      });
+    } catch (err) {
+      if (err instanceof ApprovalUnavailableError) return failStep(step, env_, `${first.error} (approval unavailable: ${err.message})`);
+      throw err;
+    }
+    if (ticket.status === "executed") return settleApproved(step, env_, ticket);
+    const receipt: JsonObject = compact({
+      dryRun: env_.dryRun ? true : undefined,
+      simulated: env_.dryRun && built.tx !== undefined ? true : undefined,
+      awaitingApproval: true,
+      phase: env_.dryRun ? undefined : "awaiting_approval",
+      approvalId: ticket.id,
+      scheduleId: ticket.scheduleId,
+      approvalExpiresAt: ticket.expiresAt,
+      innerTxHash: ticket.innerTxHash,
+      amounts,
+    });
+    if (env_.dryRun) {
+      await ledger.update(step.idempotencyKey, { status: "simulated", receipt, dryRun: true });
+      return StepResultSchema.parse({ stepId: step.id, status: "simulated", dryRun: true, amounts, receipt });
+    }
+    const claimed = await ledger.markSubmitted(step.idempotencyKey, undefined, receipt);
+    if (!claimed) return existing(step, "lost the idempotency race and no row exists");
+    const error = `approval_pending: ${ticket.id} awaits the owner's ScheduleSign (${ticket.scheduleId ?? "no schedule yet"})`;
+    await ledger.update(step.idempotencyKey, { status: "submitted", error });
+    return StepResultSchema.parse({ stepId: step.id, status: "submitted", dryRun: false, error, receipt });
+  }
+
+  /** The schedule executed: the step is settled from the approval (planned amounts), never sent again. */
+  async function settleApproved(step: PlanStep, env_: RunEnv, ticket: ApprovalTicket): Promise<StepResult> {
+    const amounts = ticket.amounts ?? {};
+    const receipt: JsonObject = compact({
+      txStatus: "SUCCESS",
+      scheduled: true,
+      approvalId: ticket.id,
+      scheduleId: ticket.scheduleId,
+      executedTimestamp: ticket.executedTimestamp,
+      amounts,
+      amountsSource: "approval",
+    });
+    await ledger.update(step.idempotencyKey, { status: "settled", receipt, error: null });
+    await afterSettle(step, env_, undefined);
+    return StepResultSchema.parse({ stepId: step.id, status: "settled", dryRun: false, amounts, receipt });
+  }
+
+  /** A step waiting for approval: ask the approval service where it stands. Settled when executed, failed when it can no longer execute. */
+  async function reconcileApproval(step: PlanStep, env_: RunEnv, row: ExecutionRow, approvalId: string): Promise<StepResult> {
+    if (!deps.approvals) return rowToResult(row);
+    let ticket: ApprovalTicket;
+    try {
+      ticket = await deps.approvals.refresh(approvalId);
+    } catch (err) {
+      logger.warn("approval refresh failed", { approvalId, error: msg(err) });
+      return rowToResult(row);
+    }
+    if (ticket.status === "pending") return rowToResult(row);
+    if (ticket.status === "executed") return settleApproved(step, env_, ticket);
+    const error = `approval_${ticket.status}: ${ticket.resolvedReason ?? ticket.status}`;
+    const receipt: JsonObject = compact({ approvalId, scheduleId: ticket.scheduleId, approvalStatus: ticket.status });
+    await ledger.update(step.idempotencyKey, { status: "failed", receipt, error });
+    return StepResultSchema.parse({ stepId: step.id, status: "failed", dryRun: false, error, receipt });
   }
 
   async function runIntent(step: PlanStep, env_: RunEnv, adapter: VenueAdapter, quote: Quote | undefined): Promise<StepResult> {
@@ -497,6 +638,8 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
 
   /** A submitted step whose outcome is unknown: look it up, never send again. */
   async function reconcile(step: PlanStep, env_: RunEnv, row: ExecutionRow): Promise<StepResult> {
+    const approvalId = str(row.receipt?.approvalId);
+    if (approvalId && row.receipt?.phase === "awaiting_approval") return reconcileApproval(step, env_, row, approvalId);
     if (step.kind === "asyncIntent") {
       const intentId = str(row.receipt?.intentId);
       const adapter = adapterFor(step.venue);
@@ -534,6 +677,23 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
 
   /** Several independent native steps as one atomic HIP-551 batch. */
   async function runNativeBatch(steps: readonly PlanStep[], env_: RunEnv): Promise<StepResult[]> {
+    if (deps.approvals) {
+      // A step that needs the owner's signature cannot ride in an atomic batch: run the group one step at a time (N7).
+      let needsOwner = false;
+      for (const s of steps) needsOwner ||= await needsScheduling(s, env_);
+      if (needsOwner) {
+        const out: StepResult[] = [];
+        for (const s of steps) {
+          const stop = out.find((r) => r.status === "failed" || r.status === "submitted");
+          out.push(
+            stop
+              ? StepResultSchema.parse({ stepId: s.id, status: "skipped", dryRun: env_.dryRun, error: `not run: step ${stop.stepId} did not complete` })
+              : await runStep(s, env_),
+          );
+        }
+        return out;
+      }
+    }
     const live = getSender();
     const results = new Map<string, StepResult>();
     const todo: { step: PlanStep; action: NativeAction }[] = [];
@@ -720,7 +880,7 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     for (const step of ordered) {
       const row = await ledger.get(step.idempotencyKey);
       if (row && (row.status === "settled" || row.status === "compensated")) continue;
-      const pre = await gate("preTool", policyCtx(step, env_));
+      const pre = await gateOrDefer("preTool", policyCtx(step, env_), step, env_);
       if (pre) return { step, error: pre };
       try {
         let quote: Quote | undefined;
@@ -732,7 +892,7 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
         } else if (!adapterFor(step.venue)?.intent) return { step, error: `build_failed: venue ${step.venue} has no async intent API on ${network}` };
         else quote = QuoteSchema.safeParse(step.params.quote).data;
         const ctx = policyCtx(step, env_, { tx, quote });
-        const error = (await gate("postNormalize", ctx)) ?? (await gate("postCore", ctx));
+        const error = (await gateOrDefer("postNormalize", ctx, step, env_)) ?? (await gateOrDefer("postCore", ctx, step, env_));
         if (error) return { step, error };
       } catch (err) {
         return { step, error: `build_failed: ${msg(err)}` };
@@ -747,7 +907,7 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     if (plan.network !== network) throw new Error(`plan is for ${plan.network} but the executor is bound to ${network}`);
     const ordered = orderSteps(plan.steps);
     const dryRun = effectiveDryRun(options.dryRun);
-    const env_: RunEnv = { takeId, dryRun, signal: options.signal, exit: false, actor: "agent" };
+    const env_: RunEnv = { takeId, dryRun, signal: options.signal, exit: false, actor: "agent", plan };
     const take = await loadTake(db, takeId);
     if (take.status === "closed" || take.status === "expired") throw new Error(`take ${takeId} is ${take.status}; refusing to execute a plan`);
 
@@ -829,6 +989,8 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
         return isDone(r) && s.compensation.action !== "none";
       });
       status = stillHeld || unresolved || (saga?.compensationFailed.length ?? 0) > 0 ? "partial" : "rejected";
+      // Waiting for the owner's signature is not a failure: with nothing settled yet the take stays armed.
+      if (!failure && isAwaiting(unresolved) && completed.length === 0) status = "armed";
       await publish(
         log,
         dryRun,
@@ -844,8 +1006,12 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
           keptAsCash: saga.kept,
           compensationFailed: saga.compensationFailed,
           unresolved: unresolved ? unresolved.stepId : undefined,
+          awaitingApproval: isAwaiting(unresolved) ? true : undefined,
         }),
       );
+    } else if ([...results.values()].some(isAwaiting)) {
+      // Dry run: the plan would pause at the step(s) waiting for the owner's signature.
+      status = "armed";
     } else {
       await publish(log, dryRun, "TAKE_OPENED", takeId, { status: "open", steps: plan.steps.length, notionalUsd: plan.notionalUsd }, { hashOf: { plan } });
     }

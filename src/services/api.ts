@@ -32,6 +32,7 @@ export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort; 
   return {
     ...(skeptic ? { skeptic } : {}),
     ...(overrides.agent ? { agent: overrides.agent } : {}),
+    approvals: rt.approvals,
     env: rt.env,
     db: rt.db,
     executor: overrides.executor ?? rt.executor,

@@ -3,6 +3,7 @@
 //   API <-> thesis / planner / executor / memory / evidence / HCS reader       watcher <-> executor.exitTake + graph events
 //   liquidation monitor <-> flash <-> policy + sender
 // Everything defaults to dry-run: nothing is sent unless LIVE_TX=1.
+import { createApprovalResumer, createApprovalService, createOwnerResolver, createPgApprovalStore, type ApprovalService } from "../approvals/index.js";
 import { getCatalog } from "../catalog/index.js";
 import { loadEnv, operatorFor, type Env } from "../config/env.js";
 import { networkInfo } from "../config/networks.js";
@@ -46,6 +47,8 @@ export interface RuntimeOptions {
   fundingAsset?: string;
   /** Extra adapters, appended to the registry (tests). */
   extraAdapters?: readonly VenueAdapter[];
+  /** Scheduled-transaction approvals (N7). Default: built over the pool (dry-run unless LIVE_TX=1). */
+  approvals?: ApprovalService;
 }
 
 export interface Runtime {
@@ -65,6 +68,8 @@ export interface Runtime {
   venues: VenueAdapter[];
   policy: PolicyEngineHandle;
   executor: ExecutorHandle;
+  /** Scheduled-transaction approvals for needs_approval steps (N7). */
+  approvals: ApprovalService;
   /** EVM address that sends and receives (the operator's ECDSA alias), when an operator key is configured. */
   account?: string;
   /** Flash client deps (testnet only). */
@@ -169,8 +174,22 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     logger: createLogger("policy"),
   });
 
+  const approvals =
+    options.approvals ??
+    createApprovalService({
+      env,
+      network,
+      store: createPgApprovalStore(db),
+      hcs,
+      mirror,
+      ...(options.clock ? { clock: options.clock } : {}),
+      ownerOf: createOwnerResolver(db, env, network),
+      logger: createLogger("approvals"),
+    });
+
   // The planner dry-evaluates every leg against this same engine (see planner deps in ./api.ts), and the executor gates every step with it.
   const executor = createExecutor({
+    approvals: approvals.forExecutor(),
     env,
     network,
     db,
@@ -189,6 +208,9 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     dryRunDependentReverts: true,
     logger: createLogger("executor"),
   });
+
+  // Once an approval resolved, `sync` (cron / CLI / POST /approvals/sync) resumes the take's plan through this executor.
+  approvals.setResumer(createApprovalResumer({ executor, logger: createLogger("approvals") }));
 
   const flash: FlashPort | undefined = flashDeps
     ? {
@@ -224,6 +246,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     venues,
     policy,
     executor,
+    approvals,
     ...(account ? { account } : {}),
     ...(flashDeps ? { flashDeps } : {}),
     ...(flash ? { flash } : {}),
