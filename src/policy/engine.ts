@@ -41,6 +41,8 @@ export interface PolicyEngineDeps {
   network: Network;
   /** Current profile, or a loader called per evaluation so profile changes apply immediately. */
   profile: Profile | (() => Promise<Profile>);
+  /** The profile of the user a request belongs to (by its take); undefined falls back to `profile`. See policy/user-profile.ts. */
+  profileFor?: (ctx: PolicyContext) => Promise<Profile | undefined>;
   db?: Db;
   /** USD normalization of tool amounts (Pyth). Without it only declared `usdValue` can be checked. */
   prices?: PriceSource;
@@ -128,7 +130,10 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
     if (hts) tokenAddressToAsset.set(hederaIdToEvmAddress(hts).toLowerCase(), asset);
   }
 
-  async function loadProfile(): Promise<Profile> {
+  async function loadProfile(ctx?: PolicyContext): Promise<Profile> {
+    // The take's own owner first (N1: an X-originated take belongs to the bound user); the single runtime user is the fallback.
+    const own = ctx && deps.profileFor ? await deps.profileFor(ctx) : undefined;
+    if (own) return own;
     return typeof deps.profile === "function" ? deps.profile() : deps.profile;
   }
 
@@ -417,7 +422,7 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
   }
 
   async function runStage(stage: PolicyStage, ctx: PolicyContext): Promise<PolicyDecision> {
-    const profile = await loadProfile();
+    const profile = await loadProfile(ctx);
     const policy = compileProfileToPolicy(profile, network);
     const v = newVerdict();
 

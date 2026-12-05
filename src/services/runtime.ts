@@ -18,6 +18,7 @@ import { createLlmClient, createOpenRouterEmbeddings } from "../llm/index.js";
 import { createPgGraphEvents, createGraphEvents, type GraphEventHub } from "../agent/evidence/index.js";
 import { getProfile, saveProfile } from "../memory/index.js";
 import { allowedContractsFromEnv, createPolicyEngine, type PolicyEngineHandle } from "../policy/index.js";
+import { createTakeOwnerProfile } from "../policy/user-profile.js";
 import type { Clock, Embeddings, HcsPublisher, LlmClient, PriceSource, VenueAdapter } from "../shared/ports.js";
 import type { Catalog, Network, Profile } from "../shared/schemas.js";
 import type { FlashPort, PolymarketToolPort } from "../tools/index.js";
@@ -203,6 +204,8 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
   const policy = createPolicyEngine({
     network,
     profile: () => getProfile(db, userId),
+    // A take opened for another (X-bound) user is judged against that user's profile; the runtime user is the fallback (N1).
+    profileFor: createTakeOwnerProfile(db, userId),
     db,
     prices,
     // The planner keeps the plain catalog; the policy engine also knows the bridge-only tokens (USDT0, FRNT, ...) so a bridge send is checkable.
