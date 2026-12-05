@@ -24,3 +24,6 @@ coverage/
 *.tsbuildinfo
 .tmp/
 
+# contract factory: per-job working directories and reports (PROPOSAL 6.8)
+.factory/
+
