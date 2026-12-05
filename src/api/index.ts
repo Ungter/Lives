@@ -51,6 +51,9 @@ import { createSkills, type SkillsApi } from "../skills/index.js";
 import { registerSkillsRoutes } from "./skills-routes.js";
 import { createApprovalService, createOwnerResolver, createPgApprovalStore, registerApprovalRoutes, type ApprovalService } from "../approvals/index.js";
 import { createIdentityService, createPgIdentityStore, createPgOutcomeSource, registerIdentityRoutes, type IdentityService } from "../identity/index.js";
+import { createLeaderboardService, type LeaderboardApi } from "../leaderboard/service.js";
+import { mirrorClientFor } from "../lib/mirror.js";
+import { registerLeaderboardRoutes } from "./leaderboard-routes.js";
 
 export interface ApiDeps {
   env: Env;
@@ -102,6 +105,8 @@ export interface ApiDeps {
   identity?: IdentityService;
   /** x402-gated evidence feed (N4), mounted only when X402_SELL_ENABLED=1. Overrides: facilitator (tests), price source, payee. */
   x402?: Partial<Omit<X402SellDeps, "env" | "db">>;
+  /** Leaderboard behind GET /leaderboard (N11): computed from HCS (mirror node or the local hcs_messages index). Default: built over db and mirror. */
+  leaderboard?: LeaderboardApi;
 }
 
 export interface ApiServer extends Stoppable {
@@ -412,6 +417,18 @@ export function createApi(deps: ApiDeps): Hono {
         outcomes: createPgOutcomeSource(deps.db),
         ...(deps.clock ? { clock: deps.clock } : {}),
         logger,
+      }),
+  });
+
+  // --- leaderboard (N11): GET /leaderboard, computed from HCS only ----------------------------------------------------------
+  registerLeaderboardRoutes(app, {
+    leaderboard:
+      deps.leaderboard ??
+      createLeaderboardService({
+        env: deps.env,
+        network,
+        db: deps.db,
+        mirrorFor: (n) => (n === network ? deps.mirror : mirrorClientFor(deps.env, n)),
       }),
   });
 
