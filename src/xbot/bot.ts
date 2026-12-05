@@ -30,6 +30,7 @@ import {
   describeStatus,
   describeTrim,
   notFound,
+  skepticHold,
   summarizeTake,
   unknownAsset,
   xReason,
@@ -282,6 +283,29 @@ export function createXBot(deps: XbotDeps): XBot {
     return result("processed", takeId);
   }
 
+  /** `confirm [take]`: the owner acknowledges the Skeptic's objections (N6) on a take held for it, which then runs through the normal confirm path. */
+  async function confirmTake(ctx: Ctx, command: Extract<XCommand, { kind: "confirm" }>): Promise<MentionResult> {
+    const result = (st: MentionResult["status"], takeId?: string): MentionResult => ({ status: st, userId: ctx.userId, command: formatCommand(command), parsed: command, ...(takeId ? { takeId } : {}) });
+    const t = await target(ctx.userId, command.take, ["draft"]);
+    if ("error" in t) {
+      await reply(ctx, t.error);
+      return result("invalid");
+    }
+    try {
+      await service.confirm(ctx.userId, t.id, { acknowledgeSkeptic: true });
+    } catch (err) {
+      if (!(err instanceof ApiError)) throw err;
+      const held = await viewOf(ctx.userId, t.id);
+      await reply(ctx, (held && skepticHold(held)) ?? `I couldn't confirm ${shortId(t.id)}: ${err.message}.`, t.id);
+      return result("failed", t.id);
+    }
+    const view = await viewOf(ctx.userId, t.id);
+    const described = view ? describeOpen(view, { dryRun }) : { text: `Confirmed ${shortId(t.id)}.`, opened: false };
+    await reply(ctx, described.text, t.id);
+    if (described.opened) await cover(`take:${t.id}:TAKE_OPENED`, t.id);
+    return result("processed", t.id);
+  }
+
   async function exit(ctx: Ctx, command: Extract<XCommand, { kind: "exit" }>): Promise<MentionResult> {
     const result = (status: MentionResult["status"], takeId?: string): MentionResult => ({ status, userId: ctx.userId, command: formatCommand(command), parsed: command, ...(takeId ? { takeId } : {}) });
     const t = await target(ctx.userId, command.take, ["open", "partial", "armed", "draft"]);
@@ -371,6 +395,8 @@ export function createXBot(deps: XbotDeps): XBot {
         return status(ctx, command);
       case "trim":
         return trim(ctx, command);
+      case "confirm":
+        return confirmTake(ctx, command);
     }
   }
 

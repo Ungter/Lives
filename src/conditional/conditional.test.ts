@@ -4,6 +4,9 @@ import { createMemoryTakeRepo } from "../api/repo.memory.js";
 import { createTestApi } from "../api/testing.js";
 import { getCatalog } from "../catalog/index.js";
 import { parseEnv } from "../config/env.js";
+import { createMemoryFadeStore, createSkeptic, type SkepticPort } from "../agent/skeptic/index.js";
+import { createMockHcsPublisher } from "../hcs/mock.js";
+import { createMockLlm } from "../llm/index.js";
 import { createManualClock } from "../lib/clock.js";
 import { createManualPriceSource } from "../services/prices.js";
 import { startEntryTriggers, type TriggerStore } from "../services/triggers.js";
@@ -205,6 +208,38 @@ describe("arming conditional takes through the API", () => {
     expect((await w.repo.getTake(out.takeId))).toMatchObject({ source: "x", status: "armed", intake: { condition: { pair: "HBAR/USD", op: "<", level: 0.04 } } });
   });
 
+  describe("Skeptic review (N6)", () => {
+    const wrongSign = { kind: "wrong_sign_leg", severity: "high", legId: "leg1", detail: "leg1 loses if HBAR rises" };
+    const sizing = { kind: "sizing", severity: "medium", detail: "too large for the pool" };
+    const rebut = { responses: [{ index: 0, stance: "rebut", rationale: "caps handle it" }] };
+    const skepticWith = (objects: unknown[]): SkepticPort => createSkeptic({ llm: createMockLlm({ objects }), hcs: createMockHcsPublisher(), fade: false, fadeStore: createMemoryFadeStore() });
+    const input = { userId: "default", pair: "HBAR/USD", op: "<" as const, price: 0.04, amountUsd: 10 };
+    const fromX = { ...input, source: "x" as const, postId: "185000000000000001" };
+
+    it("a blocked proposal is not armed: the result says so (typed), the take stays a draft", async () => {
+      const w = world({ network: "testnet" });
+      const service = createServiceFor(w, skepticWith([{ objections: [wrongSign] }, { responses: [{ index: 0, stance: "accept", rationale: "yes" }] }, { objections: [wrongSign] }]));
+      const out = await armConditionalTake({ service, clock: w.clock }, fromX);
+      expect(out).toMatchObject({ armed: false, skepticHold: { status: "blocked" }, outcome: { kind: "draft" } });
+      expect(out.skepticHold?.message).toMatch(/Skeptic blocked/);
+      expect((await w.repo.getTake(out.takeId))?.status).toBe("draft");
+    });
+
+    it("objections that need the owner hold the arm; the app can acknowledge, an X mention cannot in advance", async () => {
+      const w = world({ network: "testnet" });
+      const held = await armConditionalTake({ service: createServiceFor(w, skepticWith([{ objections: [sizing] }, rebut])), clock: w.clock }, { ...fromX, acknowledgeSkeptic: true });
+      expect(held).toMatchObject({ armed: false, skepticHold: { status: "needs_confirmation" } });
+
+      const w2 = world({ network: "testnet" });
+      const app = await armConditionalTake(
+        { service: createServiceFor(w2, skepticWith([{ objections: [sizing] }, rebut])), clock: w2.clock },
+        { ...input, source: "app", acknowledgeSkeptic: true },
+      );
+      expect(app).toMatchObject({ armed: true });
+      expect(app.skepticHold).toBeUndefined();
+    });
+  });
+
   it("lists armed triggers", async () => {
     const w = world();
     const a = await w.arm(HBAR_DIP);
@@ -214,8 +249,9 @@ describe("arming conditional takes through the API", () => {
   });
 });
 
-function createServiceFor(w: World) {
+function createServiceFor(w: World, skeptic?: SkepticPort) {
   return createTakeService({
+    ...(skeptic ? { skeptic } : {}),
     repo: w.repo,
     executor: w.t.executor,
     events: w.t.events,

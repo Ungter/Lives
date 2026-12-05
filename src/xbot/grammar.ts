@@ -3,6 +3,7 @@
 //
 //   in <amount>        fade <amount>       if <ASSET> <op> <price>, in <amount>
 //   exit [take]        status [take]       trim <pct> [take]
+//   confirm [take]     acknowledges the Skeptic's objections on a take that is waiting for it
 //
 // <amount> is USD: `50`, `$50`, `12.5`, `50 usd`, `50usdc` (max 2 decimals). <pct> is `25` or `25%`. [take] is a take id or a prefix of it (0x + 6..64 hex).
 // Anything else (extra words, exponents, negative or out-of-range numbers, unknown verbs) is rejected, never guessed.
@@ -20,7 +21,8 @@ export type XCommand =
   | { kind: "if"; asset: string; op: "<" | ">"; price: number; amountUsd: number }
   | { kind: "exit"; take?: string }
   | { kind: "status"; take?: string }
-  | { kind: "trim"; pct: number; take?: string };
+  | { kind: "trim"; pct: number; take?: string }
+  | { kind: "confirm"; take?: string };
 
 export type ParseFailureReason = "empty" | "unknown_command" | "bad_syntax" | "amount_out_of_bounds" | "pct_out_of_bounds" | "price_out_of_bounds";
 
@@ -34,9 +36,9 @@ export type ParseResult =
       message: string;
     };
 
-export const USAGE = "Commands: in <usd> | fade <usd> | if <ASSET> <op> <price>, in <usd> | exit [take] | status [take] | trim <pct> [take]";
+export const USAGE = "Commands: in <usd> | fade <usd> | if <ASSET> <op> <price>, in <usd> | exit [take] | status [take] | trim <pct> [take] | confirm [take]";
 
-const VERBS = new Set(["in", "fade", "if", "exit", "status", "trim"]);
+const VERBS = new Set(["in", "fade", "if", "exit", "status", "trim", "confirm"]);
 
 const INVISIBLE = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g;
 const USD = String.raw`\$?\s?(\d{1,7}(?:\.\d{1,2})?)(?:\s?(?:usd|usdc|\$))?`;
@@ -46,7 +48,7 @@ const TAKE = String.raw`(0x[0-9a-f]{6,64})`;
 
 const RE_IN = new RegExp(String.raw`^(in|fade)\s+${USD}$`);
 const RE_IF = new RegExp(String.raw`^if\s+([a-z][a-z0-9]{0,11})\s*(<|>)\s*${PRICE}\s*,?\s+in\s+${USD}$`);
-const RE_REF = new RegExp(String.raw`^(exit|status)(?:\s+${TAKE})?$`);
+const RE_REF = new RegExp(String.raw`^(exit|status|confirm)(?:\s+${TAKE})?$`);
 const RE_TRIM = new RegExp(String.raw`^trim\s+${PCT}(?:\s+${TAKE})?$`);
 
 /** X returns tweet text HTML-escaped (`&lt;`, `&gt;`, `&amp;`). */
@@ -105,7 +107,7 @@ export function parseCommand(raw: string): ParseResult {
     return { ok: true, command: { kind: "if", asset: (m[1] as string).toUpperCase(), op: m[2] as "<" | ">", price, amountUsd } };
   }
 
-  if (verb === "exit" || verb === "status") {
+  if (verb === "exit" || verb === "status" || verb === "confirm") {
     const m = RE_REF.exec(text);
     if (!m) return fail("bad_syntax", true, `expected: ${verb} [take]`);
     return { ok: true, command: { kind: verb, ...(m[2] ? { take: m[2] } : {}) } as XCommand };
@@ -134,6 +136,7 @@ export function formatCommand(command: XCommand): string {
       return `if ${command.asset} ${command.op} ${num(command.price, 8)}, in ${num(command.amountUsd, 2)}`;
     case "exit":
     case "status":
+    case "confirm":
       return command.take ? `${command.kind} ${command.take}` : command.kind;
     case "trim":
       return `trim ${num(command.pct, 2)}${command.take ? ` ${command.take}` : ""}`;

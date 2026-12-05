@@ -25,6 +25,8 @@ const ArmBaseSchema = z.object({
     source: z.enum(["app", "x"]).default("app"),
     postId: z.string().min(1).max(64).optional(),
     riskDial: z.number().int().min(0).max(3).optional(),
+  /** Owner acknowledgement of the Skeptic's objections (N6). Honoured for the app only: an X mention cannot acknowledge in advance. */
+  acknowledgeSkeptic: z.boolean().optional(),
 });
 const ONE_OF = { message: "give exactly one of asset or pair", path: ["asset"] };
 export const ArmInputSchema = ArmBaseSchema.refine(oneOfAssetOrPair, ONE_OF);
@@ -38,6 +40,15 @@ export interface ArmResult {
   outcome: TakeOutcome;
   /** True when the take is now armed (otherwise it needs a clarification or was rejected). */
   armed: boolean;
+  /** Set when the Skeptic (N6) refused the confirm: `blocked` until the proposal is revised, `needs_confirmation` until the owner acknowledges. The take stays a draft. */
+  skepticHold?: { status: "blocked" | "needs_confirmation"; message: string };
+}
+
+/** The Skeptic status carried by a confirm refusal (the service's 409 with `details.skeptic`), if that is what the error is. */
+function skepticHoldOf(err: unknown): NonNullable<ArmResult["skepticHold"]> | undefined {
+  if (!(err instanceof ApiError) || err.code !== "conflict") return undefined;
+  const status = (err.details as { skeptic?: { status?: string } } | undefined)?.skeptic?.status;
+  return status === "blocked" || status === "needs_confirmation" ? { status, message: err.message } : undefined;
 }
 
 export function specFromInput(input: z.output<typeof ArmInputSchema>): TriggerSpec {
@@ -64,6 +75,13 @@ export async function armConditionalTake(deps: { service: TakeService; clock?: C
     { source: input.source, ...(input.postId ? { postId: input.postId } : {}) },
   );
   if (composed.kind !== "draft") return { takeId: composed.take.id, spec, outcome: composed, armed: false };
-  const outcome = await deps.service.confirm(input.userId, composed.take.id);
+  let outcome: TakeOutcome;
+  try {
+    outcome = await deps.service.confirm(input.userId, composed.take.id, { acknowledgeSkeptic: input.source === "app" && input.acknowledgeSkeptic === true });
+  } catch (err) {
+    const hold = skepticHoldOf(err);
+    if (!hold) throw err;
+    return { takeId: composed.take.id, spec, outcome: { kind: "draft", take: await deps.service.get(input.userId, composed.take.id) }, armed: false, skepticHold: hold };
+  }
   return { takeId: composed.take.id, spec, outcome, armed: outcome.kind === "armed" };
 }

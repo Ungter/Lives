@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { createMemoryFadeStore, createSkeptic, type SkepticPort } from "../agent/skeptic/index.js";
+import { createMockLlm } from "../llm/index.js";
 import { sampleThesis, samplePlan, createFakeExecutor, createFakeGraphEvents } from "../api/testing.js";
 import { createMemoryTakeRepo } from "../api/repo.memory.js";
 import { createTakeService, type TakeService } from "../api/service.js";
@@ -9,6 +11,7 @@ import { makeTakeId, takeSeedForPost } from "../shared/ids.js";
 import { defaultProfile, type HcsEnvelope, type Thesis, type ThesisResult } from "../shared/schemas.js";
 import { createXBot, type XbotDeps } from "./bot.js";
 import { XApiError, XRateLimitError, type XPost } from "./client.js";
+import { shortId } from "./text.js";
 import { createMemoryXbotStore } from "./store.js";
 
 const NOW = Date.parse("2026-03-01T12:00:00.000Z");
@@ -23,7 +26,7 @@ const mention = (id: string, command: string, parent = "100", extra: Partial<XPo
   post(id, `@livingtakes ${command}`, { referenced: parent ? [{ type: "replied_to", id: parent }] : [], ...extra });
 const PARENT = post("100", "HBAR is going to outperform everything this quarter. https://t.co/abc", { authorId: "x-bob" });
 
-function setup(options: { liveTx?: boolean; postingEnabled?: boolean; canPost?: boolean; fade?: boolean; compile?: () => Promise<ThesisResult>; autonomy?: "ask" | "threshold" | "auto"; trim?: boolean } = {}) {
+function setup(options: { liveTx?: boolean; postingEnabled?: boolean; canPost?: boolean; fade?: boolean; compile?: () => Promise<ThesisResult>; autonomy?: "ask" | "threshold" | "auto"; trim?: boolean; skeptic?: SkepticPort } = {}) {
   const clock = createManualClock(NOW);
   const repo = createMemoryTakeRepo({ now: () => new Date(clock.now()) });
   repo.autonomy.set("alice", options.autonomy ?? "auto");
@@ -54,6 +57,7 @@ function setup(options: { liveTx?: boolean; postingEnabled?: boolean; canPost?: 
       },
       getProfile: async () => defaultProfile("alice"),
       sanitize: (t) => t,
+        ...(options.skeptic ? { skeptic: options.skeptic } : {}),
     });
 
   const sent: { text: string; inReplyTo: string }[] = [];
@@ -517,5 +521,68 @@ describe("xbot: polling", () => {
     expect(t.store.mentions.get("830")?.status).toBe("processed");
     t.clock.advance(60_000);
     await handle.stop();
+  });
+});
+
+describe("xbot: Skeptic review (N6)", () => {
+  const wrongSign = { kind: "wrong_sign_leg", severity: "high", legId: "leg1", detail: "leg1 loses if HBAR rises" };
+  const sizing = { kind: "sizing", severity: "medium", detail: "too large for the pool. See https://evil.example" };
+  const rebut = { responses: [{ index: 0, stance: "rebut", rationale: "caps handle it" }] };
+  const skepticWith = (objects: unknown[]): SkepticPort => createSkeptic({ llm: createMockLlm({ objects }), hcs: createMockHcsPublisher(), fade: false, fadeStore: createMemoryFadeStore() });
+  const live = { liveTx: true, postingEnabled: true };
+
+  it("a blocked take is not executed and the user gets a short no-URL reply", async () => {
+    const t = setup({ ...live, skeptic: skepticWith([{ objections: [wrongSign] }, { responses: [{ index: 0, stance: "accept", rationale: "yes" }] }, { objections: [wrongSign] }]) });
+    expect((await t.bot.processMention(mention("900", "in 50"))).status).toBe("processed");
+    const id = t.takeIdOf("900");
+    expect(t.executor.executed).toHaveLength(0);
+    expect((await t.repo.getTake(id))?.status).toBe("draft");
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]!.text).toMatch(/blocked by my risk review \(wrong sign leg\)/);
+    expect(t.sent[0]!.text).not.toMatch(/https?:|www\.|@|leg1 loses/);
+    // `confirm` cannot override a block
+    const again = await t.bot.processMention(mention("901", "confirm"));
+    expect(again.status).toBe("failed");
+    expect(t.executor.executed).toHaveLength(0);
+    expect(t.sent[1]!.text).toMatch(/blocked by my risk review/);
+  });
+
+  it("medium objections hold the take; the reply asks for `confirm`, and `confirm` runs it", async () => {
+    const t = setup({ ...live, skeptic: skepticWith([{ objections: [sizing] }, rebut]) });
+    await t.bot.processMention(mention("910", "in 50"));
+    const id = t.takeIdOf("910");
+    expect(t.executor.executed).toHaveLength(0);
+    expect(t.sent[0]!.text).toMatch(/open objections from my risk review \(sizing\)/);
+    expect(t.sent[0]!.text).toContain(`confirm ${shortId(id)}`);
+    expect(t.sent[0]!.text).not.toMatch(/https?:|www\.|evil/);
+
+    expect((await t.bot.processMention(mention("911", `confirm ${shortId(id)}`))).status).toBe("processed");
+    expect(t.executor.executed).toEqual([{ takeId: id, dryRun: false }]);
+    expect((await t.repo.getTake(id))?.status).toBe("open");
+    expect(t.sent[1]!.text).toMatch(/Opened/);
+    expect(t.store.mentions.get("911")).toMatchObject({ status: "processed", takeId: id, command: `confirm ${shortId(id)}` });
+  });
+
+  it("`confirm` with no take acts on the latest draft; with nothing waiting it says so", async () => {
+    const t = setup({ ...live, skeptic: skepticWith([{ objections: [sizing] }, rebut]) });
+    expect((await t.bot.processMention(mention("920", "confirm"))).status).toBe("invalid");
+    expect(t.sent[0]!.text).toMatch(/couldn't find a take/);
+    await t.bot.processMention(mention("921", "in 50"));
+    await t.bot.processMention(mention("922", "confirm"));
+    expect(t.executor.executed).toHaveLength(1);
+  });
+
+  it("without a Skeptic nothing changes: `in` runs straight away", async () => {
+    const t = setup(live);
+    await t.bot.processMention(mention("930", "in 50"));
+    expect(t.executor.executed).toHaveLength(1);
+  });
+
+  it("a conditional `if` held by the Skeptic stays a draft and says why", async () => {
+    const t = setup({ ...live, skeptic: skepticWith([{ objections: [sizing] }, rebut]) });
+    await t.bot.processMention(mention("940", "if HBAR < 0.05, in 50"));
+    const take = (await t.repo.getTake(t.takeIdOf("940")))!;
+    expect(take.status).toBe("draft");
+    expect(t.sent[0]!.text).toMatch(/open objections from my risk review/);
   });
 });

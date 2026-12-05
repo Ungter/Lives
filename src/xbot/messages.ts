@@ -42,6 +42,30 @@ export interface OpenDescription {
   opened: boolean;
 }
 
+/** Objection kinds are an enum, so they are safe to quote; the model's free-text details never reach a reply. */
+function skepticKinds(objections: readonly { kind: string }[]): string {
+  const kinds = [...new Set(objections.map((o) => o.kind.replace(/_/g, " ")))].slice(0, 3);
+  return kinds.length > 0 ? ` (${kinds.join(", ")})` : "";
+}
+
+/**
+ * The Skeptic's hold on a draft take (N6): blocked takes cannot run until revised; needs_confirmation asks the owner to reply `confirm`.
+ * Undefined when the take is not held (no review, clear, note, or already acknowledged).
+ */
+export function skepticHold(view: Pick<TakeView, "id" | "thesis" | "legs" | "amountUsd" | "skeptic">): string | undefined {
+  const review = view.skeptic;
+  if (!review || review.confirmedAt) return undefined;
+  const id = shortId(view.id);
+  if (review.status === "blocked") {
+    return `Take ${id}, ${summarizeTake(view)}, was blocked by my risk review${skepticKinds(review.blocking)}. It has to be revised in the app before it can run.`;
+  }
+  if (review.status === "needs_confirmation") {
+    const why = review.unavailable ? " (the review could not run)" : skepticKinds(review.confirmation);
+    return `Take ${id}, ${summarizeTake(view)}, has open objections from my risk review${why}. Reply confirm ${id} to run it anyway, or exit ${id} to drop it.`;
+  }
+  return undefined;
+}
+
 /** What to say about a take after `in` / `fade` / `if` ran (or was found already run: retried mentions). */
 export function describeOpen(view: TakeView, options: { dryRun: boolean; error?: string }): OpenDescription {
   const id = shortId(view.id);
@@ -51,6 +75,8 @@ export function describeOpen(view: TakeView, options: { dryRun: boolean; error?:
   }
   if (view.status === "draft") {
     if (view.questions.length > 0) return { text: `I need a clearer thesis for ${id}: ${view.questions[0]} Answer it in the app.`, opened: false };
+    const held = skepticHold(view);
+    if (held) return { text: held, opened: false };
     if (view.approval === "awaiting_approval") return { text: `Take ${id}, ${summarizeTake(view)}, needs your approval in the app before it runs.`, opened: false };
     return { text: `Take ${id}, ${summarizeTake(view)}, is ready but did not start${options.error ? `: ${options.error}` : ""}.`, opened: false };
   }

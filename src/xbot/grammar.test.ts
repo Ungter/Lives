@@ -164,6 +164,7 @@ const command: fc.Arbitrary<XCommand> = fc.oneof(
   fc.record({ asset, op: fc.constantFrom("<" as const, ">" as const), price, amountUsd: cents }).map((r) => ({ kind: "if" as const, ...r })),
   take.map((t) => ({ kind: "exit" as const, ...(t ? { take: t } : {}) })),
   take.map((t) => ({ kind: "status" as const, ...(t ? { take: t } : {}) })),
+  take.map((t) => ({ kind: "confirm" as const, ...(t ? { take: t } : {}) })),
   fc.record({ pct, take }).map((r) => ({ kind: "trim" as const, pct: r.pct, ...(r.take ? { take: r.take } : {}) })),
 );
 
@@ -233,7 +234,7 @@ describe("grammar: properties", () => {
 
   it("text without one of our verbs is never an attempt", () => {
     fc.assert(
-      fc.property(fc.string({ maxLength: 60 }).filter((s) => !/^\s*(?:@\w{1,15}\s+)*(in|fade|if|exit|status|trim)\b/i.test(s.normalize("NFKC"))), (text) => {
+      fc.property(fc.string({ maxLength: 60 }).filter((s) => !/^\s*(?:@\w{1,15}\s+)*(in|fade|if|exit|status|trim|confirm)\b/i.test(s.normalize("NFKC"))), (text) => {
         const r = parseCommand(text);
         if (!r.ok) expect(r.attempted).toBe(false);
       }),

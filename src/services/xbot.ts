@@ -48,6 +48,8 @@ export function buildXbot(rt: Runtime, options: XbotServiceOptions = {}): XBot {
     getProfile: api.getProfile!,
     sanitize: sanitizeUntrusted,
     ...(api.conditional ? { conditional: api.conditional } : {}),
+    // The same Skeptic as the HTTP API (N6): an X-originated take is reviewed before it runs too. SKEPTIC_ENABLED=0 leaves it out.
+    ...(api.skeptic ? { skeptic: api.skeptic } : {}),
     logger: createLogger("xbot-takes"),
   };
   const compile = (fade: boolean) => async (input: CompileThesisInput) =>
