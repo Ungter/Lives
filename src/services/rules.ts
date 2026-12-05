@@ -1,6 +1,10 @@
 // Rule modules in the running services (S2): the installer over the runtime's collaborators and the keeper job. Built only when a TakeVault
 // and a RuleModuleFactory are configured (TAKE_VAULT_<NETWORK>, RULE_FACTORY_<NETWORK>); otherwise nothing changes.
+import { createPgTakeRepo } from "../api/repo.pg.js";
 import { createLogger } from "../lib/log.js";
+import { getProfile } from "../memory/index.js";
+import { deleverageFactoryFromEnv } from "../rules/config.js";
+import { createDeleverageConfig } from "../rules/deleverage.js";
 import { getMirrorSchedule } from "../lib/mirror.js";
 import { createScheduleKeeper, type ScheduleKeeper } from "../rules/schedule.js";
 import { createRuleService, type RuleService } from "../rules/service.js";
@@ -35,7 +39,24 @@ export function buildRules(rt: Runtime, overrides: { store?: RuleStore } = {}): 
     ...(rt.sender ? { sender: rt.sender } : {}),
     ...(rt.account ? { from: rt.account } : {}),
   });
+  // S7: with a DeleverageRuleModuleFactory and a flash client (testnet Bonzo), a take with a Bonzo leg at risk dial 3 gets the deleverage variant.
+  const deleverageFactory = deleverageFactoryFromEnv(rt.env, rt.network);
+  const repo = deleverageFactory && rt.flashDeps ? createPgTakeRepo(rt.db) : undefined;
+  const deleverage =
+    deleverageFactory && rt.flashDeps && repo
+      ? createDeleverageConfig({
+          factory: deleverageFactory,
+          vault: rt.vault.address,
+          flash: rt.flashDeps,
+          targetHealthFactor: rt.env.DELEVERAGE_TARGET_HF,
+          slippageBps: rt.env.DELEVERAGE_SLIPPAGE_BPS,
+          loadTake: (takeId) => repo.getTake(takeId),
+          profileFor: (userId) => (userId === rt.userId ? rt.getProfile() : getProfile(rt.db, userId)),
+        })
+      : undefined;
   const service = createRuleService({
+    ...(deleverage ? { deleverage } : {}),
+    hcs: rt.hcs,
     scheduler: schedule,
     env: rt.env,
     network: rt.network,

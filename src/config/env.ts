@@ -120,6 +120,13 @@ export const EnvSchema = z.object({
     /** Deployed RuleModuleFactory (S2): its clones are the vault's approved rule modules. */
     RULE_FACTORY_TESTNET: optional(contractRef),
     RULE_FACTORY_MAINNET: optional(contractRef),
+    /** Deployed DeleverageRuleModuleFactory (S7): a take with a Bonzo leg at risk dial 3 gets a module whose health-factor rule runs the vault's flash deleverage. */
+    DELEVERAGE_RULE_FACTORY_TESTNET: optional(contractRef),
+    DELEVERAGE_RULE_FACTORY_MAINNET: optional(contractRef),
+    /** S7: the health factor a deleverage restores (the executor reverts below it). */
+    DELEVERAGE_TARGET_HF: withDefault(z.coerce.number().min(1.05).max(5), 1.5),
+    /** S7: slippage the deleverage's sale may take against the Chainlink price (bps). SaucerSwap pools are shallow, hence the default. */
+    DELEVERAGE_SLIPPAGE_BPS: withDefault(z.coerce.number().int().min(10).max(1000), 300),
     FACTORY_AUDIT: flag,
     FACTORY_MAX_FIX_ITERATIONS: withDefault(z.coerce.number().int().min(0).max(20), 3),
     CONSOLIDATION_HOUR_UTC: withDefault(z.coerce.number().int().min(0).max(23), 3),

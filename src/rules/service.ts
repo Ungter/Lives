@@ -12,16 +12,18 @@ import type { SendResult, TxSender } from "../executor/types.js";
 import { sha256Hex } from "../lib/hash.js";
 import { createLogger, type Logger } from "../lib/log.js";
 import type { MirrorClient } from "../lib/mirror.js";
-import type { HederaPublicClient } from "../lib/rpc.js";
-import type { PolicyEngine } from "../shared/ports.js";
+import { toEvmAddress, type HederaPublicClient } from "../lib/rpc.js";
+import type { HcsPublisher, PolicyEngine } from "../shared/ports.js";
 import type { KillCondition, Network, TxRequest } from "../shared/schemas.js";
 import { createVaultClient, type VaultClient, type VaultTake } from "../vault/client.js";
-import { encodeExit } from "../vault/encode.js";
+import { encodeDeleverage, encodeExit, encodeSetDeleverageRoute, type VaultDeleverageRoute } from "../vault/encode.js";
+import { publishDeleverageExecuted, readDeleverageOutcome, type DeleverageOutcome } from "../flash/deleverage.js";
+import { lendingPoolAbi } from "../flash/abis.js";
 import { CHAINLINK_FEEDS } from "../watcher/chainlink.js";
 import { PAIR_ALIASES } from "../watcher/feeds.js";
 import { ruleModuleAbi, ruleModuleFactoryAbi } from "./abis.js";
 import { compileKillConditions, type CompileContext, type Placement } from "./compile.js";
-import { moduleCodehash, moduleInitCodeHash, readRuleArtifacts, ruleArtifactsAvailable } from "./artifacts.js";
+import { moduleCodehash, moduleInitCodeHash, readRuleArtifacts, ruleArtifactsAvailable, type RuleVariant } from "./artifacts.js";
 import { encodeArm, encodeCreateModule, encodePoke, encodeRegisterRule, nodeArg, predictModuleAddress, ruleParamsHash } from "./encode.js";
 import type { ScheduleKeeper } from "./schedule.js";
 import { RULE_REASON, buildNodes, describeTree, treeFor, validateNodes, type PrimitiveSpec, type RuleNode, type RuleTree } from "./spec.js";
@@ -29,9 +31,13 @@ import type { RuleStore } from "./store.js";
 
 /** Modules are full contracts since S4 (the S2 template `rule-module-clone-v1` was an EIP-1167 proxy; its rows keep that id). */
 export const RULE_TEMPLATE_ID = "rule-module-v2";
+/** S7: the DeleverageRuleModule (a HealthFactorBelow trigger runs the vault's flash deleverage instead of the full exit). */
+export const DELEVERAGE_TEMPLATE_ID = "rule-module-deleverage-v1";
 const GAS_CAP = 15_000_000;
 const GAS_MARGIN_PERCENT = 125n;
-const FALLBACK_GAS = { create: 3_000_000, register: 600_000, poke: 3_000_000 } as const;
+const FALLBACK_GAS = { create: 3_000_000, register: 600_000, poke: 3_000_000, route: 400_000 } as const;
+/** A deleverage runs a flash loan and a swap inside the poke, then possibly the full exit: more gas than a plain exit. */
+const DELEVERAGE_POKE_GAS = 6_000_000;
 
 export type InstallStatus =
   /** No kill condition can be enforced on-chain (or the take has none); the watcher keeps all of them. */
@@ -49,7 +55,7 @@ export type InstallStatus =
 export type StepStatus = "simulated" | "settled" | "skipped" | "failed";
 
 export interface InstallStep {
-  name: "createModule" | "registerRule" | "armSchedule";
+  name: "createModule" | "setDeleverageRoute" | "registerRule" | "armSchedule";
   tx: TxRequest;
   status: StepStatus;
   txId?: string;
@@ -73,6 +79,30 @@ export interface RuleInstallResult {
   placements: Placement[];
   steps: InstallStep[];
   error?: string;
+  /** S7: which module contract the take got. `deleverage` only when the take qualified (see `DeleverageConfig.intent`) and the route could be sized. */
+  variant?: RuleVariant;
+  /** S7: the flash deleverage committed on the vault for this take (`variant: "deleverage"`). */
+  route?: VaultDeleverageRoute;
+  /** S7: why a qualifying take got the plain exit variant. */
+  deleverageSkipped?: string;
+}
+
+/** What a take wants from a deleverage-capable module (src/services/rules.ts derives it from the take's legs and risk dial). */
+export interface DeleverageIntent {
+  debtAsset: string;
+  collateralAsset: string;
+  /** The health factor to restore (e.g. 1.5). */
+  targetHealthFactor: number;
+  slippageBps?: number;
+}
+
+export interface DeleverageConfig {
+  /** The deployed DeleverageRuleModuleFactory. */
+  factory: Address;
+  /** `undefined` = the take keeps the plain exit module (no Bonzo leg at risk, risk dial below 3, ...). */
+  intent(takeId: string): Promise<DeleverageIntent | undefined>;
+  /** Sizes the route to commit from the vault's position (`planDeleverageRoute` in src/flash/deleverage.ts). Throws when it cannot be sized. */
+  plan(takeId: string, intent: DeleverageIntent, triggerLevel: number): Promise<VaultDeleverageRoute>;
 }
 
 export interface RuleServiceDeps {
@@ -82,7 +112,7 @@ export interface RuleServiceDeps {
   vault: Address;
   /** The deployed RuleModuleFactory. */
   factory: Address;
-  rpc: Pick<HederaPublicClient, "getCode" | "readContract">;
+  rpc: Pick<HederaPublicClient, "getCode" | "readContract"> & Partial<Pick<HederaPublicClient, "getBlockNumber" | "getContractEvents">>;
   store: RuleStore;
   /** Simulates the deployment before sending (read-only `eth_estimateGas`-style call). Optional. */
   mirror?: Pick<MirrorClient, "callContract">;
@@ -96,6 +126,10 @@ export interface RuleServiceDeps {
   bonzoPool?: Address | string;
   /** Books the module's first HSS wake-up after registration (S4, schedule.ts). Without it the module is armed by the keeper's next pass. */
   scheduler?: Pick<ScheduleKeeper, "arm">;
+  /** S7: deleverage-capable modules. Without it every take gets the plain exit module. */
+  deleverage?: DeleverageConfig;
+  /** S7: where FLASH_EXECUTED (with the take id) is published after a poke that ran a deleverage. */
+  hcs?: Pick<HcsPublisher, "publish">;
   /** Overrides for the compile context (tests, a second feed). */
   compile?: Partial<Pick<CompileContext, "feeds" | "secondary" | "maxStalenessSec" | "feedDecimals">>;
   /** Repository root for the proof references stored with the module (default: cwd). */
@@ -115,6 +149,10 @@ export interface PokeResult {
   reason?: number;
   txId?: string;
   error?: string;
+  /** S7: the poke was (or, in a dry run, would be) a flash deleverage rather than an exit. */
+  action?: "exit" | "deleverage";
+  /** S7: what the vault did on a live deleverage poke. */
+  outcome?: DeleverageOutcome;
 }
 
 export interface RuleService {
@@ -162,20 +200,46 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
    * Where the module for this composition lives and the code hash the owner has to approve. The chain is the source of truth
    * (`factory.predict`, `factory.moduleCodehash`); with the factory unreachable they come from the forge artifacts (`npm run contracts:build`).
    */
-  async function resolveModule(takeHex: Hex, nodes: readonly RuleNode[]): Promise<{ module: Address; codehash: Hex }> {
+  async function resolveModule(takeHex: Hex, nodes: readonly RuleNode[], variant: RuleVariant = "exit", factoryAddress: Address = factory): Promise<{ module: Address; codehash: Hex }> {
     try {
       const [module, codehash] = await Promise.all([
-        deps.rpc.readContract({ address: factory, abi: ruleModuleFactoryAbi, functionName: "predict", args: [vaultAddress, takeHex, nodes.map(nodeArg)] }),
-        deps.rpc.readContract({ address: factory, abi: ruleModuleFactoryAbi, functionName: "moduleCodehash" }),
+        deps.rpc.readContract({ address: factoryAddress, abi: ruleModuleFactoryAbi, functionName: "predict", args: [vaultAddress, takeHex, nodes.map(nodeArg)] }),
+        deps.rpc.readContract({ address: factoryAddress, abi: ruleModuleFactoryAbi, functionName: "moduleCodehash" }),
       ]);
       return { module: getAddress(module as string), codehash: codehash as Hex };
     } catch (err) {
-      if (!ruleArtifactsAvailable(root)) throw new Error(`the rule factory ${factory} could not be read (${err instanceof Error ? err.message : String(err)}) and there are no forge artifacts to compute from`);
-      const artifacts = readRuleArtifacts(root);
+      if (!ruleArtifactsAvailable(root, variant)) throw new Error(`the rule factory ${factoryAddress} could not be read (${err instanceof Error ? err.message : String(err)}) and there are no forge artifacts to compute from`);
+      const artifacts = readRuleArtifacts(root, variant);
       return {
-        module: predictModuleAddress({ factory, initCodeHash: moduleInitCodeHash(artifacts, factory), vault: vaultAddress, takeId: takeHex, nodes }),
-        codehash: moduleCodehash(artifacts, factory),
+        module: predictModuleAddress({ factory: factoryAddress, initCodeHash: moduleInitCodeHash(artifacts, factoryAddress), vault: vaultAddress, takeId: takeHex, nodes }),
+        codehash: moduleCodehash(artifacts, factoryAddress),
       };
+    }
+  }
+
+  /**
+   * S7: the deleverage variant for a take, when one is configured, the take qualifies (`deps.deleverage.intent`: a Bonzo leg at risk dial 3)
+   * and a HealthFactorBelow condition is enforced on-chain. The route is sized from the vault's position now; a take whose route cannot be
+   * sized (no debt yet, target out of reach) keeps the plain exit module, which is never worse than before.
+   */
+  async function deleveragePlan(takeId: string, onchain: readonly PrimitiveSpec[]): Promise<{ route?: VaultDeleverageRoute; skipped?: string }> {
+    const cfg = deps.deleverage;
+    if (!cfg) return {};
+    const health = onchain.find((p): p is Extract<PrimitiveSpec, { kind: "healthFactorBelow" }> => p.kind === "healthFactorBelow");
+    if (!health) return {};
+    let intent: DeleverageIntent | undefined;
+    try {
+      intent = await cfg.intent(takeId);
+    } catch (err) {
+      return { skipped: `the take's deleverage intent could not be read: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    if (!intent) return {};
+    try {
+      return { route: await cfg.plan(takeId, intent, Number(health.levelWad) / 1e18) };
+    } catch (err) {
+      const skipped = `no deleverage route: ${err instanceof Error ? err.message : String(err)}`;
+      logger.warn("deleverage route not sized; the take keeps the exit module", { takeId, error: skipped });
+      return { skipped };
     }
   }
 
@@ -278,15 +342,19 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
     if (problems.length > 0) return fail(`the compiled rule is invalid: ${problems.join("; ")}`, result);
 
     const takeHex = takeId as Hex;
+    // S7: a take with a Bonzo leg at risk dial 3 gets the deleverage variant when its route can be sized (otherwise the plain exit module).
+    const dl = await deleveragePlan(takeId, compiled.onchain);
+    const variant: RuleVariant = dl.route ? "deleverage" : "exit";
+    const moduleFactory = dl.route ? getAddress(deps.deleverage!.factory) : factory;
     let planned: { module: Address; codehash: Hex };
     try {
-      planned = await resolveModule(takeHex, nodes);
+      planned = await resolveModule(takeHex, nodes, variant, moduleFactory);
     } catch (err) {
       return fail(err instanceof Error ? err.message : String(err), result);
     }
     const { module, codehash } = planned;
-    Object.assign(result, { tree, nodes, module, codehash, paramsHash: ruleParamsHash(vaultAddress, takeHex, nodes) });
-    logger.info("rule module planned", { takeId, module, rule: describeTree(tree) });
+    Object.assign(result, { tree, nodes, module, codehash, paramsHash: ruleParamsHash(vaultAddress, takeHex, nodes), variant, ...(dl.route ? { route: dl.route } : {}), ...(dl.skipped ? { deleverageSkipped: dl.skipped } : {}) });
+    logger.info("rule module planned", { takeId, module, variant, rule: describeTree(tree) });
 
     // The vault already has a rule: nothing to do (a retry, or an earlier run finished).
     if (onVault?.rule) {
@@ -294,7 +362,7 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
       return { ...result, status: "already_installed", module: onVault.rule };
     }
 
-    const create: TxRequest = { target: factory, calldata: encodeCreateModule(vaultAddress, takeHex, nodes), value: "0" };
+    const create: TxRequest = { target: moduleFactory, calldata: encodeCreateModule(vaultAddress, takeHex, nodes), value: "0" };
     const register: TxRequest = { target: vaultAddress, calldata: encodeRegisterRule(takeHex, module), value: "0" };
 
     // 1. deploy (or find) the module
@@ -318,6 +386,30 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
       }
     }
 
+    // 1b. S7: commit the flash deleverage on the vault before the deleverage-capable module is registered (the vault requires it). The
+    //     operator commits it once; a route that is already there (a retry) is left alone.
+    if (dl.route) {
+      const routeTx: TxRequest = { target: vaultAddress, calldata: encodeSetDeleverageRoute(takeHex, dl.route), value: "0" };
+      const committed = await vault.deleverageRoute(takeId).catch(() => undefined);
+      const routeStep: InstallStep = { name: "setDeleverageRoute", tx: routeTx, status: committed ? "skipped" : "simulated", ...(committed ? { detail: "the vault already has the take's route" } : {}) };
+      result.steps.push(routeStep);
+      if (!committed) {
+        const blockedRoute = await gate(takeId, "setDeleverageRoute", routeTx);
+        if (blockedRoute) return failStep(result, routeStep, blockedRoute);
+        if (live) {
+          const sim = await simulate(routeTx);
+          if (!sim.ok) return failStep(result, routeStep, sim.error!);
+          const sentRoute = await send(routeTx, FALLBACK_GAS.route, sim.gas).catch((err: unknown) => err as Error);
+          if (sentRoute instanceof Error) return failStep(result, routeStep, `send outcome unknown (${sentRoute.message}); the chain state decides on the next run`);
+          routeStep.txId = sentRoute.txId;
+          if (!sentRoute.success) return failStep(result, routeStep, `transaction ${sentRoute.status}`);
+          routeStep.status = "settled";
+        } else {
+          routeStep.detail = "not sent: dry run";
+        }
+      }
+    }
+
     // 2. register it on the vault (the vault checks the code hash against the owner's approval and the module's take id)
     const registerStep: InstallStep = { name: "registerRule", tx: register, status: "simulated" };
     result.steps.push(registerStep);
@@ -331,6 +423,12 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
     }
     const approved = await vault.ruleTemplateApproved(codehash).catch(() => false);
     if (!approved) return failStep(result, registerStep, `the vault owner has not approved the rule template code hash ${codehash} (approveRuleTemplate)`);
+    if (dl.route) {
+      if (!(await vault.deleverageTemplateApproved(codehash).catch(() => false))) {
+        return failStep(result, registerStep, `the vault owner has not approved the deleverage template code hash ${codehash} (approveDeleverageTemplate)`);
+      }
+      if (!(await vault.flashExecutor().catch(() => undefined))) return failStep(result, registerStep, "the vault has no FlashExecutor (the owner sets it with setFlashExecutor)");
+    }
     const sent = await send(register, FALLBACK_GAS.register).catch((err: unknown) => err as Error);
     if (sent instanceof Error) return failStep(result, registerStep, `send outcome unknown (${sent.message}); the chain state decides on the next run`);
     registerStep.txId = sent.txId;
@@ -341,7 +439,7 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
     if (after?.rule?.toLowerCase() !== module.toLowerCase()) return failStep(result, registerStep, "the vault does not report the module as the take's rule after registerRule", false);
 
     // 3. record it
-    await store.upsertModule({ address: module, takeId, codehash, templateId: RULE_TEMPLATE_ID, ...proofReferences(root) });
+    await store.upsertModule({ address: module, takeId, codehash, templateId: dl.route ? DELEVERAGE_TEMPLATE_ID : RULE_TEMPLATE_ID, ...proofReferences(root) });
     const assigned = compiled.placements.flatMap((p, i) => (p.enforcement === "onchain" ? [{ id: stored[i]!.id, moduleAddress: module }] : []));
     await store.markOnchain(takeId, assigned);
 
@@ -403,22 +501,55 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
     if (!seen.module) return { ...base, status: "no_rule" };
     if (seen.takeState !== "open") return { ...base, status: "not_open", module: seen.module };
     if (!seen.triggered) return { ...base, module: seen.module, ...(seen.reason !== undefined ? { reason: seen.reason } : {}) };
-    // The module's whole effect is `vault.exit(takeId, reason)`: gate that (a risk-reducing call), not the module address.
+    // The module's whole effect is `vault.exit(takeId, reason)` (S7: for a HealthFactorBelow trigger of a deleverage-capable module,
+    // `vault.deleverage(takeId, DELEVERAGE)`): gate that (a risk-reducing call), not the module address.
     const reason = seen.reason ?? RULE_REASON.priceCross;
-    const effect: TxRequest = { target: vaultAddress, calldata: encodeExit(takeId as Hex, reason), value: "0" };
-    const blocked = await gate(takeId, "exit", effect, true);
-    if (blocked) return { ...base, status: "failed", module: seen.module, reason, error: blocked };
-    if (!live) return { ...base, status: "dry_run", module: seen.module, reason };
+    const deleverage = reason === RULE_REASON.healthFactorBelow && (await store.moduleOf(takeId).catch(() => undefined))?.templateId === DELEVERAGE_TEMPLATE_ID;
+    const action = deleverage ? "deleverage" : "exit";
+    const effect: TxRequest = { target: vaultAddress, calldata: deleverage ? encodeDeleverage(takeId as Hex) : encodeExit(takeId as Hex, reason), value: "0" };
+    const blocked = await gate(takeId, action, effect, true);
+    if (blocked) return { ...base, status: "failed", module: seen.module, reason, action, error: blocked };
+    if (!live) return { ...base, status: "dry_run", module: seen.module, reason, action };
     const tx: TxRequest = { target: seen.module, calldata: encodePoke(), value: "0" };
     const sim = await simulate(tx);
-    if (!sim.ok) return { ...base, status: "failed", module: seen.module, reason, error: sim.error };
+    if (!sim.ok) return { ...base, status: "failed", module: seen.module, reason, action, error: sim.error };
+    const before = deleverage ? await healthFactorOfVault() : undefined;
+    const fromBlock = deleverage ? await deps.rpc.getBlockNumber?.().catch(() => undefined) : undefined;
     try {
-      const sent = await send(tx, FALLBACK_GAS.poke, sim.gas);
-      if (!sent.success) return { ...base, status: "failed", module: seen.module, reason, txId: sent.txId, error: `transaction ${sent.status}` };
-      await store.markTriggered(takeId);
-      return { ...base, status: "poked", module: seen.module, reason, txId: sent.txId };
+      const sent = await send(tx, deleverage ? DELEVERAGE_POKE_GAS : FALLBACK_GAS.poke, sim.gas);
+      if (!sent.success) return { ...base, status: "failed", module: seen.module, reason, action, txId: sent.txId, error: `transaction ${sent.status}` };
+      if (!deleverage) {
+        await store.markTriggered(takeId);
+        return { ...base, status: "poked", module: seen.module, reason, action, txId: sent.txId };
+      }
+      // A deleverage leaves the take open and the rule watching; only the vault's fallback (a full exit) ends it.
+      const outcome = deps.rpc.getContractEvents
+        ? await readDeleverageOutcome(deps.rpc as Pick<HederaPublicClient, "getContractEvents">, vaultAddress, takeId as Hex, fromBlock ?? 0n).catch(() => undefined)
+        : undefined;
+      if (outcome?.kind === "fallback_exit") await store.markTriggered(takeId);
+      const hfAfter = await healthFactorOfVault();
+      if (outcome) {
+        await publishDeleverageExecuted(
+          deps.hcs,
+          { takeId, vault: vaultAddress, module: seen.module, outcome, hfBefore: before ?? null, hfAfter: hfAfter ?? null, txId: sent.txId, dryRun: false },
+          (msg, data) => logger.warn(msg, data),
+        );
+      }
+      return { ...base, status: "poked", module: seen.module, reason, action, txId: sent.txId, ...(outcome ? { outcome } : {}) };
     } catch (err) {
-      return { ...base, status: "failed", module: seen.module, reason, error: `send outcome unknown (${err instanceof Error ? err.message : String(err)})` };
+      return { ...base, status: "failed", module: seen.module, reason, action, error: `send outcome unknown (${err instanceof Error ? err.message : String(err)})` };
+    }
+  }
+
+  /** The vault's health factor on the Bonzo pool as a plain number (null: no debt), undefined when it cannot be read. */
+  async function healthFactorOfVault(): Promise<number | null | undefined> {
+    if (!bonzoPool) return undefined;
+    try {
+      const data = (await deps.rpc.readContract({ address: getAddress(toEvmAddress(bonzoPool)), abi: lendingPoolAbi, functionName: "getUserAccountData", args: [vaultAddress] })) as readonly bigint[];
+      const hf = data[5]!;
+      return hf >= 2n ** 255n ? null : Number(hf) / 1e18;
+    } catch {
+      return undefined;
     }
   }
 

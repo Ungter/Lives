@@ -39,11 +39,21 @@ function readOne(root: string, file: string, name: string): RuleArtifacts["modul
   return { code: raw.deployedBytecode.object, immutables, creation: raw.bytecode.object };
 }
 
-export const ruleArtifactsAvailable = (root: string = process.cwd()): boolean =>
-  existsSync(join(root, "contracts", "out", "RuleModule.sol", "RuleModule.json")) && existsSync(join(root, "contracts", "out", "RuleModuleFactory.sol", "RuleModuleFactory.json"));
+/** Which module contract: the S2/S4 `RuleModule` (exits), or the S7 `DeleverageRuleModule` (a HealthFactorBelow trigger deleverages). */
+export type RuleVariant = "exit" | "deleverage";
+const VARIANT_CONTRACTS: Record<RuleVariant, { module: string; factory: string }> = {
+  exit: { module: "RuleModule", factory: "RuleModuleFactory" },
+  deleverage: { module: "DeleverageRuleModule", factory: "DeleverageRuleModuleFactory" },
+};
 
-export function readRuleArtifacts(root: string = process.cwd()): RuleArtifacts {
-  return { module: readOne(root, "RuleModule.sol", "RuleModule"), factory: readOne(root, "RuleModuleFactory.sol", "RuleModuleFactory") };
+export const ruleArtifactsAvailable = (root: string = process.cwd(), variant: RuleVariant = "exit"): boolean => {
+  const { module, factory } = VARIANT_CONTRACTS[variant];
+  return existsSync(join(root, "contracts", "out", `${module}.sol`, `${module}.json`)) && existsSync(join(root, "contracts", "out", `${factory}.sol`, `${factory}.json`));
+};
+
+export function readRuleArtifacts(root: string = process.cwd(), variant: RuleVariant = "exit"): RuleArtifacts {
+  const { module, factory } = VARIANT_CONTRACTS[variant];
+  return { module: readOne(root, `${module}.sol`, module), factory: readOne(root, `${factory}.sol`, factory) };
 }
 
 /** Runtime code with every immutable slot (a 32-byte word) set to `address`. */

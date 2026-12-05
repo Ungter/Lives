@@ -7,7 +7,7 @@ export const RULE_KIND = { priceCross: 0, healthFactorBelow: 1, timeAfter: 2, dr
 /** Enum order of `Op`. */
 export const RULE_OP = { "<": 0, ">": 1 } as const;
 /** `RuleReasons`: the reason a module passes to `vault.exit(takeId, reason)` (the vault's own codes 0..3 are manual, agent, owner, rule). */
-export const RULE_REASON = { priceCross: 16, healthFactorBelow: 17, timeAfter: 18, drawdownBelow: 19 } as const;
+export const RULE_REASON = { priceCross: 16, healthFactorBelow: 17, timeAfter: 18, drawdownBelow: 19, deleverage: 20 } as const;
 export const MAX_RULE_NODES = 16;
 export const MAX_ANSWER = 2n ** 120n;
 const UINT64_MAX = 2n ** 64n - 1n;
