@@ -198,3 +198,9 @@ Pyth 403 fixed: Chainlink on Hedera now covers the pairs the Pyth key can't read
 - SODAX gateway gained limit-order encoding (`encodeLimitOrderIntent`, `swaps.createLimitOrder` with an injected wallet provider) and `cancel`; `VenueAdapter.intent.cancel?` added to ports.
 - Decisions: limit orders only for `<` entries (they fill at the limit or better); a fill marks the take `open` without executor ledger rows; no new TakeStatus (cancelled is `rejected` + reason, trigger state `cancelled`).
 - Open: [verify] which hash SODAX `getStatus` keys on for limit orders; submitting/cancelling needs a wallet-bound gateway (not built).
+
+## Lane M: S5 nightly memory consolidation
+
+- Added `src/memory/consolidate.ts` (gather, prompt, `normalizeDiff`, apply, `consolidate`, `runNightlyConsolidation`), `src/memory/diffs.ts` (records, git-style `renderDiff`, `confirmDiff`), `src/memory/cli.ts` (`npm run memory:consolidate -- [--dry] [--user=] [--day=]`), `src/api/memory-routes.ts` (`/memory/diffs`, `/memory/diffs/:id`, `/memory/diffs/:id/confirm`, `/memory/consolidate`), migration `020_memory_consolidation.sql`, `MemoryDiffSchema` in `shared/schemas.ts`, `registerConsolidationJob` in `services/cron.ts` (one line in `dev.ts`).
+- Decisions: one diff per user and UTC day (unique index); rule checks run in code after the model (untrusted never promoted, provenance clamped, outcomes from realized P&L); hard rules plus `tauTrim`/`tauExit` are proposals confirmed with `ownerSig` (presence only, like profile saves); only `preferredVenues` and `trimPct` apply directly. The hash covers `{userId, day, diff}`, not apply results. MEMORY_DIFF carries counts and the hash only.
+- Open: no UI for the diff view (backend only). Applying memories needs `OPENROUTER_API_KEY`. `ownerSig` is not verified cryptographically (same gap as profile saves).

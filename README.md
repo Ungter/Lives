@@ -26,6 +26,8 @@ covers the must-have tier M1–M11, §12).
 | M10 | This README | done | `README.md`, `docs/modules.md` |
 | M11 | Flash executor on Bonzo testnet + liquidation monitor | implemented; all four strategies and a monitor-driven liquidation run end to end on a local testnet fork (`npm run demo:fork`); live testnet **blocked** by Bonzo's oracle and incentives controller | `contracts/`, `src/flash`, `src/watcher/liquidation` |
 
+Should-have tier: **S5** nightly memory consolidation (`src/memory/consolidate.ts`, cron at `CONSOLIDATION_HOUR_UTC`, `npm run memory:consolidate`, `/memory/*` API) is implemented. Hard-rule profile changes it finds are proposals that need `POST /memory/diffs/:id/confirm` with an `ownerSig`; the MEMORY_DIFF hash is dry-run on HCS until `LIVE_TX=1`; applying memories needs `OPENROUTER_API_KEY` (embeddings). The diff has no UI yet (backend only).
+
 "Dry-run only" means: simulated against the mirror node, logged, never sent. "Needs a live testnet step" means an operator action is
 required before it can run for real (listed in [Going live](#going-live-testnet)).
 
