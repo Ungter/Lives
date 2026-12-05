@@ -17,7 +17,12 @@ export interface TriggerStore {
 export function createPgTriggerStore(db: Db, network: Network): TriggerStore {
   return {
     async listArmed() {
-      const res = await db.query<{ id: string }>("SELECT id FROM takes WHERE status = 'armed' AND network = $1 ORDER BY created_at", [network]);
+      // SODAX limit orders are tracked by the limit-order tracker (src/conditional), not by price.
+      const res = await db.query<{ id: string }>(
+        `SELECT t.id FROM takes t LEFT JOIN conditional_triggers c ON c.take_id = t.id
+         WHERE t.status = 'armed' AND t.network = $1 AND COALESCE(c.mechanism, 'watcher') = 'watcher' ORDER BY t.created_at`,
+        [network],
+      );
       return res.rows.map((r) => r.id);
     },
     async claim(key) {

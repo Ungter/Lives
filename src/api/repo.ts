@@ -22,6 +22,9 @@ export interface NewTake {
   riskDialOverride?: number;
   status?: TakeStatus;
   intake: Intake;
+  /** Origin of the take (default "app"); `postId` is the X post it came from (unique). */
+  source?: "app" | "x";
+  postId?: string;
 }
 
 export interface CompiledTake {

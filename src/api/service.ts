@@ -19,6 +19,8 @@ import type {
   Thesis,
   ThesisResult,
 } from "../shared/schemas.js";
+import type { ConditionalHooks } from "../conditional/controller.js";
+import { CANCELLED_REASON } from "../conditional/spec.js";
 import { ApiError, conflict, notFound } from "./errors.js";
 import { hashscanTopicUrl, hashscanTxUrl } from "./links.js";
 import type { TakeRepo } from "./repo.js";
@@ -39,6 +41,8 @@ export interface ServiceDeps {
   sanitize(text: string): string;
   clock?: Clock;
   logger?: Logger;
+  /** Conditional takes (src/conditional): called after a take is armed and when the owner cancels it. */
+  conditional?: ConditionalHooks;
 }
 
 export interface ExecutionView extends ExecutionRecord {
@@ -107,7 +111,8 @@ export function createTakeService(deps: ServiceDeps) {
       id: take.id,
       text: take.text,
       status: take.status,
-      displayStatus: take.intake.approval === "awaiting_approval" ? "awaiting_approval" : take.status,
+      displayStatus:
+        take.intake.approval === "awaiting_approval" ? "awaiting_approval" : take.intake.rejectedReason === CANCELLED_REASON ? "cancelled" : take.status,
       approval: take.intake.approval,
       network: take.network,
       amountUsd: take.amountUsd,
@@ -198,7 +203,7 @@ export function createTakeService(deps: ServiceDeps) {
     return { kind: "draft", take: await reload(userId, take.id) };
   }
 
-  async function compose(userId: string, body: ComposeBody): Promise<TakeOutcome> {
+  async function compose(userId: string, body: ComposeBody, meta: { source?: "app" | "x"; postId?: string } = {}): Promise<TakeOutcome> {
     await repo.ensureUser(userId);
     const text = deps.sanitize(body.text).trim();
     if (text.length < 3) throw new ApiError("validation_error", "take text is empty after sanitizing");
@@ -211,6 +216,8 @@ export function createTakeService(deps: ServiceDeps) {
       amountUsd: body.amountUsd,
       riskDialOverride: body.riskDial,
       intake: { questions: [], clarifications: [], approval: "none", condition: body.condition },
+        ...(meta.source ? { source: meta.source } : {}),
+      ...(meta.postId ? { postId: meta.postId } : {}),
     });
     return compileAndPlan(userId, (await repo.getTake(id))!);
   }
@@ -286,6 +293,7 @@ export function createTakeService(deps: ServiceDeps) {
 
     if (take.intake.condition) {
       await changeStatus(take.id, "armed");
+      await deps.conditional?.onArmed({ ...take, status: "armed" });
       return { kind: "armed", take: await reload(userId, take.id) };
     }
     const needsApproval =
@@ -321,6 +329,7 @@ export function createTakeService(deps: ServiceDeps) {
       return { kind: "exited", take: await reload(userId, take.id), report };
     }
     if (take.status === "armed") {
+      await deps.conditional?.onCancel(take);
       await changeStatus(take.id, "closed");
       return { kind: "exited", take: await reload(userId, take.id) };
     }
@@ -332,12 +341,24 @@ export function createTakeService(deps: ServiceDeps) {
     throw conflict(`take is ${take.status}; nothing to exit`, { status: take.status });
   }
 
-  return {
+  /** Owner cancels a conditional take that has not fired (pending or armed): cancels its SODAX limit order, then rejects the take. */
+    async function cancel(userId: string, takeId: string): Promise<TakeOutcome> {
+    const take = await loadTake(userId, takeId);
+    const waiting = take.status === "armed" || (take.status === "draft" && take.intake.condition !== undefined);
+    if (!waiting) throw conflict(`take is ${take.status}; only armed or pending conditional takes can be cancelled`, { status: take.status });
+    await deps.conditional?.onCancel(take);
+    await repo.setIntake(take.id, { ...take.intake, approval: "none", questions: [], rejectedReason: CANCELLED_REASON });
+    await changeStatus(take.id, "rejected");
+    return { kind: "exited", take: await reload(userId, take.id) };
+    }
+
+    return {
     compose,
     clarify,
     confirm,
     approve,
     exit,
+    cancel,
     loadTake,
     async get(userId: string, takeId: string): Promise<TakeView> {
       return view(await loadTake(userId, takeId));

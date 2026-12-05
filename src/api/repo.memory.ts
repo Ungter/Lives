@@ -41,7 +41,7 @@ export function createMemoryTakeRepo(options: { now?: () => Date } = {}): Memory
       takes.set(take.id, {
         id: take.id,
         userId: take.userId,
-        source: "app",
+        source: take.source ?? "app",
         text: take.text,
         status: take.status ?? "draft",
         network: take.network,

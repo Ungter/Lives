@@ -79,19 +79,41 @@ function legFromRow(row: LegRow): Leg {
 }
 
 export function createPgTakeRepo(db: Db): TakeRepo {
-  async function readIntake(q: Queryable, takeId: string): Promise<Intake> {
+  // The entry condition lives in conditional_triggers (migration 030). watcher_state still holds the rest of the intake document, and
+    // entries written before the migration (condition inside the document) are read as a fallback when no trigger row exists.
+    async function readIntake(q: Queryable, takeId: string): Promise<Intake> {
     const { rows } = await q.query<{ value: unknown }>("SELECT value FROM watcher_state WHERE key = $1", [intakeKey(takeId)]);
-    if (!rows[0]) return emptyIntake();
-    const parsed = IntakeSchema.safeParse(rows[0].value);
-    return parsed.success ? parsed.data : emptyIntake();
+    const parsed = rows[0] ? IntakeSchema.safeParse(rows[0].value) : undefined;
+      const intake = parsed?.success ? parsed.data : emptyIntake();
+    const trig = await q.query<{ pair: string; op: "<" | ">"; level: string; expires_at: Date | null; state: string }>(
+        "SELECT pair, op, level, expires_at, state FROM conditional_triggers WHERE take_id = $1",
+        [takeId],
+      );
+      const row = trig.rows[0];
+      if (!row) return intake;
+    // A fired trigger has no condition any more (the take opened or awaits approval).
+      if (row.state === "fired") return { ...intake, condition: undefined };
+    return { ...intake, condition: { pair: row.pair, op: row.op, level: num(row.level), ...(row.expires_at ? { expiresAt: iso(row.expires_at) } : {}) } };
   }
 
   async function writeIntake(q: Queryable, takeId: string, intake: Intake): Promise<void> {
+    const { condition, ...rest } = intake;
     await q.query(
       `INSERT INTO watcher_state (key, value) VALUES ($1, $2::jsonb)
        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
-      [intakeKey(takeId), JSON.stringify(intake)],
+      [intakeKey(takeId), JSON.stringify(rest)],
     );
+    if (condition) {
+      await q.query(
+        `INSERT INTO conditional_triggers (take_id, pair, op, level, expires_at) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (take_id) DO UPDATE SET pair = EXCLUDED.pair, op = EXCLUDED.op, level = EXCLUDED.level,
+           expires_at = EXCLUDED.expires_at, updated_at = now() WHERE conditional_triggers.state IN ('pending', 'armed')`,
+        [takeId, condition.pair, condition.op, condition.level, condition.expiresAt ?? null],
+      );
+    } else {
+      // The condition was cleared: it fired (cancel/expire/reject transitions have already left the active states).
+      await q.query("UPDATE conditional_triggers SET state = 'fired', fired_at = now(), updated_at = now() WHERE take_id = $1 AND state IN ('pending', 'armed')", [takeId]);
+    }
   }
 
   return {
@@ -104,9 +126,9 @@ export function createPgTakeRepo(db: Db): TakeRepo {
     async insertTake(take: NewTake) {
       await withTransaction(db, async (tx) => {
         await tx.query(
-          `INSERT INTO takes (id, user_id, source, text, status, network, amount_usd, risk_dial_override)
-           VALUES ($1, $2, 'app', $3, $4, $5, $6, $7)`,
-          [take.id, take.userId, take.text, take.status ?? "draft", take.network, take.amountUsd, take.riskDialOverride ?? null],
+          `INSERT INTO takes (id, user_id, source, text, status, network, amount_usd, risk_dial_override, source_post_id)
+           VALUES ($1, $2, $8, $3, $4, $5, $6, $7, $9)`,
+          [take.id, take.userId, take.text, take.status ?? "draft", take.network, take.amountUsd, take.riskDialOverride ?? null, take.source ?? "app", take.postId ?? null],
         );
         await writeIntake(tx, take.id, take.intake);
       });
@@ -163,6 +185,14 @@ export function createPgTakeRepo(db: Db): TakeRepo {
            closed_at = CASE WHEN $2 IN ('closed', 'rejected', 'expired') THEN COALESCE(closed_at, now()) ELSE closed_at END,
            updated_at = now()
          WHERE id = $1`,
+        [takeId, status],
+      );
+        // Keep the conditional trigger in step with the take (only while it is still pending/armed).
+      await db.query(
+        `UPDATE conditional_triggers SET updated_at = now(), state = CASE $2::text
+             WHEN 'armed' THEN 'armed' WHEN 'expired' THEN 'expired' WHEN 'rejected' THEN 'rejected'
+             WHEN 'closed' THEN 'cancelled' WHEN 'open' THEN 'fired' WHEN 'partial' THEN 'fired' ELSE state END
+         WHERE take_id = $1 AND state IN ('pending', 'armed')`,
         [takeId, status],
       );
     },
