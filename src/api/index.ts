@@ -42,7 +42,8 @@ import { createMemoryConditionalStore, createPgConditionalStore, type Conditiona
 import { createBindingService, type BindingService } from "../xbot/binding.js";
 import { registerBindRoutes } from "../xbot/routes.js";
 import { registerEventRoutes } from "./sse.js";
-import { ClarifyBodySchema, ComposeBodySchema, ExitBodySchema, ListQuerySchema, ProfileUpdateSchema } from "./types.js";
+import type { SkepticPort } from "../agent/skeptic/index.js";
+import { ClarifyBodySchema, ComposeBodySchema, ConfirmBodySchema, ExitBodySchema, ListQuerySchema, ProfileUpdateSchema } from "./types.js";
 import { createMemoryApi, registerMemoryRoutes, type MemoryApi } from "./memory-routes.js";
 import { registerPendingRoutes, type PendingDecisionsApi } from "./pending-routes.js";
 
@@ -86,6 +87,8 @@ export interface ApiDeps {
   binding?: BindingService;
   /** Evidence agent behind /takes/:id/pending (S6). Without it the routes answer 404 (nothing can be parked). */
   agent?: PendingDecisionsApi;
+  /** Skeptic agent (N6) reviewing each proposal between plan and confirm. Absent = no review (the services layer builds it from SKEPTIC_ENABLED). */
+  skeptic?: SkepticPort;
 }
 
 export interface ApiServer extends Stoppable {
@@ -173,6 +176,7 @@ export function createApi(deps: ApiDeps): Hono {
     clock: deps.clock,
     logger,
     conditional,
+      ...(deps.skeptic ? { skeptic: deps.skeptic } : {}),
   });
 
   const app = new Hono();
@@ -226,7 +230,11 @@ export function createApi(deps: ApiDeps): Hono {
     const { answer } = await parseBody(c, ClarifyBodySchema);
     return c.json(await service.clarify(await userOf(c), takeIdParam(c), answer));
   });
-  app.post("/takes/:id/confirm", async (c) => c.json(await service.confirm(await userOf(c), takeIdParam(c))));
+  app.post("/takes/:id/confirm", async (c) => {
+    const { acknowledgeSkeptic } = await parseBody(c, ConfirmBodySchema, { allowEmpty: true });
+    return c.json(await service.confirm(await userOf(c), takeIdParam(c), { acknowledgeSkeptic }));
+  });
+  app.get("/takes/:id/skeptic", async (c) => c.json({ skeptic: (await service.get(await userOf(c), takeIdParam(c))).skeptic ?? null }));
   app.post("/takes/:id/approve", async (c) => c.json(await service.approve(await userOf(c), takeIdParam(c))));
   app.post("/takes/:id/exit", async (c) => {
     const { reason } = await parseBody(c, ExitBodySchema, { allowEmpty: true });

@@ -56,6 +56,8 @@ function scriptedLlm(): LlmClient {
         const ids = [...options.prompt.matchAll(/^- (\S+) \|/gm)].map((m) => m[1]!);
         return { legs: ids.map((id) => ({ id, weight: 1 / Math.max(ids.length, 1), rationale: "scripted: equal weight" })), summary: "scripted" };
       },
+        // Skeptic review (N6): no objections.
+      { objections: [] },
     ],
   });
 }

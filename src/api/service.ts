@@ -19,6 +19,7 @@ import type {
   Thesis,
   ThesisResult,
 } from "../shared/schemas.js";
+import { objectionMemories, skepticReviewEnvelope, unavailableReview, type Proposal, type ReviseFn, type SkepticPort, type SkepticReview, type SkepticRun, type SkepticState } from "../agent/skeptic/index.js";
 import type { ConditionalHooks } from "../conditional/controller.js";
 import { CANCELLED_REASON } from "../conditional/spec.js";
 import { ApiError, conflict, notFound } from "./errors.js";
@@ -43,7 +44,12 @@ export interface ServiceDeps {
   logger?: Logger;
   /** Conditional takes (src/conditional): called after a take is armed and when the owner cancels it. */
   conditional?: ConditionalHooks;
+  /** Skeptic agent (N6): reviews every proposal between plan and confirm. Absent = no review (SKEPTIC_ENABLED=0). */
+  skeptic?: SkepticPort;
 }
+
+/** The stored review plus the owner's confirmation, as the API shows it. */
+export type SkepticView = SkepticReview & { confirmedAt?: string; fadeId?: string };
 
 export interface ExecutionView extends ExecutionRecord {
   hashscanUrl?: string;
@@ -74,6 +80,8 @@ export interface TakeView {
   legs: Leg[];
   executions: ExecutionView[];
   pnlUsd?: number;
+  /** Skeptic review of the current proposal (N6). `status` blocked refuses confirm; needs_confirmation asks for acknowledgeSkeptic. */
+  skeptic?: SkepticView;
 }
 
 export type TakeOutcome =
@@ -84,6 +92,8 @@ export type TakeOutcome =
   | { kind: "exited"; take: TakeView; report?: ExecutionReport };
 
 const WITH_EXECUTIONS: readonly TakeStatus[] = ["open", "partial", "closed"];
+
+const skepticView = (state: SkepticState): SkepticView => ({ ...state.review, ...(state.confirmedAt ? { confirmedAt: state.confirmedAt } : {}), ...(state.fadeId ? { fadeId: state.fadeId } : {}) });
 
 export function createTakeService(deps: ServiceDeps) {
   const { repo, executor, events, hcs } = deps;
@@ -134,6 +144,7 @@ export function createTakeService(deps: ServiceDeps) {
         hashscanUrl: e.txId && !e.dryRun ? hashscanTxUrl(take.network, e.txId) : undefined,
       })),
       pnlUsd,
+      ...(take.intake.skeptic ? { skeptic: skepticView(take.intake.skeptic) } : {}),
     };
   }
 
@@ -146,32 +157,36 @@ export function createTakeService(deps: ServiceDeps) {
     events.publish(takeId, { kind: "take_status", takeId, ts: nowIso(), status });
   }
 
-  /** Runs thesis compilation and planning for a take that has no thesis yet. */
+  /** Runs thesis compilation and planning for a take that has no thesis yet, then the Skeptic review (N6) when one is configured. */
   async function compileAndPlan(userId: string, take: TakeRecord): Promise<TakeOutcome> {
     const profile = await deps.getProfile(userId);
     const riskDial = take.riskDialOverride ?? profile.riskDial;
-    let result: ThesisResult;
-    let basket: BasketPlan | undefined;
-    try {
-      result = await deps.compileThesis({
-        text: take.text,
-        profile,
-        riskDial,
-        network: take.network,
-        clarification: take.intake.clarifications.length > 0 ? take.intake.clarifications.join("\n") : undefined,
-        memories: [],
-      });
-      if (result.ok) {
-        basket = await deps.planBasket({
+    const compile = (memories: string[]): Promise<ThesisResult> =>
+        deps.compileThesis({
+          text: take.text,
+          profile,
+          riskDial,
+          network: take.network,
+          clarification: take.intake.clarifications.length > 0 ? take.intake.clarifications.join("\n") : undefined,
+          memories,
+        });
+      const planFor = async (thesis: Thesis): Promise<BasketPlan> => {
+        const planned = await deps.planBasket({
           takeId: take.id as PlanBasketInput["takeId"],
-          thesis: result.thesis,
+          thesis,
           profile,
           riskDial,
           network: take.network,
           amountUsd: take.amountUsd,
         });
-        if (basket.plan.takeId !== take.id) throw new Error("planner returned a plan for a different take");
-      }
+        if (planned.plan.takeId !== take.id) throw new Error("planner returned a plan for a different take");
+        return planned;
+      };
+      let result: ThesisResult;
+      let basket: BasketPlan | undefined;
+      try {
+        result = await compile([]);
+        if (result.ok) basket = await planFor(result.thesis);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       logger.error("compose failed", { takeId: take.id, err });
@@ -191,16 +206,81 @@ export function createTakeService(deps: ServiceDeps) {
       throw new ApiError("thesis_rejected", reason, { takeId: take.id });
     }
 
-    const killConditions: KillCondition[] = result.thesis.killConditions;
+    // Skeptic review (N6): between plan and confirm, with ONE bounded revision round.
+    let proposal: Proposal = { thesis: result.thesis, plan: basket.plan, legs: basket.legs };
+    let skeptic: SkepticState | undefined;
+    let reviewed: SkepticRun | undefined;
+    const reviewedTake = { id: take.id, text: take.text, amountUsd: take.amountUsd, network: take.network };
+    if (deps.skeptic) {
+      const revise: ReviseFn = async (objections) => {
+        try {
+          const again = await compile(objectionMemories(objections));
+          if (!again.ok) return undefined;
+          const replanned = await planFor(again.thesis);
+          return { thesis: again.thesis, plan: replanned.plan, legs: replanned.legs };
+        } catch (err) {
+          logger.warn("skeptic revision failed", { takeId: take.id, err: String(err) });
+          return undefined;
+        }
+      };
+      try {
+        reviewed = await deps.skeptic.review({ take: reviewedTake, ...proposal, profile }, revise);
+        proposal = reviewed.proposal;
+        skeptic = { review: reviewed.review };
+      } catch (err) {
+        // Fail closed: a Skeptic that cannot run asks the owner to confirm.
+        logger.error("skeptic review failed", { takeId: take.id, err });
+        skeptic = { review: unavailableReview(proposal, err instanceof Error ? err.message : String(err), clock) };
+      }
+    }
+
+    const killConditions: KillCondition[] = proposal.thesis.killConditions;
     await repo.saveCompiled(take.id, {
-      thesis: result.thesis,
-      thesisHash: hashJson(result.thesis),
+      thesis: proposal.thesis,
+      thesisHash: hashJson(proposal.thesis),
       killConditions,
-      legs: basket.legs,
-      plan: basket.plan,
+      legs: proposal.legs,
+      plan: proposal.plan,
     });
-    await repo.setIntake(take.id, { ...take.intake, questions: [], rejectedReason: undefined });
+    if (skeptic && deps.skeptic && reviewed) {
+      const after = await deps.skeptic.afterReview({ userId, take: reviewedTake, run: reviewed });
+      if (after.fadeId) skeptic = { ...skeptic, fadeId: after.fadeId };
+    }
+    await repo.setIntake(take.id, { ...take.intake, questions: [], rejectedReason: undefined, skeptic });
+    if (skeptic) await publishSkepticReview(take.id, skeptic.review);
     return { kind: "draft", take: await reload(userId, take.id) };
+  }
+
+  /** SKEPTIC_REVIEW on the take's topic (created here when needed). Best effort: an HCS failure is logged, never blocks the take. */
+  async function publishSkepticReview(takeId: string, review: SkepticReview): Promise<void> {
+    try {
+      const { topicId } = await hcs.createTakeTopic(takeId);
+      await repo.setHcsTopic(takeId, topicId);
+      await hcs.publish(skepticReviewEnvelope(takeId, review, nowIso()), { topicId });
+    } catch (err) {
+      logger.warn("skeptic review publish failed", { takeId, err: String(err) });
+    }
+  }
+
+  /**
+   * Execution gate for the Skeptic's verdict. blocked: refused until the proposal is revised. needs_confirmation: refused until the
+   * owner acknowledges (confirm with acknowledgeSkeptic). Returns the take with the stored confirmation.
+   */
+  async function checkSkeptic(take: TakeRecord, acknowledge: boolean): Promise<TakeRecord> {
+    const state = take.intake.skeptic;
+    if (!state) return take;
+    if (state.review.status === "blocked") {
+      throw conflict("the Skeptic blocked this take; its proposal has to be revised before it can run", { skeptic: skepticView(state) });
+    }
+    if (state.review.status === "needs_confirmation" && !state.confirmedAt) {
+      if (!acknowledge) {
+        throw conflict("the Skeptic raised objections that need your explicit confirmation (confirm again with acknowledgeSkeptic: true)", { skeptic: skepticView(state) });
+      }
+      const intake = { ...take.intake, skeptic: { ...state, confirmedAt: nowIso() } };
+      await repo.setIntake(take.id, intake);
+      return { ...take, intake };
+    }
+    return take;
   }
 
   async function compose(userId: string, body: ComposeBody, meta: { source?: "app" | "x"; postId?: string } = {}): Promise<TakeOutcome> {
@@ -278,8 +358,8 @@ export function createTakeService(deps: ServiceDeps) {
     return { kind: "executed", take: await reload(userId, take.id), report };
   }
 
-  async function confirm(userId: string, takeId: string): Promise<TakeOutcome> {
-    const take = await loadTake(userId, takeId);
+  async function confirm(userId: string, takeId: string, options: { acknowledgeSkeptic?: boolean } = {}): Promise<TakeOutcome> {
+    let take = await loadTake(userId, takeId);
     if (take.intake.approval === "awaiting_approval") return { kind: "awaiting_approval", take: await view(take) };
     if (take.status !== "draft") throw conflict(`take is ${take.status}; only draft takes can be confirmed`, { status: take.status });
     if (!take.thesis || !take.plan) {
@@ -287,6 +367,8 @@ export function createTakeService(deps: ServiceDeps) {
         questions: take.intake.questions,
       });
     }
+
+    take = await checkSkeptic(take, options.acknowledgeSkeptic === true);
 
     const { autonomyLevel } = await repo.ensureUser(userId);
     const profile = await deps.getProfile(userId);
@@ -312,6 +394,7 @@ export function createTakeService(deps: ServiceDeps) {
     if (take.intake.approval !== "awaiting_approval" || take.status !== "draft") {
       throw conflict("take is not awaiting approval", { status: take.status, approval: take.intake.approval });
     }
+    await checkSkeptic(take, false);
     return execute(userId, take);
   }
 

@@ -14,6 +14,7 @@ import {
   type TakeStatus,
   type Thesis,
 } from "../shared/schemas.js";
+import type { SkepticState } from "../agent/skeptic/schema.js";
 
 /** Optional entry condition of a take ("if HBAR < 0.05"): stored as an `armed` take with a trigger spec (6.1). */
 export const TriggerConditionSchema = z.object({
@@ -34,6 +35,8 @@ export type ComposeBody = z.infer<typeof ComposeBodySchema>;
 
 export const ClarifyBodySchema = z.object({ answer: z.string().trim().min(1).max(2_000) });
 export const ExitBodySchema = z.object({ reason: z.string().trim().min(1).max(500).optional() }).default({});
+/** POST /takes/:id/confirm body (optional): the owner's explicit confirmation of Skeptic objections (medium severity). */
+export const ConfirmBodySchema = z.object({ acknowledgeSkeptic: z.boolean().optional() }).default({});
 
 export const TakeIdParamSchema = TakeIdSchema;
 
@@ -62,6 +65,8 @@ export interface Intake {
   clarifications: string[];
   approval: Approval;
   rejectedReason?: string;
+  /** Skeptic review of the current proposal and the owner's confirmation of it (N6). Absent when the Skeptic is off. */
+  skeptic?: SkepticState;
 }
 
 export const emptyIntake = (): Intake => ({ questions: [], clarifications: [], approval: "none" });

@@ -1,4 +1,5 @@
 // API service: the HTTP API with every default replaced by the runtime's real collaborators.
+import { SKEPTIC_NOTE } from "../agent/skeptic/index.js";
 import { compileThesis } from "../agent/thesis/index.js";
 import { planBasket } from "../agent/planner/index.js";
 import { buildConditionalTakes } from "../conditional/runtime.js";
@@ -8,6 +9,7 @@ import type { ExecutorPort } from "../shared/ports.js";
 import type { CompileThesisInput } from "../shared/schemas.js";
 import { startApi, type ApiDeps, type ApiServer } from "../api/index.js";
 import type { Runtime } from "./runtime.js";
+import { buildSkeptic } from "./skeptic.js";
 
 /** Lessons relevant to the take, rendered for the thesis prompt. Best effort: no embeddings or a failed call means no memories. */
 export async function memoriesFor(rt: Pick<Runtime, "db" | "embeddings" | "userId" | "logger">, text: string): Promise<string[]> {
@@ -25,8 +27,10 @@ export async function memoriesFor(rt: Pick<Runtime, "db" | "embeddings" | "userI
  * ApiDeps over the runtime. `executor` may be a wrapped executor (see agent.ts: seeds the evidence graph when a take opens).
  * The planner gets the policy engine, so a leg the engine would deny is noted and dropped at proposal time, not at execution time.
  */
-export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort; agent?: ApiDeps["agent"] } = {}): ApiDeps {
+export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort; agent?: ApiDeps["agent"]; skeptic?: ApiDeps["skeptic"] } = {}): ApiDeps {
+  const skeptic = overrides.skeptic ?? buildSkeptic(rt);
   return {
+    ...(skeptic ? { skeptic } : {}),
     ...(overrides.agent ? { agent: overrides.agent } : {}),
     env: rt.env,
     db: rt.db,
@@ -44,7 +48,8 @@ export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort; 
     conditional: buildConditionalTakes(rt),
     compileThesis: async (input: CompileThesisInput) =>
       compileThesis(
-        { ...input, memories: input.memories.length > 0 ? input.memories : await memoriesFor(rt, input.text) },
+        // Skeptic revision rounds pass their objections as memories: lessons are still retrieved alongside them.
+        { ...input, memories: input.memories.some((m) => !m.startsWith(SKEPTIC_NOTE)) ? input.memories : [...(await memoriesFor(rt, input.text)), ...input.memories] },
         { llm: rt.llm, catalog: rt.catalog },
       ),
     planBasket: (input) => planBasket({ ...input, fundingAsset: rt.fundingAsset }, { llm: rt.llm, catalog: rt.catalog, venues: rt.venues, policy: rt.policy }),

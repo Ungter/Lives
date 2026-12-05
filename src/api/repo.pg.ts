@@ -15,6 +15,7 @@ import {
   type TakeStatus,
 } from "../shared/schemas.js";
 import { z } from "zod";
+import { SkepticStateSchema } from "../agent/skeptic/schema.js";
 import { deriveEdges, type AutonomyLevel, type CompiledTake, type NewTake, type TakeRepo } from "./repo.js";
 import { emptyIntake, TriggerConditionSchema, type ExecutionRecord, type GraphEdge, type Intake, type KillConditionRecord, type TakeRecord } from "./types.js";
 
@@ -24,6 +25,7 @@ const IntakeSchema = z.object({
   clarifications: z.array(z.string()).default([]),
   approval: z.enum(["none", "awaiting_approval", "approved"]).default("none"),
   rejectedReason: z.string().optional(),
+  skeptic: SkepticStateSchema.optional(),
 });
 
 const intakeKey = (takeId: string) => `api:intake:${takeId}`;

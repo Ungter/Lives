@@ -124,6 +124,8 @@ export const EnvSchema = z.object({
     SKEPTIC_ENABLED: flagOn,
     SKEPTIC_FADE: flag,
     SKEPTIC_HCS_TOPIC_ID: optional(HederaIdSchema),
+    /** N6: ERC-8004 agent id the Skeptic's paper fades are attributed to (registered by the identity module, lane X). */
+    SKEPTIC_IDENTITY: optional(z.string().min(1)),
     X_BEARER_TOKEN: optional(z.string().min(1)),
     X_BOT_USER_ID: optional(z.string().min(1)),
     X_CLIENT_ID: optional(z.string().min(1)),
