@@ -25,6 +25,7 @@ import {
   type SpendRecord,
 } from "../shared/schemas.js";
 import { evaluateStockAccess, type StockGate } from "../stocks/gate.js";
+import { evaluateBridgeCall, type BridgePolicy } from "../venues/bridges/policy.js";
 import { decodeCalldata, normAddress, type DecodedCall } from "./abis.js";
 import { ACTION_MIN_DIAL, RISK_REDUCING_ACTIONS, VENUE_MIN_DIAL, compileProfileToPolicy } from "./params.js";
 import { DAY_MS, createDbSpendStore, createMemorySpendStore, type SpendStore } from "./spend.js";
@@ -64,6 +65,8 @@ export interface PolicyEngineDeps {
   x402Origins?: readonly string[];
   /** Tokenized-stock gate (N2): without it every stock asset is denied (fail closed). */
   stocks?: StockGate;
+  /** Bridge rules (N10): destination recipients must be ours, destinations and amounts capped. Without it every decoded bridge send is denied (fail closed). */
+  bridges?: BridgePolicy;
   logger?: Logger;
 }
 
@@ -445,6 +448,9 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
     if (stage === "postCore") checkTargets(v, ctx, decoded);
 
     const { usd, unpriced } = await assessUsd(ctx, decoded);
+    if (stage === "postCore" && decoded?.bridge) {
+      for (const r of evaluateBridgeCall(decoded.bridge, deps.bridges, { usd, network })) block(v, r.rule, r.message);
+    }
     if (unpriced && mutating && !effectivelyReducing) {
       block(v, "usd_unavailable", "the USD value of this action could not be determined (no fresh oracle price); refusing");
     }
