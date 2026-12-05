@@ -212,11 +212,13 @@ export interface StepInit {
   preconditions?: Array<Precondition | undefined>;
   compensation: PlanStep["compensation"];
   usdValue?: number;
+  /** Overrides the adapter's execution kind (bridge-in through LayerZero / CCIP / Axelar is an async intent on an EVM-kind adapter). */
+  kind?: "evm" | "asyncIntent";
 }
 
 export function makeStep(ctx: PlanCtx, init: StepInit): PlanStep {
   const id = init.legId ? `${init.legId}.${init.name}` : init.name;
-  const kind = stepKindOf(init.adapter);
+  const kind = init.kind ?? stepKindOf(init.adapter);
   return PlanStepSchema.parse({
     id,
     kind,

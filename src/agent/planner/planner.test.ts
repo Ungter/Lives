@@ -678,6 +678,21 @@ describe("planBasket on mainnet", () => {
     await expect(planBasket(input, { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock })).rejects.toThrow(/bridge-in needs SODAX/);
   });
 
+  it("bridge in through LayerZero / CCIP / Axelar is an explicit request and must deliver the funding asset (SODAX stays the default)", async () => {
+    const w = mainnetWorld([weights([["spot:HBAR", 0.4]]), weights([["spot:HBAR", 0.4]]), weights([["spot:HBAR", 0.4]])]);
+    const base = inputFor("mainnet", 0, [{ factor: "HBAR", sign: 1, assets: ["HBAR"] }], {}, 200);
+    const deps = { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock };
+    const sender = "0x1111111111111111111111111111111111111111";
+    // USDT0 is not the USDC funding asset: planning refuses instead of silently swapping or mis-sizing.
+    await expect(planBasket({ ...base, bridgeIn: { chain: "ethereum", token: "0xdAC17F958D2ee523a2206206994597C13D831ec7", symbol: "USDT0", decimals: 6, via: "layerzero", sender } }, deps)).rejects.toThrow(
+      /delivers USDT0, but the take is funded in USDC/,
+    );
+    // CCIP has no bridge-in at all: the adapter does not offer the action.
+    await expect(planBasket({ ...base, bridgeIn: { chain: "ethereum", token: "0x", symbol: "USDC", via: "ccip", sender } }, deps)).rejects.toThrow(/bridge-in needs ccip/);
+    // the source wallet is required for a transaction the user signs on the other chain
+    await expect(planBasket({ ...base, bridgeIn: { chain: "ethereum", token: "0x", symbol: "USDC", via: "axelar" } }, deps)).rejects.toThrow(/needs bridgeIn\.sender/);
+  });
+
   it("lending (SODAX money market) is the lender on mainnet where Bonzo is paused", async () => {
     const w = mainnetWorld([weights([["lendingYield:HBAR", 0.3]])]);
     const r = await planBasket(inputFor("mainnet", 2, [{ factor: "HBAR", sign: 1, assets: ["HBAR"] }]), { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock });

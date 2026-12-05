@@ -6,6 +6,7 @@ import { searchCatalog } from "../catalog/index.js";
 import { createHederaClient } from "../lib/hedera.js";
 import { operatorFor } from "../config/env.js";
 import { createHakHooks } from "../policy/index.js";
+import { withBridgeAssets } from "../venues/bridges/index.js";
 import type { ToolPhase } from "../shared/schemas.js";
 import { createLivingTakesPlugin, type ToolDeps } from "../tools/index.js";
 import type { Runtime } from "./runtime.js";
@@ -26,7 +27,8 @@ export function createToolDeps(rt: Runtime, options: Pick<ToolkitOptions, "getTa
     venues: rt.venues,
     executor: rt.executor,
     account: rt.account,
-    catalog: rt.catalog,
+    // Bridge-only tokens (USDT0, FRNT, ...) must resolve for the bridge tools' USD valuation; the planner and search keep the plain catalog.
+    catalog: withBridgeAssets(rt.catalog),
     searchCatalog: (query, limit) => searchCatalog(rt.network, query, limit),
     prices: rt.prices,
     mirror: rt.mirror,

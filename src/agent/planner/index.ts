@@ -50,7 +50,18 @@ export interface PlanBasketExtras {
   /** Catalog asset the take is funded in. Default USDC. */
   fundingAsset?: string;
   /** SODAX bridge-in: funds arrive from another chain as an asyncIntent step that every leg waits for. Mainnet only. */
-  bridgeIn?: { chain: string; token: string; symbol?: string; decimals?: number };
+  bridgeIn?: {
+    chain: string;
+    token: string;
+    symbol?: string;
+    decimals?: number;
+    /**
+     * Explicit request for another bridge (N10): LayerZero, CCIP or Axelar. SODAX stays the default. Those bridges carry their own tokens (USDT0, SAUCE, ...),
+     * so the take must be funded in the token they deliver (`symbol`); otherwise planning refuses. `sender` is the funding wallet on the source chain.
+     */
+    via?: "sodax" | "layerzero" | "ccip" | "axelar";
+    sender?: string;
+  };
 }
 
 export interface PlanDiagnostics {
@@ -233,24 +244,34 @@ export async function planBasket(input: PlanBasketInput & PlanBasketExtras, deps
   const bridgeSteps: PlanStep[] = [];
   const entryDeps: string[] = [];
   if (input.bridgeIn) {
-    const sodax = adapterOf(ctx, "sodax");
-    if (!sodax || !sodax.actions.includes("bridgeIn")) throw new PlanningError(`bridge-in needs SODAX, which is not available on ${parsed.network}`);
-    if (fundingAsset !== "USDC") throw new PlanningError("bridge-in funds the take in USDC");
+    const via = input.bridgeIn.via && input.bridgeIn.via !== "sodax" ? input.bridgeIn.via : undefined;
+    const sodax = adapterOf(ctx, via ?? "sodax");
+    if (!sodax || !sodax.actions.includes("bridgeIn")) throw new PlanningError(`bridge-in needs ${via ?? "SODAX"}, which is not available on ${parsed.network}${via ? " (or does not support bridge-in)" : ""}`);
+    if (via) {
+      if ((input.bridgeIn.symbol ?? "").toUpperCase() !== fundingAsset.toUpperCase()) {
+        throw new PlanningError(`bridge-in via ${via} delivers ${input.bridgeIn.symbol ?? "its own token"}, but the take is funded in ${fundingAsset}; use SODAX (USDC) or fund the take in the bridged token`);
+      }
+      if (!input.bridgeIn.sender) throw new PlanningError(`bridge-in via ${via} needs bridgeIn.sender: the funding wallet address on ${input.bridgeIn.chain}`);
+    } else if (fundingAsset !== "USDC") throw new PlanningError("bridge-in funds the take in USDC");
     const decimals = input.bridgeIn.decimals ?? 6;
     const totalUsd = chosen.reduce((s, e) => s + (weightOf.get(e.cand.id) ?? 0) * parsed.amountUsd, 0);
     const remoteUnits = BigInt(Math.floor(totalUsd * 10 ** decimals));
     const bridge = await quoteWith(ctx, sodax, {
       action: "bridgeIn",
-      assetIn: "USDC",
-      assetOut: "USDC",
+      assetIn: via ? fundingAsset : "USDC",
+      assetOut: via ? fundingAsset : "USDC",
       amountIn: remoteUnits.toString(),
-      params: { srcChain: input.bridgeIn.chain, srcToken: input.bridgeIn.token, remoteDecimals: decimals, remoteSymbol: input.bridgeIn.symbol ?? "USDC" },
+      params: via
+        ? { srcChain: input.bridgeIn.chain }
+        : { srcChain: input.bridgeIn.chain, srcToken: input.bridgeIn.token, remoteDecimals: decimals, remoteSymbol: input.bridgeIn.symbol ?? "USDC" },
     });
     const step = makeStep(ctx, {
       name: "bridge-in",
       adapter: sodax,
       action: "bridgeIn",
-      params: toJson({ ...quoteParams(bridge), srcChain: input.bridgeIn.chain, srcToken: input.bridgeIn.token }),
+      // LayerZero / CCIP / Axelar bridge-in is a transaction on the source chain, signed by the user's wallet there: an async intent, never an EVM step on Hedera.
+      ...(via ? { kind: "asyncIntent" as const } : {}),
+      params: toJson({ ...quoteParams(bridge), srcChain: input.bridgeIn.chain, srcToken: input.bridgeIn.token, ...(via && input.bridgeIn.sender ? { sender: input.bridgeIn.sender } : {}) }),
       preconditions: [
         { kind: "custom", description: `the funding wallet on ${input.bridgeIn.chain} holds ${remoteUnits} base units of the source token`, params: { chain: input.bridgeIn.chain, token: input.bridgeIn.token, amount: remoteUnits.toString() } },
       ],

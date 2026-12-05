@@ -24,6 +24,7 @@ import type { FlashPort } from "../tools/index.js";
 import { createBonzoAdapter } from "../tools/index.js";
 import { createSodaxStockQuoter, stockFeedIds, stockGateFromEnv, withStockPrices } from "../stocks/index.js";
 import { endpointOrigins, parseEndpoints } from "../x402/news.js";
+import { bridgeContracts, bridgePolicyFromEnv, createBridgeDecoders, withBridgeAssets } from "../venues/bridges/index.js";
 import { getVenueAdapters, saucerSwapAddresses, STADER_MAINNET } from "../venues/index.js";
 import { createChainlinkPriceSource, createFallbackPriceSource, createPythPriceSource, pythOptionsFromEnv, type HealthFactorReader } from "../watcher/index.js";
 import { vaultContracts, vaultRoutingFromEnv, type VaultRouting } from "../vault/routing.js";
@@ -170,6 +171,8 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
   // TakeVault (S1): venue legs and exits go through the vault when TAKE_VAULT_<NETWORK> is set; unset changes nothing.
   const vault = vaultRoutingFromEnv(env, network, { rpc });
   if (vault) decoders.push(createTakeVaultDecoder(vault.address, saucer.whbar));
+  // Additional bridges (N10): LayerZero OFT, CCIP router and Axelar ITS sends are decoded and checked for an own-address recipient and caps.
+  decoders.push(...createBridgeDecoders(network));
   // Venue contracts the agent may call or approve (the env-derived list covers testnet tokens, Bonzo and the routers named in env).
   const venueContracts = [
     saucer.v1Router,
@@ -179,6 +182,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     ...(network === "mainnet" ? [STADER_MAINNET.stakingContractId, STADER_MAINNET.undelegationContractId, STADER_MAINNET.hbarxTokenId] : []),
     ...(flashAddress ? [flashAddress] : []),
     ...(vault ? vaultContracts(vault) : []),
+    ...bridgeContracts(network),
   ];
 
   const policy = createPolicyEngine({
@@ -186,9 +190,11 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     profile: () => getProfile(db, userId),
     db,
     prices,
-    catalog,
+    // The planner keeps the plain catalog; the policy engine also knows the bridge-only tokens (USDT0, FRNT, ...) so a bridge send is checkable.
+    catalog: withBridgeAssets(catalog),
     clock: options.clock,
     hcs,
+    bridges: bridgePolicyFromEnv(env, account),
     allowedContracts: allowedContractsFromEnv(env, network, venueContracts),
     // x402 data purchases (N4): env caps on top of the profile's, and only the configured paid endpoints may be paid.
     x402Caps: { perRequestUsd: env.X402_MAX_PER_REQUEST_USD, perTakeUsd: env.X402_TAKE_BUDGET_USD, perDayUsd: env.X402_DAILY_CAP_USD },
@@ -226,7 +232,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     rpc,
     events,
     prices,
-    catalog,
+    catalog: withBridgeAssets(catalog),
     ...(account ? { account } : {}),
     ...(sender ? { sender } : {}),
     ...(vault ? { vault } : {}),

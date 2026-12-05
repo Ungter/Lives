@@ -119,7 +119,7 @@ describe.skipIf(!db)("runtime wiring and evidence agent (postgres)", () => {
     expect(rt.network).toBe("testnet");
     expect(rt.venues.map((v) => v.id)).toEqual(expect.arrayContaining(["saucerswap_v1", "saucerswap_v2", "bonzo"]));
     expect(rt.account).toMatch(/^0x[0-9a-fA-F]{40}$/);
-    expect(rt.decoders).toHaveLength(3); // stader + SaucerSwap position manager + flash executor (FLASH_EXECUTOR_TESTNET set)
+    expect(rt.decoders).toHaveLength(6); // stader + SaucerSwap position manager + flash executor (FLASH_EXECUTOR_TESTNET set) + LayerZero/CCIP/Axelar bridges (N10)
     expect(rt.flash).toBeDefined();
     expect(rt.flashDeps?.executorAddress).toBe("0.0.7777777");
     expect(await rt.policy.currentParams()).toBeDefined();
