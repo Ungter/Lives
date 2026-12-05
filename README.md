@@ -46,6 +46,8 @@ Should-have tier: **S5** nightly memory consolidation (`src/memory/consolidate.t
 
 **N9** Saved macro skills (`src/skills`, table `skills` kind `macro`, migration 023): a successful take (`POST /skills/macros {takeId, name}`) or an explicit step list becomes a parameterized macro (amounts, allowlisted assets, slippage; venue and action are fixed per step). `POST /skills/macros/:id/run`, the `run_macro_tool`/`list_macros_tool` tools and `npm run skills -- list | save --take <id> | run <id> --dry` expand it to a plan with fresh idempotency keys and run it through the executor, so the policy engine gates every step and a deny at step k compensates steps 1..k-1. `SKILL_SAVED` is published on the agent topic (dry-run until `LIVE_TX=1`). Known gaps: no UI; macro takes have no `legs` rows to exit through (only saga compensation); the PROPOSAL example (wrap, stake HBARX, LP) needs Stader, so it is mainnet-only.
 
+**S1** TakeVault (`contracts/src/TakeVault.sol`, adapters for SaucerSwap V1/V2, Stader and Bonzo, `src/vault`, `npm run demo:vault`): on-chain per-token per-tx and per-day caps, an adapter allowlist, balance-delta checks after every adapter call and exits only through routes committed at `openTake` with `minOut` computed on-chain from Chainlink feeds; two-step ownership, owner pause that never blocks `withdraw`/`revokeOperator`. The six invariants of PROPOSAL 6.7 are proved with Halmos on the real contract and fuzzed with Foundry invariant tests (`contracts/README.md`). With `TAKE_VAULT_<NETWORK>` set, `executePlan` opens the take with its exit routes, venue legs go through `vault.execute` and exits through `vault.exit`; unset, nothing changes. Known gaps: never deployed (`script/DeployTakeVault.s.sol` is written, not executed), no audit yet, feeds only exist for the tokens the owner sets, SODAX legs stay on the operator account.
+
 "Dry-run only" means: simulated against the mirror node, logged, never sent. "Needs a live testnet step" means an operator action is
 required before it can run for real (listed in [Going live](#going-live-testnet)).
 
@@ -281,7 +283,7 @@ None of this has been done; each item needs an operator.
   wallet-bound gateway is injected; the default gateway has none), everything else is watched by the trigger loop. A filled limit order
   marks the take `open` but the executor ledger does not reconcile the fill (no execution rows); the SDK hash `getStatus` keys on for
   limit orders is a [verify] item.
-- **Not built (Should/Could tiers):** on-chain rule modules and the take vault, ERC-8004, Polymarket, Supra (x402 data purchases: see N4; untested against a real facilitator). Capabilities marked `[verify]` in PROPOSAL §11 (Stader testnet, HLiquity, ERC-8004) are `false` in `src/config/networks.ts`.
+- **Not built (Should/Could tiers):** on-chain rule modules (the take vault is built: S1), ERC-8004, Polymarket, Supra (x402 data purchases: see N4; untested against a real facilitator). Capabilities marked `[verify]` in PROPOSAL §11 (Stader testnet, HLiquity, ERC-8004) are `false` in `src/config/networks.ts`.
 - **`web/`** pins TypeScript 5.9 (Next compatibility); the root uses TypeScript 7.
 - **[verify] markers in code:** Bonzo reserve list on testnet, SaucerSwap fee tier 1500 tick spacing, SODAX bridge fee and money-market rates,
   Stader contract IDs (plugin defaults confirmed by a live `isStakePaused()` read).
