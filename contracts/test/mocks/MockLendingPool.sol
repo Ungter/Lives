@@ -7,6 +7,21 @@ import {ILendingPool} from "../../src/interfaces/ILendingPool.sol";
 import {MockERC20} from "./MockERC20.sol";
 import {MockOracle} from "./MockOracle.sol";
 
+/// @notice Read-only stand-in for a variable debt token: `balanceOf(user)` is the pool's variable debt of `user` in `asset`.
+contract MockVariableDebtToken {
+    MockLendingPool internal immutable pool;
+    address internal immutable asset;
+
+    constructor(MockLendingPool pool_, address asset_) {
+        pool = pool_;
+        asset = asset_;
+    }
+
+    function balanceOf(address user) external view returns (uint256) {
+        return pool.debtOf(asset, user);
+    }
+}
+
 /// @notice Aave v2 LendingPool stand-in with real accounting over a mock oracle: variable debt only, aTokens are MockERC20,
 ///         credit delegation is on the pool (`approveDelegation`) instead of the debt token. Flash loans charge
 ///         FLASHLOAN_PREMIUM_TOTAL bps rounded DOWN (as Aave v2 does) and pull amount + premium from the receiver.
@@ -22,6 +37,7 @@ contract MockLendingPool {
     MockOracle public immutable oracle;
     uint256 public FLASHLOAN_PREMIUM_TOTAL = 9;
     address[] internal _list;
+    mapping(address => address) public debtTokens; // asset => read-only variable debt token
     mapping(address => Reserve) public reserves;
     mapping(address => mapping(address => uint256)) public debtOf; // asset => user => variable debt
     mapping(address => mapping(address => mapping(address => uint256))) public borrowAllowance; // user => delegatee => asset
@@ -36,6 +52,7 @@ contract MockLendingPool {
         uint8 dec = MockERC20(asset).decimals();
         aToken = address(new MockERC20("aToken", "a", dec));
         reserves[asset] = Reserve(aToken, ltv, threshold, bonus, dec);
+        debtTokens[asset] = address(new MockVariableDebtToken(this, asset));
         _list.push(asset);
     }
 
@@ -56,6 +73,7 @@ contract MockLendingPool {
 
     function getReserveData(address asset) external view returns (ILendingPool.ReserveData memory data) {
         data.aTokenAddress = reserves[asset].aToken;
+        data.variableDebtTokenAddress = debtTokens[asset];
     }
 
     function getUserAccountData(address user)

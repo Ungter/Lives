@@ -81,6 +81,7 @@ contract SpyVault {
     address public lastCaller;
     uint256 public otherCalls;
     bytes4 public lastOtherSelector;
+    bytes public lastOtherData;
 
     function setNav(uint8 status, uint256 entryValue, bool entryComplete, uint256 value, bool complete) external {
         nav = Nav(status, entryValue, entryComplete, value, complete);
@@ -104,5 +105,6 @@ contract SpyVault {
     fallback() external payable {
         otherCalls++;
         lastOtherSelector = msg.sig;
+        lastOtherData = msg.data;
     }
 }
