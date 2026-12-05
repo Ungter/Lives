@@ -8,7 +8,8 @@ type Variant = { contract: string; expect: "pass" | "fail"; defect: string };
 interface StrengthCheck {
   VARIANTS: Variant[];
   parseHalmos(output: string): Verdict[];
-  judge(variant: Variant, results: Verdict[], exitCode: number): { ok: boolean; message: string };
+  judge(variant: Variant, results: Verdict[], exitCode: number, expectedTests?: string[]): { ok: boolean; message: string };
+  expectedProperties(): string[];
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -28,6 +29,34 @@ describe("strength-check runner", () => {
       { verdict: "PASS", test: "checkBroken_b" },
       { verdict: "TIMEOUT", test: "checkBroken_c" },
     ]);
+  });
+
+  it("parses verdict lines that the terminal width wrapped", () => {
+    const output = [
+      "[PASS] checkBroken_priceCross_strict(int256,uint256,uint256,bool) (paths: 3, time: 0.1s, bounds: [])",
+      "\u001b[31m[FAIL]\u001b[0m",
+      "checkBroken_priceCross_future(uint80,int256,uint256,uint80,uint256,uint32,uint256,",
+      "bool) (paths: 9, time: 1.0s, bounds: [])",
+      "[PASS] checkBroken_priceCross_exact(uint80,int256,uint256,uint80,uint256,uint32,uint256,bool)",
+      " (paths: 9, time: 1.0s, bounds: [])",
+      "[PASS] checkBroken_priceCross_exact(uint80,int256,uint256,uint80,uint256,uint32,uint256,bool) (paths: 9)",
+    ].join("\n");
+    expect(mod.parseHalmos(output)).toEqual([
+      { verdict: "PASS", test: "checkBroken_priceCross_strict" },
+      { verdict: "FAIL", test: "checkBroken_priceCross_future" },
+      { verdict: "PASS", test: "checkBroken_priceCross_exact" },
+    ]);
+  });
+
+  it("an incomplete control (verdicts missing) is an error; a nonzero exit counts for must-fail variants", () => {
+    const control = mod.VARIANTS.find((v) => v.expect === "pass")!;
+    const broken = mod.VARIANTS.find((v) => v.expect === "fail")!;
+    const expected = ["a", "b"];
+    expect(mod.judge(control, [{ verdict: "PASS", test: "a" }], 0, expected)).toMatchObject({ ok: false });
+    expect(mod.judge(control, [{ verdict: "PASS", test: "a" }, { verdict: "PASS", test: "b" }], 0, expected)).toMatchObject({ ok: true });
+    expect(mod.judge(control, [{ verdict: "PASS", test: "a" }, { verdict: "PASS", test: "b" }], 1, expected)).toMatchObject({ ok: false });
+    expect(mod.judge(broken, [{ verdict: "PASS", test: "a" }], 1)).toMatchObject({ ok: true });
+    expect(mod.expectedProperties().length).toBe(9);
   });
 
   it("a broken module must produce a counterexample; passing everything is a verdict failure", () => {
