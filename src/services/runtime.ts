@@ -20,11 +20,12 @@ import { getProfile, saveProfile } from "../memory/index.js";
 import { allowedContractsFromEnv, createPolicyEngine, type PolicyEngineHandle } from "../policy/index.js";
 import type { Clock, Embeddings, HcsPublisher, LlmClient, PriceSource, VenueAdapter } from "../shared/ports.js";
 import type { Catalog, Network, Profile } from "../shared/schemas.js";
-import type { FlashPort } from "../tools/index.js";
+import type { FlashPort, PolymarketToolPort } from "../tools/index.js";
 import { createBonzoAdapter } from "../tools/index.js";
 import { createSodaxStockQuoter, stockFeedIds, stockGateFromEnv, withStockPrices } from "../stocks/index.js";
 import { endpointOrigins, parseEndpoints } from "../x402/news.js";
 import { bridgeContracts, bridgePolicyFromEnv, createBridgeDecoders, withBridgeAssets } from "../venues/bridges/index.js";
+import { polymarketBaseFromEnv, createPolymarketAdapter, type PolymarketBase, type PolymarketService } from "../polymarket/index.js";
 import { getVenueAdapters, saucerSwapAddresses, STADER_MAINNET } from "../venues/index.js";
 import { createChainlinkPriceSource, createFallbackPriceSource, createPythPriceSource, pythOptionsFromEnv, type HealthFactorReader } from "../watcher/index.js";
 import { vaultContracts, vaultRoutingFromEnv, type VaultRouting } from "../vault/routing.js";
@@ -53,6 +54,8 @@ export interface RuntimeOptions {
   extraAdapters?: readonly VenueAdapter[];
   /** Scheduled-transaction approvals (N7). Default: built over the pool (dry-run unless LIVE_TX=1). */
   approvals?: ApprovalService;
+  /** Polymarket base (N12): store, eligibility gate and policy rules. Default: from the env over the pool. */
+  polymarket?: PolymarketBase;
 }
 
 export interface Runtime {
@@ -74,6 +77,8 @@ export interface Runtime {
   executor: ExecutorHandle;
   /** Scheduled-transaction approvals for needs_approval steps (N7). */
   approvals: ApprovalService;
+  /** Polymarket (N12): policy rules, eligibility gate and store; `service` is attached by `buildPolymarket` (src/services/polymarket.ts). */
+  polymarket: PolymarketBase & { service?: PolymarketService; toolPort?: PolymarketToolPort };
   /** EVM address that sends and receives (the operator's ECDSA alias), when an operator key is configured. */
   account?: string;
   /** TakeVault routing when TAKE_VAULT_<NETWORK> is set (S1). */
@@ -150,12 +155,18 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
   const operator = operatorFor(env, network);
   const account = operator ? evmAddressFromPrivateKey(operator.privateKeyHex) : undefined;
 
+  const polymarket: Runtime["polymarket"] = options.polymarket ?? polymarketBaseFromEnv(env, network, db);
   const venues = getVenueAdapters(network, {
     env,
     mirror,
     rpc,
     clock: options.clock,
-    extraAdapters: [...(network === "testnet" ? [createBonzoAdapter({ env, catalog })] : []), ...(options.extraAdapters ?? [])],
+    extraAdapters: [
+      ...(network === "testnet" ? [createBonzoAdapter({ env, catalog })] : []),
+      ...(options.extraAdapters ?? []),
+      // Polymarket (N12): the plan step's executor, resolved lazily because the service is built after the runtime.
+      ...(network === "mainnet" ? [createPolymarketAdapter({ service: () => polymarket.service })] : []),
+    ],
   });
 
   const flashAddress = env.FLASH_EXECUTOR_TESTNET;
@@ -201,6 +212,8 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     x402Origins: endpointOrigins(parseEndpoints(env.X402_NEWS_ENDPOINTS)),
     // Tokenized stocks (N2): denied unless STOCKS_ENABLED=1 and the user holds a signed jurisdiction attestation.
     stocks: stockGateFromEnv(env, db),
+    // Polymarket (N12): budgets, float ceiling, minimum edge and the geoblock gate; without them every Polymarket order is denied.
+    polymarket: polymarket.policy,
     ...(account ? { allowedRecipients: [account, ...(operator ? [operator.accountId] : [])] } : {}),
     decoders,
     logger: createLogger("policy"),
@@ -280,6 +293,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     policy,
     executor,
     approvals,
+    polymarket,
     ...(account ? { account } : {}),
     ...(vault ? { vault } : {}),
     ...(flashDeps ? { flashDeps } : {}),

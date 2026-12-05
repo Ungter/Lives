@@ -34,6 +34,7 @@ export function createToolDeps(rt: Runtime, options: Pick<ToolkitOptions, "getTa
     mirror: rt.mirror,
     ...(rt.flash ? { flash: rt.flash } : {}),
     macros: createMacroPort(buildSkills(rt), rt.userId),
+    ...(rt.polymarket.toolPort ? { polymarket: rt.polymarket.toolPort } : {}),
     ...(options.getTakeId ? { getTakeId: options.getTakeId } : {}),
   };
 }

@@ -9,7 +9,8 @@ import { getProfile } from "../memory/index.js";
 import { createLogger } from "../lib/log.js";
 import { migrate } from "../db/migrate.js";
 import { startApiService } from "./api.js";
-import { createEvidenceAgent, withEvidenceSeeding } from "./agent.js";
+import { createEvidenceAgent, withEvidenceSeeding, withPolymarketExit } from "./agent.js";
+import { buildPolymarket, startPolymarketJobs } from "./polymarket.js";
 import { createCron, registerConsolidationJob } from "./cron.js";
 import { buildIdentity } from "./identity.js";
 import { createRuntime } from "./runtime.js";
@@ -32,7 +33,10 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   const rt = await createRuntime({ env });
   await migrate(rt.db);
 
+  // Polymarket legs (N12): built only when POLYMARKET_ENABLED=1 on mainnet; orders stay dry-run unless LIVE_TX=1 and a Session Key is set.
+  const poly = rt.polymarket.enabled ? buildPolymarket(rt) : undefined;
   const agent = createEvidenceAgent({
+    ...(poly ? { onConviction: (info: { takeId: string; conviction: number; tauExit: number }) => poly.service.onConviction(info) } : {}),
     db: rt.db,
     llm: rt.llm,
     hcs: rt.hcs,
@@ -50,7 +54,8 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   });
   const stops: (() => Promise<void>)[] = [];
 
-  const executor = withEvidenceSeeding(rt.executor, agent);
+  const seeded = withEvidenceSeeding(rt.executor, agent);
+  const executor = poly ? withPolymarketExit(seeded, poly.service) : seeded;
   // A resumed saga (approval resolved) seeds the evidence graph like a fresh take does.
   rt.approvals.setResumer(createApprovalResumer({ executor, logger: log.child("approvals") }));
   if (part === "api" || part === "all") {
@@ -72,6 +77,11 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     // ERC-8004 reputation (N5): one outcome record per closed take (dry run unless LIVE_TX=1; policy-gated).
     const identity = buildIdentity(rt);
     cron.registerJob({ name: "reputation-sweep", everyMs: 120_000, run: async () => void (await identity.sweep()) });
+    // Polymarket float refill / sweep / redemption jobs and the user order stream (N12).
+    if (poly) {
+      const jobs = startPolymarketJobs(rt, poly, cron);
+      stops.push(() => jobs.stop());
+    }
     cron.start();
     stops.push(() => cron.stop());
     log.info("cron up", { jobs: cron.jobs() });
