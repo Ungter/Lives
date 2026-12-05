@@ -35,6 +35,7 @@
     "approvals": "tsx src/approvals/cli.ts",
     "identity": "tsx src/identity/cli.ts",
     "bridges": "tsx src/venues/bridges/cli.ts",
+    "poly": "tsx src/polymarket/cli.ts",
     "demo:dry": "tsx scripts/demo/dry-run.ts",
     "demo:fork": "tsx scripts/demo/m11-fork.ts",
     "demo:vault": "tsx scripts/demo/vault-fork.ts",
