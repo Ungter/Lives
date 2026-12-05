@@ -18,16 +18,18 @@ import {
 const C = CORE_TOOL_NAMES;
 
 const intake = [T.catalogSearch, T.getQuote, T.getPrice, C.exchangeRate];
-const plan = [T.getQuote, T.getPrice, C.exchangeRate, T.getLiquidity, T.simulateTx, C.hbarBalance, C.tokenBalances, C.contractInfo, T.listMacros];
+const plan = [T.getQuote, T.getPrice, C.exchangeRate, T.getLiquidity, T.simulateTx, C.hbarBalance, C.tokenBalances, C.contractInfo, T.listMacros, T.bridgeStatus];
 const executeCommon = [
   C.hbarBalance, C.tokenBalances, C.transactionRecord, T.saucerswapSwap, T.saucerswapAddLiquidity, T.saucerswapRemoveLiquidity,
   C.transferHbar, C.transferToken, C.associateToken, C.submitTopicMessage, T.vaultExit, T.runMacro,
+  // additional bridges (N10) exist on both networks: LayerZero, CCIP and Axelar are deployed on Hedera mainnet and testnet
+  T.layerzeroBridge, T.ccipBridge, T.axelarBridge, T.bridgeStatus,
 ];
 const bonzoTools = [T.bonzoSupply, T.bonzoWithdraw, T.bonzoBorrow, T.bonzoRepay, T.flashStrategy];
 const mainnetTools = [T.staderStake, T.staderUnstake, T.sodaxSwapIntent, T.sodaxBridgeIntent];
 const monitorCommon = [
   T.getQuote, T.getPrice, C.exchangeRate, T.getLiquidity, C.hbarBalance, C.tokenBalances, C.transactionRecord, C.topicMessages,
-  C.contractInfo, T.saucerswapRemoveLiquidity, T.vaultTrim, T.vaultExit,
+  C.contractInfo, T.saucerswapRemoveLiquidity, T.vaultTrim, T.vaultExit, T.bridgeStatus,
 ];
 const factory = [T.factoryGenerateRule, T.factoryVerifyRule, T.factoryDeployRule];
 

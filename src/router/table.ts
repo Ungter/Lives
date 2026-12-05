@@ -59,6 +59,10 @@ export const TOOL_NAMES = {
   factoryDeployRule: "factory_deploy_rule_tool",
   listMacros: "list_macros_tool",
   runMacro: "run_macro_tool",
+  layerzeroBridge: "layerzero_bridge_tool",
+  ccipBridge: "ccip_bridge_tool",
+  axelarBridge: "axelar_bridge_tool",
+  bridgeStatus: "bridge_status_tool",
 } as const;
 
 const C = CORE_TOOL_NAMES;
@@ -102,6 +106,11 @@ const SPECS: readonly ToolSpec[] = [
   // macro skills (N9): listing is read-only; running goes through the executor, which gates every expanded step with the policy engine
   { name: T.listMacros, description: "List the user's saved macro skills and their parameters.", phases: ["plan"], readOnly: READ },
   { name: T.runMacro, description: "Run a saved macro skill; every step still passes the policy engine.", phases: ["execute"], readOnly: WRITE },
+  // additional bridges (N10): explicit bridge requests only; tracking is read-only and works after the send
+  { name: T.layerzeroBridge, description: "Bridge a token out of Hedera with LayerZero (OFT) to an address we own on the destination chain.", phases: ["execute"], readOnly: WRITE, venue: "layerzero" },
+  { name: T.ccipBridge, description: "Bridge a token out of Hedera with Chainlink CCIP to an address we own on the destination chain.", phases: ["execute"], readOnly: WRITE, venue: "ccip" },
+  { name: T.axelarBridge, description: "Bridge a token out of Hedera with Axelar ITS to an address we own on the destination chain.", phases: ["execute"], readOnly: WRITE, venue: "axelar" },
+  { name: T.bridgeStatus, description: "Status of a LayerZero, CCIP or Axelar bridge message by transaction hash or message ID.", phases: ["plan", "execute", "monitor"], readOnly: READ },
   // factory
   { name: T.factoryGenerateRule, description: "Generate a rule module from a kill condition.", phases: ["factory"], readOnly: WRITE },
   { name: T.factoryVerifyRule, description: "Run Halmos and static analysis on a generated rule module.", phases: ["factory"], readOnly: READ },

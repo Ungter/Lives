@@ -10,6 +10,7 @@ import {
   type Quote,
   type VenueId,
 } from "../shared/schemas.js";
+import { isBridgeAdapter } from "../venues/bridges/index.js";
 import { ToolInputError, TOOL_NAMES, type ToolOutput } from "./common.js";
 import type { ToolDeps } from "./types.js";
 
@@ -193,5 +194,33 @@ export class SimulateTxTool extends ReadOnlyTool {
     return sim.ok
       ? { raw: { ok: true, venue: adapter.id, gasEstimate: sim.gasEstimate?.toString() ?? null, quote }, humanMessage: `Simulation ok on ${adapter.id}: about ${sim.gasEstimate?.toString() ?? "?"} gas.` }
       : { raw: { ok: false, venue: adapter.id, error: sim.error, detail: sim.detail ?? null }, humanMessage: `Simulation failed on ${adapter.id}: ${sim.error}${sim.detail ? ` (${sim.detail})` : ""}` };
+  }
+}
+
+const BridgeStatusParams = z.object({
+  protocol: z.enum(["layerzero", "ccip", "axelar"]),
+  txHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional().describe("source transaction hash of the bridge send"),
+  messageId: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional().describe("CCIP message id or LayerZero guid"),
+});
+
+/** Status of a LayerZero / CCIP / Axelar message through the bridge's public API (N10). Read-only; indexing may lag the send by a few minutes. */
+export class BridgeStatusTool extends ReadOnlyTool {
+  method = TOOL_NAMES.bridgeStatus;
+  name = "Bridge status";
+  description = "Delivery status of a LayerZero, CCIP or Axelar bridge message by source transaction hash or message id. Read-only.";
+  parameters = BridgeStatusParams;
+  constructor(private readonly deps: ToolDeps) {
+    super();
+  }
+  async normalizeParams(params: z.infer<typeof BridgeStatusParams>) {
+    const p = BridgeStatusParams.parse(params);
+    if (!p.txHash && !p.messageId) throw new ToolInputError("pass txHash or messageId");
+    return p;
+  }
+  async coreAction(n: z.infer<typeof BridgeStatusParams>): Promise<ToolOutput> {
+    const adapter = this.deps.venues.find((v) => v.id === n.protocol && isBridgeAdapter(v));
+    if (!adapter || !isBridgeAdapter(adapter)) throw new ToolInputError(`${n.protocol} is not available on ${this.deps.network}`);
+    const status = await adapter.track({ ...(n.txHash ? { txHash: n.txHash } : {}), ...(n.messageId ? { messageId: n.messageId } : {}) }, this.deps.network);
+    return { raw: { ...status }, humanMessage: `${status.protocol}: ${status.state} (${status.stage})${status.detail ? ` - ${status.detail}` : ""}${status.url ? ` ${status.url}` : ""}` };
   }
 }

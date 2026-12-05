@@ -4,15 +4,16 @@ import type { Context, Plugin, Tool } from "@hashgraph/hedera-agent-kit";
 import { TOOL_NAMES, toolAvailable, toolsForPhase } from "../router/index.js";
 import type { Network, ToolPhase } from "../shared/schemas.js";
 import { ACTION_SPECS, VenueActionTool, createActionTools } from "./action-tools.js";
-import { CatalogSearchTool, GetLiquidityTool, GetPriceTool, GetQuoteTool, SimulateTxTool, searchAssets } from "./query-tools.js";
+import { BridgeStatusTool, CatalogSearchTool, GetLiquidityTool, GetPriceTool, GetQuoteTool, SimulateTxTool, searchAssets } from "./query-tools.js";
 import { FlashStrategyTool, VaultExitTool, VaultTrimTool } from "./special-tools.js";
 import type { ToolDeps } from "./types.js";
+import { isBridgeAdapter } from "../venues/bridges/index.js";
 import { ListMacrosTool, RunMacroTool } from "./macro-tools.js";
 
 export type { ToolDeps, FlashPort, MacroPort } from "./types.js";
 export { ListMacrosTool, RunMacroTool } from "./macro-tools.js";
 export { VenueActionTool, ACTION_SPECS, createActionTools } from "./action-tools.js";
-export { CatalogSearchTool, GetLiquidityTool, GetPriceTool, GetQuoteTool, SimulateTxTool, searchAssets } from "./query-tools.js";
+export { BridgeStatusTool, CatalogSearchTool, GetLiquidityTool, GetPriceTool, GetQuoteTool, SimulateTxTool, searchAssets } from "./query-tools.js";
 export { FlashStrategyTool, VaultExitTool, VaultTrimTool } from "./special-tools.js";
 export { ToolInputError, pickAdapter } from "./common.js";
 export { createBonzoAdapter, type BonzoAdapterDeps } from "./bonzo.js";
@@ -26,6 +27,7 @@ export function createTools(deps: ToolDeps): Tool[] {
     new GetLiquidityTool(deps),
     new SimulateTxTool(deps),
     ...createActionTools(deps),
+    new BridgeStatusTool(deps),
     new VaultExitTool(deps),
     new VaultTrimTool(deps),
     new FlashStrategyTool(deps),
@@ -37,6 +39,7 @@ export function createTools(deps: ToolDeps): Tool[] {
     if (t.method === TOOL_NAMES.getPrice && !deps.prices) return false;
     if (t.method === TOOL_NAMES.simulateTx && !deps.mirror) return false;
     if (t.method === TOOL_NAMES.flashStrategy && !deps.flash) return false;
+    if (t.method === TOOL_NAMES.bridgeStatus && !deps.venues.some(isBridgeAdapter)) return false;
     if (t.method === TOOL_NAMES.vaultTrim && !deps.executor.trimTake) return false;
     if ((t.method === TOOL_NAMES.listMacros || t.method === TOOL_NAMES.runMacro) && !deps.macros) return false;
     if (t instanceof VenueActionTool) {

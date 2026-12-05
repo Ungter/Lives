@@ -25,6 +25,7 @@ export const ActionParamsSchema = z.object({
   assetOut: AssetIdSchema.optional().describe("catalog asset key that is received"),
   amountIn: AmountSchema.describe("amount of assetIn in base units (integer string)"),
   slippageBps: z.number().int().min(0).max(10_000).optional(),
+  dstChain: z.string().min(1).max(32).optional().describe("destination chain key for a bridge (ethereum, base, ...); the recipient is always our own address"),
   requestId: z.string().max(64).optional().describe("pass a new value to deliberately repeat an identical action"),
 });
 export type ActionParams = z.infer<typeof ActionParamsSchema>;
@@ -37,6 +38,8 @@ export interface NormalisedAction {
   assetOut?: string;
   amountIn: string;
   slippageBps: number;
+  /** Bridge tools: destination chain key. */
+  dstChain?: string;
   /** Computed here from the oracle; undefined when no fresh price exists (the policy then refuses). */
   usdValue?: number;
   requestId?: string;
@@ -86,6 +89,7 @@ export class VenueActionTool extends BaseTransactionTool {
       assetOut: parsed.assetOut,
       amountIn: parsed.amountIn,
       slippageBps: parsed.slippageBps ?? this.deps.defaultSlippageBps ?? 50,
+      ...(parsed.dstChain ? { dstChain: parsed.dstChain } : {}),
       usdValue: await usdOf(this.deps, parsed.assetIn, parsed.amountIn),
       requestId: parsed.requestId,
     };
@@ -100,10 +104,11 @@ export class VenueActionTool extends BaseTransactionTool {
       assetOut: n.assetOut,
       amountIn: n.amountIn,
       slippageBps: n.slippageBps,
+      ...(n.dstChain ? { params: { dstChain: n.dstChain } } : {}),
     });
     let tx: TxRequest | undefined;
     if (adapter.executionKind === "evm") {
-      tx = await adapter.buildTx({ network: this.deps.network, action: n.action, account: this.deps.account as `0x${string}`, quote });
+      tx = await adapter.buildTx({ network: this.deps.network, action: n.action, account: this.deps.account as `0x${string}`, quote, ...(n.dstChain ? { params: { dstChain: n.dstChain } } : {}) });
     }
     const stepId = stepIdFor(this.method, { n: { ...n, usdValue: undefined, takeId: undefined }, takeId: n.takeId });
     const step: PlanStep = {
@@ -153,6 +158,9 @@ export const ACTION_SPECS: readonly ActionSpec[] = [
   { method: TOOL_NAMES.staderUnstake, name: "Stader unstake", description: "Unstake HBARX with Stader (risk-reducing).", action: "unstake", venues: ["stader"] },
   { method: TOOL_NAMES.sodaxSwapIntent, name: "SODAX swap intent", description: "Submit a SODAX swap intent (settles asynchronously, never atomic with Hedera steps).", action: "swap", venues: ["sodax"] },
   { method: TOOL_NAMES.sodaxBridgeIntent, name: "SODAX bridge intent", description: "Submit a SODAX bridge intent (settles asynchronously).", action: "bridge", venues: ["sodax"] },
+  { method: TOOL_NAMES.layerzeroBridge, name: "LayerZero bridge", description: "Bridge a token out of Hedera with LayerZero (OFT, e.g. USDT0) to our own address on dstChain. Asynchronous; track it with bridge_status_tool.", action: "bridge", venues: ["layerzero"] },
+  { method: TOOL_NAMES.ccipBridge, name: "CCIP bridge", description: "Bridge a token out of Hedera with Chainlink CCIP to our own address on dstChain. Asynchronous; track it with bridge_status_tool.", action: "bridge", venues: ["ccip"] },
+  { method: TOOL_NAMES.axelarBridge, name: "Axelar bridge", description: "Bridge a token out of Hedera with Axelar ITS (SAUCE, HBARX, ...) to our own address on dstChain. Asynchronous; track it with bridge_status_tool.", action: "bridge", venues: ["axelar"] },
   { method: TOOL_NAMES.bonzoSupply, name: "Bonzo supply", description: "Supply an asset to Bonzo Lend.", action: "supply", venues: ["bonzo"] },
   { method: TOOL_NAMES.bonzoWithdraw, name: "Bonzo withdraw", description: "Withdraw a supplied asset from Bonzo Lend (risk-reducing).", action: "withdraw", venues: ["bonzo"] },
   { method: TOOL_NAMES.bonzoBorrow, name: "Bonzo borrow", description: "Borrow an asset from Bonzo Lend. Needs risk dial 3.", action: "borrow", venues: ["bonzo"] },
