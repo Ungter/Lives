@@ -171,7 +171,8 @@ export function createTakeVaultDecoder(vault: string, nativeToken?: string): Cal
         call.riskReducing = true;
         return call;
       case "registerRule":
-        call.contracts.push(lower(args[1]));
+        // The module is NOT put on the contract allowlist: clones are created per take (a new address each time), and the vault itself
+        // authorizes the code on-chain (`ruleTemplateApproved[extcodehash]`, set by the owner) and only lets the module call `exit`.
         return call;
       case "associate":
         call.tokens.push(lower(args[0]));

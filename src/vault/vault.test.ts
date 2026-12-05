@@ -419,7 +419,8 @@ describe("policy decoder", () => {
     expect(open?.tokens).toEqual([whbar.toLowerCase(), usdc.toLowerCase()]);
     expect(open?.amountsIn).toEqual([]);
     expect(decoder(VAULT, encodeExit(TAKE, 1))?.riskReducing).toBe(true);
-    expect(decoder(VAULT, encodeRegisterRule(TAKE, V2))?.contracts).toEqual([V2.toLowerCase()]);
+    // a rule module is authorized by the owner's code-hash approval on the vault, not by the contract allowlist (clones are new addresses)
+    expect(decoder(VAULT, encodeRegisterRule(TAKE, V2))).toMatchObject({ functionName: "registerRule", contracts: [], riskReducing: false });
     for (const admin of [encodeWithdraw(usdc, 1n), encodeSetLimits(usdc, 1n, 2n), encodeSetAdapter(V1, true), encodeSetOperator(V1), encodeSetPaused(true)]) {
       expect(decoder(VAULT, admin)).toBeUndefined();
     }

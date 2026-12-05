@@ -74,6 +74,17 @@ abstract contract RuleNodes {
     }
 }
 
+/// @notice Exposes the factory's EIP-1167 code builders so a test can pin them to known bytes.
+contract CloneCodeHarness is RuleModuleFactory {
+    function runtimeCodeOf(address impl) external pure returns (bytes memory) {
+        return _runtimeCode(impl);
+    }
+
+    function creationCodeOf(address impl) external pure returns (bytes memory) {
+        return _creationCode(impl);
+    }
+}
+
 /// @notice Primitives, combinators, the initializer and the factory, on a spy vault (no real vault needed).
 contract RuleModuleTest is Test, RuleNodes {
     uint256 internal constant T0 = 1_800_000_000;
@@ -324,6 +335,24 @@ contract RuleModuleTest is Test, RuleNodes {
         factory.create(address(spy), TAKE, _two(_time(T0), _time(T0 + 1)));
         vm.expectRevert(RuleModule.BadModule.selector);
         factory.create(address(spy), TAKE, _three(_comb(Kind.AnyOf, 2), _time(T0), _time(T0 + 1)));
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Golden vectors shared with src/rules/rules.test.ts (the TypeScript encoders must produce the same bytes)
+    // ---------------------------------------------------------------------------------------------
+
+    function test_goldenVectors_matchTheTypeScriptEncoders() public {
+        Node[] memory nodes = new Node[](4);
+        nodes[0] = _comb(Kind.AnyOf, 14);
+        nodes[1] = _priceWithSecondary(address(0xFEED01), address(0xFEED02), 6, 150, Op.Lt, 5_000_000);
+        nodes[1].maxStaleness = 3600;
+        nodes[2] = _time(1_800_000_000);
+        nodes[3] = _drawdown(2000);
+        assertEq(factory.paramsHashOf(address(0xA11CE), bytes32(uint256(1)), nodes), 0x5a92078775e5b297533dd17e723f91e63cf265522297371319787a7942b89829);
+
+        CloneCodeHarness harness = new CloneCodeHarness();
+        assertEq(keccak256(harness.runtimeCodeOf(address(0xBEEF))), 0x667aba68552654bd3140530ab2e451e9ad33621d48edfa3d6aabbe508e3d58ec);
+        assertEq(keccak256(harness.creationCodeOf(address(0xBEEF))), 0x5697cd44146094e8f128ebba44afd22c351a9eec57978bac3d000b3db70fca01);
     }
 
     // ---------------------------------------------------------------------------------------------
