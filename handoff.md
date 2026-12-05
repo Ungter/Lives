@@ -189,3 +189,12 @@ Pyth 403 fixed: Chainlink on Hedera now covers the pairs the Pyth key can't read
 3. Deploy `FlashExecutor` to testnet (works today; strategies stay blocked by Bonzo).
 4. First `LIVE_TX` runs: smallest SaucerSwap swap and an HCS publish.
 5. SODAX fees at small sizes, Stader **[verify]**, mainnet funding, S1–S7.
+
+---
+
+## Lane X: N3 conditional takes
+
+- Added `src/conditional/*`, migration `030_conditional_takes.sql`, `POST /takes/conditional`, `POST /takes/:id/cancel`, `GET /takes/conditional`, `scripts/takes/cli.ts` (`takes:arm|armed|cancel`).
+- SODAX gateway gained limit-order encoding (`encodeLimitOrderIntent`, `swaps.createLimitOrder` with an injected wallet provider) and `cancel`; `VenueAdapter.intent.cancel?` added to ports.
+- Decisions: limit orders only for `<` entries (they fill at the limit or better); a fill marks the take `open` without executor ledger rows; no new TakeStatus (cancelled is `rejected` + reason, trigger state `cancelled`).
+- Open: [verify] which hash SODAX `getStatus` keys on for limit orders; submitting/cancelling needs a wallet-bound gateway (not built).

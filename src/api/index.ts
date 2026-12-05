@@ -35,6 +35,9 @@ import { hashscanTopicUrl } from "./links.js";
 import { createPgTakeRepo } from "./repo.pg.js";
 import type { TakeRepo } from "./repo.js";
 import { createTakeService } from "./service.js";
+import { ArmBodySchema, armConditionalTake } from "../conditional/arm.js";
+import { createConditionalTakes, type ConditionalTakes } from "../conditional/controller.js";
+import { createSodaxLimitOrders } from "../conditional/limit-order.js";
 import { registerEventRoutes } from "./sse.js";
 import { ClarifyBodySchema, ComposeBodySchema, ExitBodySchema, ListQuerySchema, ProfileUpdateSchema } from "./types.js";
 
@@ -67,6 +70,8 @@ export interface ApiDeps {
   webOrigins?: string[];
   /** SSE keep-alive interval in ms (default 15000). */
   heartbeatMs?: number;
+  conditional?: ConditionalTakes;
+  conditionalStore?: ConditionalStore;
 }
 
 export interface ApiServer extends Stoppable {
@@ -116,6 +121,20 @@ export function createApi(deps: ApiDeps): Hono {
   const profileSaver = deps.saveProfile ?? ((profile: Profile) => saveProfile(deps.db, profile));
   const readTimeline = deps.readTimeline ?? ((topicId: string) => readTopicTimeline(deps.mirror, topicId));
 
+  const sodaxAdapter = network === "mainnet" && !deps.conditional ? getVenueAdapters(network, { env: deps.env, mirror: deps.mirror }).find((v) => v.id === "sodax") : undefined;
+  const conditional =
+    deps.conditional ??
+    createConditionalTakes({
+      repo,
+      store: conditionalStore,
+      network,
+      catalog: getCatalog(network),
+      events: deps.events,
+      clock: deps.clock,
+      logger,
+      ...(sodaxAdapter ? { limit: createSodaxLimitOrders({ adapter: sodaxAdapter, catalog: getCatalog(network), liveTx: deps.env.LIVE_TX }) } : {}),
+    });
+
   const service = createTakeService({
     repo,
     executor: deps.executor,
@@ -138,6 +157,7 @@ export function createApi(deps: ApiDeps): Hono {
     sanitize: deps.sanitize ?? sanitizeUntrusted,
     clock: deps.clock,
     logger,
+    conditional,
   });
 
   const app = new Hono();
@@ -162,6 +182,25 @@ export function createApi(deps: ApiDeps): Hono {
     const body = await parseBody(c, ComposeBodySchema);
     return c.json(await service.compose(await userOf(c), body), 201);
   });
+  // Conditional takes ("buy X when its price crosses Y"): arm, list, cancel. Registered before /takes/:id.
+  app.post("/takes/conditional", async (c) => {
+    const body = await parseBody(c, ArmBodySchema);
+    return c.json(await armConditionalTake({ service, clock: deps.clock }, { ...body, userId: await userOf(c), source: "app" }), 201);
+  });
+  app.get("/takes/conditional", async (c) => {
+    const userId = await userOf(c);
+    const armed = await service.list(userId, { status: "armed", limit: 200 });
+    const pending = (await service.list(userId, { status: "draft", limit: 200 })).filter((t) => t.displayStatus !== "awaiting_approval");
+    const entries = await Promise.all(
+      [...armed, ...pending].map(async (take) => {
+        const trigger = (await conditionalStore.get(take.id)) ?? undefined;
+        const condition = trigger?.spec ?? (await repo.getTake(take.id))?.intake.condition;
+        return condition ? { take, condition, state: trigger?.state ?? "armed", mechanism: trigger?.mechanism ?? "watcher", intentId: trigger?.intentId, detail: trigger?.detail } : undefined;
+      }),
+    );
+    return c.json({ triggers: entries.filter((e) => e !== undefined) });
+  });
+  app.post("/takes/:id/cancel", async (c) => c.json(await service.cancel(await userOf(c), takeIdParam(c))));
   app.get("/takes", async (c) => {
     const query = ListQuerySchema.safeParse(c.req.query());
     if (!query.success) throw new ApiError("validation_error", "invalid query", zodDetails(query.error));
@@ -280,6 +319,9 @@ export function createApi(deps: ApiDeps): Hono {
       if (err instanceof Error && /owner.?sig/i.test(err.message)) throw new ApiError("owner_signature_required", err.message);
       throw err;
     }
+  });
+
+    userOf,
   });
 
   return app;

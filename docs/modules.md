@@ -265,3 +265,10 @@ Three lanes build PROPOSAL section 12 tiers S and N in the same working tree.
 - Packages added: `@hashgraphonline/standards-sdk` (HCS-14 UAID), `@x402/core|fetch|hono|hedera`, `@polymarket/clob-client-v2`. `@anthropic-ai/claude-agent-sdk`
   is not installed: it needs `zod@^4` and the repo is on zod 3.25 (the factory lane must either call the Messages API through `src/llm` or migrate zod first).
 - Tools: `slither` (via `uv tool install slither-analyzer`), vendored `.claude/skills/solidity-auditor` (MIT, from pashov/skills). Never run a paid audit in tests.
+
+### Conditional takes (N3, lane X): `src/conditional`
+- `armConditionalTake({service, clock?}, {userId, asset | pair, op, price, amountUsd, expiresAt?, text?, source, postId?})` composes a take with the trigger spec (`TriggerSpecSchema`: pair, op, level, expiresAt), confirms it (status `armed`) and lets `createConditionalTakes` pick the mechanism. The X bot and `POST /takes/conditional` both call it.
+- Mechanism (`selectMechanism`, deterministic): mainnet + `ASSET/USD` + op `<` + SODAX asset that is not the funding asset -> `sodax_limit` (swap intent, `deadline = 0`, built via the SODAX adapter, dry-run unless LIVE_TX=1 and a wallet-bound gateway); anything else -> `watcher` (`src/services/triggers.ts`). A venue failure at submit time falls back to `watcher`.
+- Table `conditional_triggers` (migration 030): state `pending -> armed -> fired | expired | rejected | cancelled`; `transition()` succeeds for one caller only (exactly-once fire/expire/cancel). `repo.pg.ts` keeps it in step with `intake.condition` and `setStatus`; old `api:intake:<id>` conditions are backfilled and read as a fallback.
+- `POST /takes/:id/cancel` (also `takes:cancel`), `GET /takes/conditional` (`takes:armed`), `TakeService.cancel`. A cancelled take is `rejected` with `displayStatus: cancelled`; `exit` on an armed take cancels its intent too.
+- `startLimitOrderTracker` (started by `startWatcherServices`) polls intents: settled -> `open`, failed -> `rejected`, expired -> cancel intent + `expired`.

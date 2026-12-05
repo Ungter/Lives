@@ -247,7 +247,13 @@ None of this has been done; each item needs an operator.
 - **Flash:** `FlashExecutor` is not deployed to testnet; `check_ceilDiv_isCeiling` is proven only below 2^24 (fuzz-covered above); only some `reach_*` /
   `checkBroken_*` Halmos functions were run (commands in `contracts/README.md`).
 - **Identity and approval:** one dev user; no HashPack or X OAuth binding; owner approval is an API-level flag, `ownerSig` is checked for presence,
-  not verified. Intake state (entry condition, approval, clarifications) lives in `watcher_state` under `api:intake:<id>` (no migration).
+  not verified. Approval and clarifications still live in `watcher_state` under `api:intake:<id>`; the entry condition moved to
+  `conditional_triggers` (migration 030; old entries are backfilled and still read as a fallback).
+- **Conditional takes:** `POST /takes/conditional`, `POST /takes/:id/cancel`, `npm run takes:arm|takes:armed|takes:cancel`. Mainnet price
+  entries "buy X below L" on SODAX assets become native SODAX limit orders (swap intent, `deadline = 0`; dry-run unless `LIVE_TX=1` and a
+  wallet-bound gateway is injected; the default gateway has none), everything else is watched by the trigger loop. A filled limit order
+  marks the take `open` but the executor ledger does not reconcile the fill (no execution rows); the SDK hash `getStatus` keys on for
+  limit orders is a [verify] item.
 - **Not built (Should/Could tiers):** on-chain rule modules and the take vault, ERC-8004, Polymarket, x402 data purchases, Supra, HCS-driven
   X mentions. Capabilities marked `[verify]` in PROPOSAL §11 (Stader testnet, HLiquity, ERC-8004) are `false` in `src/config/networks.ts`.
 - **`web/`** pins TypeScript 5.9 (Next compatibility); the root uses TypeScript 7.

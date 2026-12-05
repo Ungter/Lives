@@ -1,6 +1,7 @@
 // API service: the HTTP API with every default replaced by the runtime's real collaborators.
 import { compileThesis } from "../agent/thesis/index.js";
 import { planBasket } from "../agent/planner/index.js";
+import { buildConditionalTakes } from "../conditional/runtime.js";
 import { createLogger } from "../lib/log.js";
 import { getProfile, retrieve } from "../memory/index.js";
 import type { ExecutorPort } from "../shared/ports.js";
@@ -38,6 +39,7 @@ export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort }
     logger: createLogger("api"),
     getProfile: (userId) => getProfile(rt.db, userId),
     saveProfile: (profile) => rt.saveProfile(profile),
+    conditional: buildConditionalTakes(rt),
     compileThesis: async (input: CompileThesisInput) =>
       compileThesis(
         { ...input, memories: input.memories.length > 0 ? input.memories : await memoriesFor(rt, input.text) },

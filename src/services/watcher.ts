@@ -3,6 +3,8 @@
 import { createPgTakeRepo } from "../api/repo.pg.js";
 import { getProfile } from "../memory/index.js";
 import type { ExecutorPort, Stoppable } from "../shared/ports.js";
+import { buildConditionalTakes } from "../conditional/runtime.js";
+import { startLimitOrderTracker } from "../conditional/controller.js";
 import { createPgTriggerStore, startEntryTriggers } from "./triggers.js";
 import { startLiquidationMonitor } from "../watcher/liquidation/index.js";
 import type { LiquidationMonitor } from "../watcher/liquidation/index.js";
@@ -65,6 +67,10 @@ export function startWatcherServices(rt: Runtime, options: WatcherServiceOptions
     intervalMs: rt.env.WATCHER_INTERVAL_MS,
   });
   stops.push(() => triggers.stop());
+
+  // SODAX limit orders of conditional takes: fill -> open, failure -> rejected, expiry -> cancel the intent.
+  const limitOrders = startLimitOrderTracker(buildConditionalTakes(rt), { intervalMs: rt.env.WATCHER_INTERVAL_MS, logger: rt.logger });
+  stops.push(() => limitOrders.stop());
 
   let liquidation: LiquidationMonitor | undefined;
   if (rt.env.LIQUIDATION_MONITOR && rt.flashDeps) {
