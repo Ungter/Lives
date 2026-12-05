@@ -263,7 +263,7 @@ Three lanes build PROPOSAL section 12 tiers S and N in the same working tree.
   starts it for `--only=cron` and the all-in-one mode; register jobs where the cron is created. Tests inject `createManualClock` and call `tick()`.
 - New optional env vars (all unset or off by default) are listed under "Should/Nice-to-have" in `env.example`; new HCS types are in section 3.2.
 - Packages added: `@hashgraphonline/standards-sdk` (HCS-14 UAID), `@x402/core|fetch|hono|hedera`, `@polymarket/clob-client-v2`. `@anthropic-ai/claude-agent-sdk`
-  is not installed: it needs `zod@^4` and the repo is on zod 3.25 (the factory lane must either call the Messages API through `src/llm` or migrate zod first).
+  is not in the root package: it needs `zod@^4` and the repo is on zod 3.25, so the factory runs it in the isolated `tools/factory-agent` package (own lockfile, subprocess).
 - Tools: `slither` (via `uv tool install slither-analyzer`), vendored `.claude/skills/solidity-auditor` (MIT, from pashov/skills). Never run a paid audit in tests.
 
 ### Conditional takes (N3, lane X): `src/conditional`
@@ -471,4 +471,34 @@ ERC-8004 + HCS-14 for the agent and the Skeptic's fading identity (`src/identity
 - **Approved conviction decisions (S6 x N7):** `DecisionMeta.ownerApproved` makes the executor schedule a needs_approval unwind step for the owner's signature (approval `source: "decision"`, `payload.decision = { action, pct, reason, requestId? }`) instead of blocking; the agent keeps the decision `approved`, logs no executed trim and returns an "approval ... is waiting" note. When the schedule resolves, the saga resumer runs the same exit/trim again: the executor settles the step from the approval (nothing is sent) and books the leg. Without an approval service the previous behaviour (blocked, note) stays. Limitation: the resumed EXIT/TRIM envelope carries no conviction meta.
 - **Bound user's profile (N1):** `PolicyEngineDeps.profileFor` (runtime: `createTakeOwnerProfile`, `src/policy/user-profile.ts`) resolves the profile of a take's owner from `ctx.takeId`; no take, an unknown take or the runtime user's own take use the single-dev-user profile. Spend totals are still global (not per user).
 - **Polymarket (N12):** `polymarket.test.ts` has the chained mocked flow (search -> ... -> sweep); the Postgres tests run through `createTestDb`.
+
+## Should/Nice-to-have modules at a glance (S1-S7, N1-N12)
+
+One row per module: entry point, the ports a test injects, and the gate before anything is sent. Details are in the sections above; manual steps are in [blockers.md](blockers.md). All are backend/CLI only (no web UI). Every send is dry-run unless `LIVE_TX=1` and policy-gated.
+
+| ID | Entry points | Ports / stores to inject | Notes |
+| --- | --- | --- | --- |
+| S1 | `src/vault` (`createVaultClient`, encoders, routing), `contracts/src/TakeVault.sol`, `npm run demo:vault` | `VaultClient`, `createTakeVaultDecoder` (`src/services/decoders.ts`) | active only with `TAKE_VAULT_<NETWORK>`; executor routes legs via `vault.execute`, exits via `vault.exit` |
+| S2 | `src/rules` (`compileKillConditions`, `withRuleModules`/`keepRuleModules`), `npm run rules` | `RuleStore` (memory/pg), sender | needs `RULE_FACTORY_<NETWORK>`; cron `rule-keeper` pokes fired rules |
+| S3 | `src/factory` (`npm run factory`, pipeline, ship, strength), `tools/factory-agent` | `FactoryStore`, agent runner, tool runners | composition by default; free-form + audit are paid; ship dry unless `LIVE_TX=1` |
+| S4 | `src/rules/schedule.ts` (`createScheduleKeeper`), cron `rule-schedule` | `RuleStore`, mirror client | on-chain `RuleSchedule` at HSS `0x16b`; module holds its HBAR reserve |
+| S5 | `src/memory/consolidate.ts`, `/memory/diffs*`, `npm run memory:consolidate`, cron `memory-consolidation` | `Embeddings` (optional), `HcsPublisher`, diff store | hard-rule diffs need `ownerSig`; `MEMORY_DIFF` dry-run |
+| S6 | `src/agent/evidence/guards.ts`, `src/services/agent.ts`, `/takes/:id/pending*`, cron `pending-decision-expiry` | `ExecutorPort`, approval service (optional) | `userOf` seam stands in for auth |
+| S7 | `src/flash/deleverage.ts`, `src/rules/deleverage.ts`, `npm run demo:deleverage` | `FlashPort`, `RuleStore` | needs `DELEVERAGE_RULE_FACTORY_<NETWORK>` and a `FlashExecutor` bound to the vault |
+| N1 | `src/xbot` (`npm run dev:xbot`, `xbot:once`, `xbot:parse`), `/bind/*` routes | `XClient`, `TokenStore`, `XbotStore`, take service | posts only with `X_POSTING_ENABLED=1` and `LIVE_TX=1` |
+| N2 | `src/stocks`, `POST /profile/stocks-eligibility`, `npm run stocks:refresh` | `EligibilityStore`, SODAX quote source | `STOCKS_ENABLED=1` and owner attestation |
+| N3 | `src/conditional` (`armConditionalTake`), `/takes/conditional`, `/takes/:id/cancel`, `npm run takes:*` | `ConditionalStore`, `LimitOrderPort`, `SodaxGateway` | limit orders need a wallet-bound gateway, else watcher |
+| N4 | `src/x402` (client, news, `GET /x402/takes/:id/evidence`), `npm run x402` | `X402Client`, facilitator fake | policy `x402` rule; sell off unless `X402_SELL_ENABLED=1` |
+| N5 | `src/identity` (`npm run identity`, `/.well-known/agent-registration.json`), cron `reputation-sweep` | `IdentityStore`, registry client, sender | official ERC-8004 registries, nothing deployed |
+| N6 | `src/agent/skeptic`, `POST /takes/:id/confirm {acknowledgeSkeptic}`, `GET /takes/:id/skeptic` | `SkepticPort`, `FadeStore`, `LlmClient` | `SKEPTIC_ENABLED`, `SKEPTIC_FADE` |
+| N7 | `src/approvals` (`/approvals*`, `npm run approvals`), cron `approvals-sync` | `ApprovalStore` (memory/pg), mirror client, sender | `needs_approval` becomes `ScheduleCreate`; saga resumes when executed |
+| N8 | `src/multisig` (`npm run multisig`, `installMultisig(rt)`) | `OwnerStore`, `ApprovalStore`, mirror client | profile caps become scheduled `setLimits` for a registered owner |
+| N9 | `src/skills` (`/skills*`, `npm run skills`), tools `list_macros_tool` / `run_macro_tool` | skill store, `MacroPort`, executor | macro takes get legs via `attachMacroLegs` |
+| N10 | `src/venues/bridges` (`npm run bridges`, `*_bridge_tool`, `bridge_status_tool`) | `BridgeOptions.remoteSigner`, status fetchers | policy decodes the three bridge entry points |
+| N11 | `src/leaderboard` (`GET /leaderboard`, `npm run leaderboard`) | mirror client or local HCS index | read-only |
+| N12 | `src/polymarket` (`npm run poly`, `src/services/polymarket.ts`, tools) | `GammaClient`, `ClobPort`, `PolyStore`, `PolyBridgeClient`, `WithdrawPort`, `RedeemPort` | `POLYMARKET_ENABLED=1`, geoblock check, float manager |
+
+Cron jobs registered by `dev.ts`: `memory-consolidation`, `pending-decision-expiry`, `approvals-sync`, `reputation-sweep`, `rule-keeper`, `rule-schedule`. Migrations in use: `010` (rule schedule), `011` (factory), `020`-`024` (consolidation, conviction actions, skeptic fades, skills, x402), `030`-`036` (conditional, xbot, approvals, identity, stocks, polymarket, multisig).
+
+Integration notes: the full-tree checks (tsc, vitest, forge, Halmos, strength, demos) are recorded in `handoff.md`; commits above the ~1,500-line cap (`48f74e2`, `37440be`, `37b4b23`, `9f9e6d0`, `eaae233`, `75b39a1`, `0f7331e`) were kept as they are.
 
