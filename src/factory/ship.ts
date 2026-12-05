@@ -241,7 +241,7 @@ export async function ship(ctx: ShipContext, deps: ShipDeps): Promise<ShipResult
   });
   result.hcs = { type: "RULE_DEPLOYED", dryRun };
   result.envelope = envelope as unknown as Record<string, unknown>;
-  if (!dryRun && deps.hcs && result.module && (registered || freeForm === false)) {
+  if (!dryRun && deps.hcs && result.module && registered) {
     try {
       const published = await deps.hcs.publish(envelope);
       result.hcs = { type: "RULE_DEPLOYED", topicId: published.topicId, seq: published.seq, dryRun: published.dryRun };

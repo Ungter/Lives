@@ -79,7 +79,7 @@ interface Rig {
   calls: string[];
 }
 
-function rig(options: FakeOptions & { agent?: AgentRunner; fork?: ForkSimulator; liveTx?: boolean; maxFix?: number; approved?: boolean } = {}): Rig {
+function rig(options: FakeOptions & { agent?: AgentRunner; fork?: ForkSimulator; liveTx?: boolean; maxFix?: number; approved?: boolean; registerFails?: boolean } = {}): Rig {
   const rules = createMemoryRuleStore({ [TAKE_ID]: SAMPLE_CONDITIONS });
   const store = createMemoryFactoryStore();
   const hcs = createMockHcsPublisher();
@@ -93,6 +93,7 @@ function rig(options: FakeOptions & { agent?: AgentRunner; fork?: ForkSimulator;
     },
     async call(tx, o) {
       calls.push(`${tx.target}:${tx.calldata.slice(0, 10)}:${o.dryRun ? "dry" : "live"}`);
+      if (options.registerFails && !o.dryRun) return { dryRun: false, txId: "0.0.1@2.2", success: false, error: "CONTRACT_REVERT_EXECUTED" };
       return o.dryRun ? { dryRun: true } : { dryRun: false, txId: "0.0.1@2.2", success: true };
     },
   };
@@ -288,6 +289,14 @@ describe.skipIf(!COMPILED_OUT)("ship (needs contracts/out: npm run contracts:bui
     expect(result.outcome).toBe("dry_run");
     expect(r.deployed.every((d) => d.dryRun)).toBe(true);
     expect(r.hcs.published).toHaveLength(0);
+  });
+
+  it("a failed registerRule publishes no RULE_DEPLOYED and writes no rows", async () => {
+    const r = rig({ liveTx: true, slither: [], registerFails: true });
+    await run(r, { dryRun: false, conditionIds: ["1", "2", "3", "4"] });
+    expect(r.calls).toHaveLength(1);
+    expect(r.hcs.ofType("RULE_DEPLOYED")).toHaveLength(0);
+    expect(r.rules.modules.size).toBe(0);
   });
 
   it("registration waits for the owner's approval of the code hash", async () => {
