@@ -301,6 +301,7 @@ export function createApprovalService(deps: ApprovalServiceDeps): ApprovalServic
       memo,
       source: input.source ?? "step",
       ...(input.decisionId ? { decisionId: input.decisionId } : {}),
+      ...(input.decision ? { decision: input.decision } : {}),
       stage: input.stage,
       reasons: input.reasons.map((r) => ({ rule: r.rule, message: r.message, severity: r.severity })),
       ...(input.venue ? { venue: input.venue } : {}),

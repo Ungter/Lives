@@ -50,6 +50,16 @@ export type SignatureProgress = z.infer<typeof SignatureProgressSchema>;
 export const OwnerActionMetaSchema = z.object({ name: z.string(), summary: z.string(), vault: z.string() });
 export type OwnerActionMeta = z.infer<typeof OwnerActionMetaSchema>;
 
+/** An owner-approved conviction trim / exit waiting for the owner's signature (S6 x N7). */
+export const DecisionPayloadSchema = z.object({
+  action: z.enum(["trim", "exit"]),
+  pct: z.number().positive().max(100),
+  reason: z.string(),
+  /** Trim request id: the idempotency key of the trim's unwind steps. */
+  requestId: z.string().optional(),
+});
+export type DecisionPayload = z.infer<typeof DecisionPayloadSchema>;
+
 export const ApprovalPayloadSchema = z.object({
   action: ScheduledActionSchema,
   /** Account that must sign (ScheduleSign) and whose account the inner transaction acts from. */
@@ -75,7 +85,9 @@ export const ApprovalPayloadSchema = z.object({
   expirySec: z.number().int().positive(),
   scheduleTxId: z.string().optional(),
   note: z.string().optional(),
-    /** Set for approvals of vault owner actions (source "owner", N8). */
+    /** The conviction decision (source "decision", S6): what to run again, through the executor, once the schedule resolved. */
+  decision: DecisionPayloadSchema.optional(),
+  /** Set for approvals of vault owner actions (source "owner", N8). */
   ownerAction: OwnerActionMetaSchema.optional(),
   /** Threshold-key owners: how many of the required signatures the schedule has collected. */
   signatures: SignatureProgressSchema.optional(),
@@ -118,6 +130,8 @@ export interface ApprovalRequestInput {
   plan?: z.infer<typeof PlanSchema>;
   source?: ApprovalSource;
   decisionId?: string;
+  /** With source "decision": what the saga runs again once the schedule resolved. */
+  decision?: DecisionPayload;
   /** Explicit owner account; default: the take owner's bound account, or the testnet borrower stand-in. */
   owner?: string;
     /** Vault owner action (source "owner"). */

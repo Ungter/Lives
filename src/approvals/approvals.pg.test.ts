@@ -24,6 +24,7 @@ import {
 import type { MirrorSchedule } from "../lib/mirror.js";
 import { FIXTURE_ROUTER, fakePrices, fixtureCatalog, testProfile } from "../policy/fixtures.js";
 import { createPolicyEngine } from "../policy/index.js";
+import type { PolicyEngine } from "../shared/ports.js";
 import type { PlanStep } from "../shared/schemas.js";
 import { createApprovalResumer } from "./saga.js";
 import { createApprovalService } from "./service.js";
@@ -49,7 +50,18 @@ const steps = (): PlanStep[] => [
   swapStep({ id: "s2", dependsOn: ["s1"], compensation: noComp }),
 ];
 
-function build(live: boolean, opts: { owner?: string | undefined } = { owner: OWNER }) {
+/** The engine, except that every unwind step (monitor phase) answers needs_approval at postNormalize: a policy that wants the owner's signature on exits. */
+function exitNeedsOwner(engine: PolicyEngine): PolicyEngine {
+  return {
+    recordSpend: (r) => engine.recordSpend(r),
+    evaluate: async (stage, ctx) =>
+      stage === "postNormalize" && ctx.phase === "monitor"
+        ? { stage, outcome: "needs_approval", reasons: [{ rule: "owner_signature", message: "exits need the owner's signature", severity: "warn" }] }
+        : engine.evaluate(stage, ctx),
+  };
+}
+
+function build(live: boolean, opts: { owner?: string | undefined; exitNeedsOwner?: boolean } = { owner: OWNER }) {
   const clock = fastClock();
   const hcs = mockHcs();
   const sender = fakeSender();
@@ -95,7 +107,7 @@ function build(live: boolean, opts: { owner?: string | undefined } = { owner: OW
     network: "testnet",
     db: db!.pool,
     venues: [fakeAdapter("saucerswap_v1", "evm")],
-    policy: engine,
+    policy: opts.exitNeedsOwner ? exitNeedsOwner(engine) : engine,
     hcs,
     mirror: fakeMirror(),
     sender,
@@ -216,6 +228,71 @@ describe.skipIf(!db)("executor + approvals", () => {
       expect.objectContaining({ step_id: "s1", status: "failed" }),
     ]);
     expect(t.sender.evm).toHaveLength(1);
+  });
+
+  describe("owner-approved conviction decisions (S6 x N7)", () => {
+    const leg = {
+      id: "l1",
+      venue: "saucerswap_v1" as const,
+      action: "swap",
+      asset: "SAUCE",
+      weight: 0.5,
+      reason: "r",
+      gainsIfRight: "g",
+      exitRoute: { venue: "saucerswap_v1" as const, assets: ["SAUCE", "USDC"], maxSlippageBps: 100 },
+      stepIds: [],
+      status: "open" as const,
+      entryAmounts: { "out:SAUCE": "200000000", costUsdMicros: "10000000" },
+    };
+    const meta = (ownerApproved: boolean) => ({ conviction: 0.1, findingIds: [], graphHash: `sha256:${"0".repeat(64)}`, ...(ownerApproved ? { ownerApproved: { decisionId: "dec_1" } } : {}) });
+    const seed = async (t: ReturnType<typeof build>) => {
+      await db!.pool.query("UPDATE takes SET status = 'open' WHERE id = $1", [TAKE_ID]);
+      await t.executor.upsertLegs(TAKE_ID, [leg]);
+    };
+
+    it("without the owner's approval a policy needs_approval still blocks an agent exit (nothing is requested)", async () => {
+      const t = build(true, { owner: OWNER, exitNeedsOwner: true });
+      await seed(t);
+      const report = await t.executor.exitTake(TAKE_ID, "conviction exit", "agent", meta(false));
+      expect(report.steps[0]).toMatchObject({ status: "failed" });
+      expect(report.steps[0]!.error).toMatch(/^needs_approval\(/);
+      expect(await q("SELECT 1 FROM approvals")).toHaveLength(0);
+      expect(t.sender.sends()).toBe(0);
+    });
+
+    it("an owner-approved exit becomes an approval (source decision), is never sent, and the saga closes the take when the schedule executed", async () => {
+      const t = build(true, { owner: OWNER, exitNeedsOwner: true });
+      await seed(t);
+      const waiting = await t.executor.exitTake(TAKE_ID, "conviction exit", "agent", meta(true));
+      expect(waiting.status).toBe("partial");
+      expect(waiting.steps[0]).toMatchObject({ status: "submitted" });
+      expect(waiting.steps[0]!.receipt).toMatchObject({ awaitingApproval: true });
+      expect(t.sender.sends()).toBe(0);
+      const [row] = await q<{ status: string; payload: Record<string, unknown> }>("SELECT status, payload FROM approvals");
+      expect(row).toMatchObject({ status: "pending", payload: { source: "decision", decisionId: "dec_1", decision: { action: "exit", pct: 100, reason: "conviction exit" } } });
+
+      // the owner signs: the saga runs the exit again, which settles the step from the approval and books the leg
+      executeAt(t, "0.0.7001");
+      expect(await t.approvals.sync()).toMatchObject({ executed: 1, resumed: 1, errors: 0 });
+      expect(t.sender.sends()).toBe(0); // the schedule was the execution
+      expect(await takeStatus()).toBe("closed");
+      expect((await q<{ status: string }>("SELECT status FROM legs WHERE take_id = $1", [TAKE_ID]))[0]!.status).toBe("exited");
+    });
+
+    it("an owner-approved trim is resumed with its request id", async () => {
+      const t = build(true, { owner: OWNER, exitNeedsOwner: true });
+      await seed(t);
+      const waiting = await t.executor.trimTake(TAKE_ID, 25, "conviction trim", "req-1", meta(true));
+      expect(waiting.steps[0]).toMatchObject({ status: "submitted" });
+      const [row] = await q<{ payload: { decision: unknown } }>("SELECT payload FROM approvals");
+      expect(row!.payload.decision).toEqual({ action: "trim", pct: 25, reason: "conviction trim", requestId: "req-1" });
+      executeAt(t, "0.0.7001");
+      expect(await t.approvals.sync()).toMatchObject({ executed: 1, resumed: 1, errors: 0 });
+      expect(t.sender.sends()).toBe(0);
+      const [l] = await q<{ status: string; entry_amounts: Record<string, string> }>("SELECT status, entry_amounts FROM legs WHERE take_id = $1", [TAKE_ID]);
+      expect(l!.status).toBe("open"); // a trim keeps the leg open
+      expect(await takeStatus()).toBe("open");
+    });
   });
 
   it("store: concurrent requests for one step leave exactly one active approval", async () => {

@@ -243,13 +243,24 @@ export function createEvidenceAgent(deps: EvidenceAgentDeps): EvidenceAgent {
     await db.query("UPDATE conviction_actions SET rearmed = true WHERE take_id = $1 AND action = 'trim' AND NOT rearmed", [takeId]);
   }
 
-  const metaOf = (ctx: DecisionCtx): DecisionMeta => ({
+  /** `via: "approved"`: the owner approved the parked decision, so a step-level needs_approval goes to the approval service (N7) rather than blocking. */
+  const metaOf = (ctx: DecisionCtx, via: "auto" | "approved" = "auto"): DecisionMeta => ({
     conviction: ctx.conviction,
     tauTrim: ctx.tauTrim,
     tauExit: ctx.tauExit,
     findingIds: ctx.findingIds,
     graphHash: ctx.graphHash,
+    ...(via === "approved" ? { ownerApproved: { decisionId: ctx.decisionId } } : {}),
   });
+
+  /** A step of the report that waits for the owner's schedule signature (N7): live `approval_pending`, or a dry-run approval record. */
+  function pendingApproval(report: ExecutionReport): { approvalId: string; note: string } | undefined {
+    for (const s of report.steps) {
+      const approvalId = typeof s.receipt?.approvalId === "string" ? s.receipt.approvalId : undefined;
+      if (approvalId && s.receipt?.awaitingApproval === true) return { approvalId, note: `the policy still needs the owner's signature: approval ${approvalId} is waiting${report.dryRun ? " (dry run)" : ""}` };
+    }
+    return undefined;
+  }
 
   // --- parked decisions ----------------------------------------------------------------------------------------------------
 
@@ -352,10 +363,12 @@ export function createEvidenceAgent(deps: EvidenceAgentDeps): EvidenceAgent {
     if (pre.verdict === "needs_approval") return { acted: "awaiting_approval", note: pre.note, parkedBy: "policy" };
 
     if (decision.action === "exit") {
-      const report = await deps.executor.exitTake(takeId, decision.rationale, "agent", metaOf(ctx));
+      const report = await deps.executor.exitTake(takeId, decision.rationale, "agent", metaOf(ctx, via));
       const verdict = policyVerdict(report);
       if (verdict?.kind === "needs_approval" && via === "auto") return { acted: "awaiting_approval", report, note: verdict.message, parkedBy: "policy" };
       if (verdict) return { acted: "none", report, note: verdict.message };
+      const waiting = via === "approved" ? pendingApproval(report) : undefined;
+      if (waiting) return { acted: "awaiting_approval", report, note: waiting.note, parkedBy: "policy" };
       await logAction(takeId, ctx, "exit", 100, via);
       return { acted: "exit", report };
     }
@@ -371,10 +384,12 @@ export function createEvidenceAgent(deps: EvidenceAgentDeps): EvidenceAgent {
       via === "approved" ? { ...guardConfig, cooldownMs: 0, rearmBand: 0 } : guardConfig,
     );
     if (!guard.allowed) return { acted: "none", note: guard.detail };
-    const report = await deps.executor.trimTake(takeId, guard.pct, decision.rationale, `${takeId}:${ctx.decisionId}`, metaOf(ctx));
+    const report = await deps.executor.trimTake(takeId, guard.pct, decision.rationale, `${takeId}:${ctx.decisionId}`, metaOf(ctx, via));
     const verdict = policyVerdict(report);
     if (verdict?.kind === "needs_approval" && via === "auto") return { acted: "awaiting_approval", report, note: verdict.message, parkedBy: "policy" };
     if (verdict) return { acted: "none", report, note: verdict.message };
+    const waiting = via === "approved" ? pendingApproval(report) : undefined;
+    if (waiting) return { acted: "awaiting_approval", report, note: waiting.note, parkedBy: "policy" };
     await logAction(takeId, ctx, "trim", guard.pct, via);
     return { acted: "trim", report };
   }

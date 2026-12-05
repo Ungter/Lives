@@ -62,6 +62,8 @@ interface RunEnv {
   actor: "agent" | "owner";
   /** The plan being executed: stored with a scheduled-transaction approval so the saga can resume it (N7). */
   plan?: Plan;
+  /** An owner-approved conviction decision (S6): needs_approval on its unwind steps goes to the approval service (N7) instead of blocking. */
+  decision?: { id: string; action: "trim" | "exit"; pct: number; reason: string; requestId?: string };
 }
 
 /** A needs_approval verdict collected for a step that an approval service will schedule for the owner (N7). */
@@ -232,7 +234,7 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
   async function gateOrDefer(stage: PolicyStage, ctx: PolicyContext, step: PlanStep, env_: RunEnv, sink?: DeferredApproval[]): Promise<string | undefined> {
     const v = await verdict(stage, ctx);
     if (!v.error) return undefined;
-    if (v.needsApproval && deps.approvals && !env_.exit && step.kind !== "asyncIntent") {
+    if (v.needsApproval && deps.approvals && (!env_.exit || env_.decision) && step.kind !== "asyncIntent") {
       sink?.push({ stage, reasons: v.reasons, error: v.error });
       return undefined;
     }
@@ -521,6 +523,7 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
         assets: policyCtx(step, env_).assets ?? [],
         amounts,
         ...(env_.plan ? { plan: env_.plan } : {}),
+        ...(env_.decision ? { source: "decision" as const, decisionId: env_.decision.id, decision: { action: env_.decision.action, pct: env_.decision.pct, reason: env_.decision.reason, ...(env_.decision.requestId ? { requestId: env_.decision.requestId } : {}) } } : {}),
       });
     } catch (err) {
       if (err instanceof ApprovalUnavailableError) return failStep(step, env_, `${first.error} (approval unavailable: ${err.message})`);
@@ -1255,7 +1258,13 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
   ): Promise<ExecutionReport> {
     const dryRun = effectiveDryRun();
     const take = await loadTake(db, takeId);
-    const env_: RunEnv = { takeId, dryRun, exit: true, actor: source === "owner" ? "owner" : "agent" };
+    const env_: RunEnv = {
+      takeId,
+      dryRun,
+      exit: true,
+      actor: source === "owner" ? "owner" : "agent",
+      ...(meta?.ownerApproved ? { decision: { id: meta.ownerApproved.decisionId, action: pct >= 100 ? ("exit" as const) : ("trim" as const), pct, reason, ...(requestId ? { requestId } : {}) } } : {}),
+    };
     const log: ExecutionReport["hcs"] = [];
     const rows = await ledger.forTake(takeId);
     const exitSteps = rows.filter((r) => r.stepId.startsWith("exit:") || r.stepId.startsWith("trim:")).map(rowToResult);

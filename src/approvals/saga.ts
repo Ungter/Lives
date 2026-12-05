@@ -4,12 +4,38 @@
 // its step without a transaction id, which triggers the usual compensation of the steps that did settle.
 import { createLogger, type Logger } from "../lib/log.js";
 import type { ExecutorPort } from "../shared/ports.js";
+import type { ExecutionReport } from "../shared/schemas.js";
 import type { ApprovalRecord } from "./types.js";
 
-export function createApprovalResumer(deps: { executor: Pick<ExecutorPort, "executePlan">; logger?: Logger }): (record: ApprovalRecord) => Promise<void> {
+export interface ResumerExecutor extends Pick<ExecutorPort, "executePlan" | "exitTake"> {
+  /** Needed to resume an owner-approved conviction trim (S6). */
+  trimTake?: (takeId: string, pct: number, reason: string, requestId: string) => Promise<ExecutionReport>;
+}
+
+export function createApprovalResumer(deps: { executor: ResumerExecutor; logger?: Logger }): (record: ApprovalRecord) => Promise<void> {
   const logger = deps.logger ?? createLogger("approvals");
   return async (record) => {
     const plan = record.payload.plan;
+    // An owner-approved conviction trim / exit (S6): its unwind step is waiting on the schedule. Run the same unwind again: the executor
+    // finds the step's ledger row, settles it from the resolved approval (nothing is sent) and does the leg bookkeeping. An expired or
+    // deleted approval fails the step the same way, so the take stays open for the next decision.
+    const decision = record.payload.decision;
+    if (!plan && record.payload.source === "decision" && decision) {
+      try {
+        const report =
+          decision.action === "exit"
+            ? await deps.executor.exitTake(record.takeId, decision.reason, "agent")
+            : deps.executor.trimTake && decision.requestId
+              ? await deps.executor.trimTake(record.takeId, decision.pct, decision.reason, decision.requestId)
+              : undefined;
+        if (!report) logger.warn("cannot resume an approved trim: no trimTake or request id", { approvalId: record.id, takeId: record.takeId });
+        else logger.info("conviction decision resumed after approval", { approvalId: record.id, takeId: record.takeId, decision: decision.action, approval: record.status, take: report.status });
+      } catch (err) {
+        logger.warn("conviction decision could not be resumed", { approvalId: record.id, takeId: record.takeId, error: err instanceof Error ? err.message : String(err) });
+        throw err;
+      }
+      return;
+    }
     // Vault owner actions (N8) are not part of a take's plan: their schedule executing is all there is to it.
     if (!plan && record.payload.source === "owner") return;
     if (!plan) {

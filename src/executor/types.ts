@@ -128,6 +128,11 @@ export interface DecisionMeta {
   findingIds: readonly string[];
   /** `sha256:<hex>` of the graph snapshot after the decision. */
   graphHash: string;
+  /**
+   * The owner already approved this decision in the app (S6). A needs_approval verdict on its unwind steps is then scheduled for the
+   * owner's signature through the approval service (N7, source "decision") instead of blocking the exit / trim.
+   */
+  ownerApproved?: { decisionId: string };
 }
 
 export interface StepOutcome {

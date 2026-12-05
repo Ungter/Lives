@@ -218,4 +218,35 @@ describe.skipIf(!db)("conviction-driven trims and exits (postgres)", () => {
     expect(s?.acted).toBe("awaiting_approval");
     expect((await stepBlocked.agent.pending(stepId))?.reason).toBe("policy");
   });
+
+  it("an owner-approved decision whose step still needs approval goes to the approval service (N7) instead of stalling as 'approved'", async () => {
+    const waiting = (): ExecutionReport =>
+      ({
+        takeId: "x",
+        status: "partial",
+        dryRun: false,
+        hcs: [],
+        steps: [{ stepId: "exit:l1", status: "submitted", dryRun: false, error: "approval_pending: apr_1 awaits the owner's ScheduleSign (0.0.9)", receipt: { awaitingApproval: true, approvalId: "apr_1", phase: "awaiting_approval" } }],
+      }) as unknown as ExecutionReport;
+    const parkId = await openTake();
+    let approved = false;
+    const t = setup([label(-1, 1)], {
+      policy: { evaluate: async () => ({ stage: "preTool", outcome: "needs_approval", reasons: [{ rule: "test_rule", message: "because", severity: "warn" as const }] }) as PolicyDecision },
+      reportFor: () => (approved ? waiting() : ({ takeId: "x", status: "open", dryRun: true, steps: [], hcs: [] } as unknown as ExecutionReport)),
+    });
+    expect((await t.agent.ingest(parkId, [NEWS(1)]))?.acted).toBe("awaiting_approval");
+    approved = true;
+    const out = await t.agent.approveDecision(parkId);
+    // the executor was told the owner approved this decision: it schedules the step for the owner's signature instead of blocking
+    const meta = t.calls[0]!.args.at(-1) as { ownerApproved?: { decisionId: string } };
+    expect(meta.ownerApproved).toEqual({ decisionId: out!.decision.id });
+    expect(out?.note).toMatch(/approval apr_1 is waiting/);
+    // nothing was logged as an executed trim: the cooldown does not start before the schedule executes
+    expect((await db!.pool.query("SELECT 1 FROM conviction_actions WHERE take_id = $1", [parkId])).rowCount).toBe(0);
+    // an automatic (not owner-approved) run never carries the flag
+    const autoId = await openTake();
+    const auto = setup([label(-1, 1)]);
+    await auto.agent.ingest(autoId, [NEWS(1)]);
+    expect((auto.calls[0]!.args.at(-1) as { ownerApproved?: unknown }).ownerApproved).toBeUndefined();
+  });
 });
