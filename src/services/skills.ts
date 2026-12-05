@@ -14,6 +14,7 @@ export function buildSkills(rt: Runtime, options: { executor?: ExecutorPort } = 
     venues: rt.venues,
     hcs: rt.hcs,
     catalog: rt.catalog,
+    fundingAsset: rt.fundingAsset,
     usdOf: (asset, amount) => usdValueOf({ prices: rt.prices, catalog: rt.catalog, nowMs: () => Date.now() }, asset, BigInt(amount)),
     logger: createLogger("skills"),
   });

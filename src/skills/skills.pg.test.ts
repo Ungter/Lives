@@ -159,7 +159,7 @@ describe.skipIf(!db)("running macros through the executor and policy engine", ()
       catalog,
       usdOf: (asset, amount) => usdValueOf({ prices, catalog, nowMs: () => clock.now() }, asset, BigInt(amount)),
     });
-    return { skills, sender, hcs, adapter, compensated, clock };
+    return { skills, sender, hcs, adapter, compensated, clock, executor };
   }
 
   it("expands, opens a take, runs every step through the executor and publishes LEG_EXECUTED per step", async () => {
@@ -252,6 +252,77 @@ describe.skipIf(!db)("running macros through the executor and policy engine", ()
     await expect(w.skills.run("other", macro.id, { params: { amount: "10000000" } })).rejects.toMatchObject({ code: "not_found" });
     await insertTake(db!.pool, TAKE_ID, "armed");
     await expect(w.skills.run("tester", macro.id, { params: { amount: "10000000" }, takeId: `0x${"11".repeat(32)}` })).rejects.toMatchObject({ code: "not_found" });
+    expect(w.sender.sends()).toBe(0);
+  });
+});
+
+describe.skipIf(!db)("macro takes can be exited (legs with exit routes)", () => {
+  const hold = parseDefinition({
+    name: "buy and hold",
+    parameters: [{ name: "amount", type: "amount", min: "1000000", max: "100000000" }],
+    steps: [{ key: "buy", venue: "saucerswap_v1", action: "swap", assetIn: "USDC", assetOut: "SAUCE", amountIn: { $param: "amount" }, usdShareBps: 10_000, compensation: { action: "unwind", description: "swap back" } }],
+  });
+
+  function world(live: boolean) {
+    const clock = fastClock();
+    const sender = fakeSender();
+    const adapter = fakeAdapter("saucerswap_v1", "evm");
+    const prices = fakePrices(clock);
+    const catalog = fixtureCatalog("testnet");
+    const engine = createPolicyEngine({ network: "testnet", profile: testProfile(), prices, catalog, clock, allowedContracts: [FIXTURE_ROUTER], allowedRecipients: [OPERATOR_ADDRESS] });
+    const executor = createExecutor({ env: envFor(live), network: "testnet", db: db!.pool, venues: [adapter], policy: engine, hcs: mockHcs(), mirror: fakeMirror(), sender, clock, prices, catalog });
+    sender.onEvm = (_tx, i) => ok(`${OPERATOR_ID}@${1_800_000_000 + i}.000000001`, swapChanges({ asset: USDC_ID, amount: "10000000" }, { asset: SAUCE_ID, amount: "200000000" }));
+    const skills = createSkills({ db: db!.pool, executor, network: "testnet", venues: [adapter], catalog, usdOf: (asset, amount) => usdValueOf({ prices, catalog, nowMs: () => clock.now() }, asset, BigInt(amount)) });
+    const legs = async (takeId: string) => (await db!.pool.query("SELECT id, asset, action, status, exit_route, step_ids FROM legs WHERE take_id = $1 ORDER BY id", [takeId])).rows;
+    return { skills, executor, sender, adapter, legs };
+  }
+
+  it("a macro run records a leg for the position it opens, with the adapter's exit route, and exitTake unwinds it", async () => {
+    const w = world(true);
+    const macro = await w.skills.save("tester", { definition: hold });
+    const run = await w.skills.run("tester", macro.id, { params: { amount: "10000000" } });
+    expect(run.plan.steps[0]!.legId).toMatch(/^leg-buy-inv_/);
+    const [leg] = await w.legs(run.takeId);
+    expect(leg).toMatchObject({ id: run.plan.steps[0]!.legId, asset: "SAUCE", action: "swap", status: "open", step_ids: [run.plan.steps[0]!.id] });
+    expect(leg.exit_route).toEqual({ venue: "saucerswap_v1", assets: ["SAUCE", "USDC"], maxSlippageBps: 100 });
+
+    w.sender.onEvm = (_tx, i) => ok(`${OPERATOR_ID}@${1_800_000_100 + i}.000000001`, swapChanges({ asset: SAUCE_ID, amount: "200000000" }, { asset: USDC_ID, amount: "9900000" }));
+    const exit = await w.executor.exitTake(run.takeId, "owner exit", "owner");
+    expect(exit.status).toBe("closed");
+    expect(exit.steps.map((s) => s.status)).toEqual(["settled"]);
+    expect(w.sender.evm).toHaveLength(2);
+    expect((await w.legs(run.takeId))[0]!.status).toBe("exited");
+    expect((await db!.pool.query("SELECT status FROM takes WHERE id = $1", [run.takeId])).rows[0].status).toBe("closed");
+  });
+
+  it("dry-run: the legs are recorded and an exit simulates without sending", async () => {
+    const w = world(false);
+    const macro = await w.skills.save("tester", { definition: hold });
+    const run = await w.skills.run("tester", macro.id, { params: { amount: "10000000" } });
+    expect(run.report.dryRun).toBe(true);
+    expect(await w.legs(run.takeId)).toHaveLength(1);
+    const exit = await w.executor.exitTake(run.takeId, "owner exit", "owner");
+    expect(exit.dryRun).toBe(true);
+    expect(w.sender.sends()).toBe(0);
+    // no committed exit route would have been reported as a failed step ("no committed exit route for this leg")
+    expect(exit.steps.every((s) => s.error !== "no committed exit route for this leg")).toBe(true);
+  });
+
+  it("a macro that closes itself (buy then sell back to cash) opens no leg", async () => {
+    const w = world(true);
+    const macro = await w.skills.save("tester", { definition: roundTrip });
+    const run = await w.skills.run("tester", macro.id, { params: { amount: "10000000" } });
+    expect(await w.legs(run.takeId)).toEqual([]);
+    expect(run.plan.steps.every((s) => s.legId === undefined)).toBe(true);
+  });
+
+  it("refuses the run, before anything executes, when a position has no exit route", async () => {
+    const w = world(true);
+    w.adapter.exitRoute = async () => {
+      throw new Error("no pool");
+    };
+    const macro = await w.skills.save("tester", { definition: hold });
+    await expect(w.skills.run("tester", macro.id, { params: { amount: "10000000" } })).rejects.toMatchObject({ code: "unavailable", message: expect.stringMatching(/no exit route for SAUCE/) });
     expect(w.sender.sends()).toBe(0);
   });
 });

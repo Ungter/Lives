@@ -10,7 +10,9 @@ import { createLogger } from "../lib/log.js";
 import { makeTakeId } from "../shared/ids.js";
 import type { Clock, ExecutorPort, HcsPublisher, VenueAdapter } from "../shared/ports.js";
 import type { Catalog, ExecutionReport, Network, Plan } from "../shared/schemas.js";
+import { upsertLegs } from "../executor/store.js";
 import { expandMacro, newInvocationId, type ExpandContext } from "./expand.js";
+import { attachMacroLegs } from "./legs.js";
 import { macroFromTake } from "./from-take.js";
 import { MacroError, type Macro } from "./schema.js";
 import { getMacro, listMacros, saveMacro } from "./store.js";
@@ -27,6 +29,8 @@ export interface SkillsDeps {
   usdOf?: ExpandContext["usdOf"];
   /** Take rows for runs that do not name an existing take (default: the Postgres repo). */
   repo?: Pick<TakeRepo, "ensureUser" | "insertTake" | "getTake">;
+  /** The take's funding asset (cash, never a leg). Default USDC. */
+  fundingAsset?: string;
   /** Slippage used to quote `$stepOut` amounts when a step has none. */
   defaultSlippageBps?: number;
   logger?: Logger;
@@ -91,7 +95,7 @@ export function createSkills(deps: SkillsDeps): SkillsApi {
       const invocationId = request.invocationId ?? newInvocationId();
       // Deterministic per invocation: a retry with the same invocation id lands on the same take and the same step keys.
       const takeId = request.takeId ?? makeTakeId(`${macro.id}:${invocationId}`);
-      const plan = await expandMacro(macro, request.params ?? {}, {
+      const expanded = await expandMacro(macro, request.params ?? {}, {
         takeId,
         network: deps.network,
         invocationId,
@@ -100,6 +104,9 @@ export function createSkills(deps: SkillsDeps): SkillsApi {
         ...(deps.usdOf ? { usdOf: deps.usdOf } : {}),
         quoteOut,
       });
+      // The legs the run opens, with exit routes from the venue adapters, so exitTake can unwind a macro take (refused here, before any
+      // step executes, when a position has no exit route).
+      const { plan, legs } = await attachMacroLegs(macro.definition, expanded, { network: deps.network, invocationId, venues: deps.venues, ...(deps.fundingAsset ? { fundingAsset: deps.fundingAsset } : {}) });
       const existing = await repo.getTake(takeId);
       if (existing && existing.userId !== userId) throw new MacroError("not_found", `take ${takeId} not found`);
       if (!existing) {
@@ -114,6 +121,7 @@ export function createSkills(deps: SkillsDeps): SkillsApi {
           intake: { questions: [], clarifications: [], approval: "none" },
         });
       }
+      if (legs.length > 0) await upsertLegs(deps.db, takeId, legs);
       const report = await deps.executor.executePlan(takeId, plan, request.dry === true ? { dryRun: true } : {});
       return { macroId: macro.id, invocationId, takeId, plan, report };
     },
