@@ -57,6 +57,15 @@ export {
   type HcsRecord,
 } from "./decisions.js";
 export {
+  evaluateTrimGuard,
+  remainingFraction,
+  shouldRearm,
+  DEFAULT_TRIM_GUARD,
+  type TrimGuardConfig,
+  type TrimGuardResult,
+  type TrimRecord,
+} from "./guards.js";
+export {
   createGraphEvents,
   createPgGraphEvents,
   encodeWire,

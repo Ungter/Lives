@@ -12,12 +12,11 @@ import {
   recordFindings,
   DEFAULT_CONVICTION,
   type DecisionResult,
-  type FindingInput,
-} from "../agent/evidence/index.js";
+  type FindingInput, evaluateTrimGuard, shouldRearm, DEFAULT_TRIM_GUARD, TrimGuardConfig, TrimRecord } from "../agent/evidence/index.js";
 import type { Db } from "../db/client.js";
 import { systemClock } from "../lib/clock.js";
 import { createLogger, type Logger } from "../lib/log.js";
-import type { Clock, ExecutorPort, GraphEvents, HcsPublisher, LlmClient, PriceSource, Stoppable } from "../shared/ports.js";
+import type { Clock, ExecutorPort, GraphEvents, HcsPublisher, LlmClient, PriceSource, Stoppable, PolicyEngine } from "../shared/ports.js";
 import {
   ThesisSchema,
   type ActionDecision,
@@ -29,8 +28,9 @@ import {
   type Profile,
   type Thesis,
 } from "../shared/schemas.js";
-import type { ExecutorHandle } from "../executor/index.js";
+import type { ExecutorHandle, DecisionMeta } from "../executor/index.js";
 import { loadWatchedTakes, usdPairFor, USD_STABLES, type FireInfo } from "../watcher/index.js";
+import { TOOL_NAMES } from "../router/index.js";
 
 export interface RawEvidence {
   /** Finding text. Untrusted: it is sanitized and fenced before the model sees it and before it enters the graph. */
@@ -52,6 +52,17 @@ export interface EvidenceAgentDeps {
   logger?: Logger;
   /** Conviction step size k. */
   k?: number;
+  /**
+   * Policy engine consulted (preTool, monitor phase, actor agent) before every conviction trim or exit. deny: nothing runs;
+   * needs_approval: the decision is parked for the owner. The executor gates every step again at postNormalize / postCore.
+   */
+  policy?: Pick<PolicyEngine, "evaluate">;
+  /** Network the policy engine is bound to (default testnet). */
+  network?: Network;
+  /** Trim hysteresis, cooldown and floor (defaults: DEFAULT_TRIM_GUARD). */
+  guard?: Partial<TrimGuardConfig>;
+  /** How long a parked decision waits for the owner (default 24 h). */
+  pendingTtlMs?: number;
 }
 
 export type AgentAction = "none" | "exit" | "trim" | "awaiting_approval";
@@ -65,14 +76,27 @@ export interface AgentOutcome {
   acted: AgentAction;
   report?: ExecutionReport;
   warnings: string[];
+  /** Decision node id (the id used by /takes/:id/pending/:decisionId/*). */
+  decisionId?: string;
+  /** Why a trim was held back (cooldown, same band, floor) or an action was blocked by policy. */
+  note?: string;
 }
 
 export interface PendingDecision {
+  /** Decision node id; unique per take. */
+  id: string;
   action: "exit" | "trim";
   trimPct?: number;
   decisionNode: string;
   rationale: string;
   at: string;
+  expiresAt: string;
+  status: "pending" | "approved" | "rejected" | "expired" | "superseded";
+  /** Why it is parked: the autonomy level / threshold, or a policy needs_approval. */
+  reason: "autonomy" | "policy";
+  conviction?: number;
+  findingIds: string[];
+  graphHash?: string;
 }
 
 export interface EvidenceAgent {
@@ -82,9 +106,18 @@ export interface EvidenceAgent {
   ingest(takeId: string, items: readonly RawEvidence[]): Promise<AgentOutcome | undefined>;
   /** Records the decision node of a rule-triggered exit (called by the watcher after the exit ran). */
   recordRuleExit(info: FireInfo): Promise<void>;
+  /** The newest still-pending (not expired) parked decision. */
   pending(takeId: string): Promise<PendingDecision | undefined>;
-  /** Owner approval of a parked decision: runs it. */
-  approve(takeId: string): Promise<AgentOutcome["report"] | undefined>;
+  /** Every decision of the take that was parked, newest first (any status). Expired ones are marked first. */
+  listPending(takeId: string): Promise<PendingDecision[]>;
+  /** Owner approval of a parked decision (default: the newest): runs it exactly once. */
+  approve(takeId: string, decisionId?: string): Promise<AgentOutcome["report"] | undefined>;
+  /** Like approve, with the decision. Undefined when nothing pending (or expired). */
+  approveDecision(takeId: string, decisionId?: string): Promise<{ decision: PendingDecision; report?: ExecutionReport; note?: string } | undefined>;
+  /** Owner rejection: nothing runs. Undefined when nothing pending. */
+  reject(takeId: string, decisionId?: string): Promise<PendingDecision | undefined>;
+  /** Marks parked decisions past their expiry as expired. Returns how many. */
+  expirePending(): Promise<number>;
 }
 
 interface TakeRow {
@@ -96,12 +129,41 @@ interface TakeRow {
   autonomy_level: "ask" | "threshold" | "auto" | null;
 }
 
-const pendingKey = (takeId: string) => `agent:pending:${takeId}`;
+const DEFAULT_PENDING_TTL_MS = 24 * 3_600_000;
+
+/** What the executor and the HCS TRIM / EXIT envelope need to know about the conviction decision that is being acted on. */
+interface DecisionCtx {
+  decisionId: string;
+  conviction: number;
+  tauTrim: number;
+  tauExit: number;
+  findingIds: string[];
+  graphHash: string;
+}
+
+interface PendingRow {
+  take_id: string;
+  decision_id: string;
+  action: "exit" | "trim";
+  trim_pct: string | null;
+  rationale: string;
+  conviction: string | null;
+  finding_ids: string[];
+  graph_hash: string | null;
+  reason: "autonomy" | "policy";
+  status: PendingDecision["status"];
+  created_at: Date;
+  expires_at: Date;
+}
 
 export function createEvidenceAgent(deps: EvidenceAgentDeps): EvidenceAgent {
   const logger = deps.logger ?? createLogger("agent");
   const clock = deps.clock ?? systemClock;
   const { db } = deps;
+  const guardConfig: TrimGuardConfig = { ...DEFAULT_TRIM_GUARD, ...deps.guard };
+  const pendingTtlMs = deps.pendingTtlMs ?? DEFAULT_PENDING_TTL_MS;
+  const network = deps.network ?? "testnet";
+  const nowIso = () => new Date(clock.now()).toISOString();
 
   async function loadTake(takeId: string): Promise<TakeRow | undefined> {
     const res = await db.query<TakeRow>(
@@ -153,17 +215,162 @@ export function createEvidenceAgent(deps: EvidenceAgentDeps): EvidenceAgent {
     return seeded;
   }
 
-  async function run(takeId: string, decision: ActionDecision, decisionNode: string): Promise<{ acted: AgentAction; report?: ExecutionReport }> {
+  // --- executed-action log (hysteresis, cooldown, floor) ------------------------------------------------------------------
+
+  async function trimHistory(takeId: string): Promise<TrimRecord[]> {
+    const res = await db.query<{ pct: string; rearmed: boolean; acted_at: Date }>(
+      "SELECT pct, rearmed, acted_at FROM conviction_actions WHERE take_id = $1 AND action = 'trim' ORDER BY acted_at, id",
+      [takeId],
+    );
+    return res.rows.map((r) => ({ pct: Number(r.pct), rearmed: r.rearmed, atMs: new Date(r.acted_at).getTime() }));
+  }
+
+  async function logAction(takeId: string, ctx: DecisionCtx, action: "trim" | "exit", pct: number, via: "auto" | "approved"): Promise<void> {
+    await db.query(
+      "INSERT INTO conviction_actions (take_id, decision_id, action, pct, conviction, via, acted_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      [takeId, ctx.decisionId, action, pct, ctx.conviction, via, nowIso()],
+    );
+  }
+
+  /** Re-arms trimming once conviction has recovered above tauTrim + band. */
+  async function rearmIfRecovered(takeId: string, conviction: number, tauTrim: number): Promise<void> {
+    if (!shouldRearm(conviction, tauTrim, guardConfig.rearmBand)) return;
+    await db.query("UPDATE conviction_actions SET rearmed = true WHERE take_id = $1 AND action = 'trim' AND NOT rearmed", [takeId]);
+  }
+
+  const metaOf = (ctx: DecisionCtx): DecisionMeta => ({
+    conviction: ctx.conviction,
+    tauTrim: ctx.tauTrim,
+    tauExit: ctx.tauExit,
+    findingIds: ctx.findingIds,
+    graphHash: ctx.graphHash,
+  });
+
+  // --- parked decisions ----------------------------------------------------------------------------------------------------
+
+  const rowToPending = (r: PendingRow): PendingDecision => ({
+    id: r.decision_id,
+    action: r.action,
+    ...(r.trim_pct !== null ? { trimPct: Number(r.trim_pct) } : {}),
+    decisionNode: r.decision_id,
+    rationale: r.rationale,
+    at: new Date(r.created_at).toISOString(),
+    expiresAt: new Date(r.expires_at).toISOString(),
+    status: r.status,
+    reason: r.reason,
+    ...(r.conviction !== null ? { conviction: Number(r.conviction) } : {}),
+    findingIds: Array.isArray(r.finding_ids) ? r.finding_ids : [],
+    ...(r.graph_hash ? { graphHash: r.graph_hash } : {}),
+  });
+
+  async function expirePending(): Promise<number> {
+    const res = await db.query("UPDATE pending_decisions SET status = 'expired', resolved_at = $1 WHERE status = 'pending' AND expires_at <= $1", [nowIso()]);
+    return res.rowCount ?? 0;
+  }
+
+  async function listPending(takeId: string): Promise<PendingDecision[]> {
+    await expirePending();
+    const res = await db.query<PendingRow>("SELECT * FROM pending_decisions WHERE take_id = $1 ORDER BY created_at DESC, decision_id DESC", [takeId]);
+    return res.rows.map(rowToPending);
+  }
+
+  async function pending(takeId: string): Promise<PendingDecision | undefined> {
+    return (await listPending(takeId)).find((p) => p.status === "pending");
+  }
+
+  /** Parks a decision for the owner. An exit supersedes parked trims; a parked exit or an identical parked decision is kept. */
+  async function park(takeId: string, ctx: DecisionCtx, decision: ActionDecision, reason: "autonomy" | "policy"): Promise<void> {
+    await expirePending();
+    const open = (await db.query<PendingRow>("SELECT * FROM pending_decisions WHERE take_id = $1 AND status = 'pending'", [takeId])).rows;
+    if (open.some((p) => p.action === "exit" || p.action === decision.action)) {
+      if (decision.action !== "exit" || open.some((p) => p.action === "exit")) return;
+    }
+    await db.query("UPDATE pending_decisions SET status = 'superseded', resolved_at = $2 WHERE take_id = $1 AND status = 'pending'", [takeId, nowIso()]);
+    await db.query(
+      `INSERT INTO pending_decisions (take_id, decision_id, action, trim_pct, rationale, conviction, tau_trim, tau_exit, finding_ids, graph_hash, reason, created_at, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13)
+       ON CONFLICT (take_id, decision_id) DO NOTHING`,
+      [
+        takeId,
+        ctx.decisionId,
+        decision.action,
+        decision.trimPct ?? null,
+        decision.rationale,
+        ctx.conviction,
+        ctx.tauTrim,
+        ctx.tauExit,
+        JSON.stringify(ctx.findingIds),
+        ctx.graphHash,
+        reason,
+        nowIso(),
+        new Date(clock.now() + pendingTtlMs).toISOString(),
+      ],
+    );
+    logger.info("decision parked for owner approval", { takeId, action: decision.action, reason });
+  }
+
+  // --- acting --------------------------------------------------------------------------------------------------------------
+
+  type RunResult = { acted: AgentAction; report?: ExecutionReport; note?: string; parkedBy?: "policy" };
+
+  /** First step error that is a policy verdict ("policy_denied(stage): ..." / "needs_approval(stage): ..."), if any. */
+  function policyVerdict(report: ExecutionReport): { kind: "denied" | "needs_approval"; message: string } | undefined {
+    for (const s of report.steps) {
+      if (s.error?.startsWith("needs_approval(")) return { kind: "needs_approval", message: s.error };
+      if (s.error?.startsWith("policy_denied(")) return { kind: "denied", message: s.error };
+    }
+    return undefined;
+  }
+
+  /** The policy engine's view of a conviction exit / trim before anything is built (preTool, monitor phase, actor agent). */
+  async function precheck(takeId: string, action: "exit" | "trim", via: "auto" | "approved"): Promise<{ verdict: "ok" | "denied" | "needs_approval"; note?: string }> {
+    if (!deps.policy) return { verdict: "ok" };
+    const d = await deps.policy.evaluate("preTool", {
+      network,
+      phase: "monitor",
+      takeId,
+      toolName: TOOL_NAMES.vaultExit,
+      actor: "agent",
+      params: { exit: true, ...(action === "trim" ? { trim: true } : {}) },
+    });
+    const why = d.reasons.filter((r) => r.severity !== "info").map((r) => `${r.rule}: ${r.message}`).join("; ");
+    if (d.outcome === "deny") return { verdict: "denied", note: `policy denied the ${action}: ${why}` };
+    // An owner's explicit approval answers a needs_approval verdict.
+    if (d.outcome === "needs_approval" && via === "auto") return { verdict: "needs_approval", note: `policy requires approval for the ${action}: ${why}` };
+    return { verdict: "ok" };
+  }
+
+  async function run(takeId: string, decision: ActionDecision, ctx: DecisionCtx, via: "auto" | "approved"): Promise<RunResult> {
     if (decision.action === "hold") return { acted: "none" };
+    const pre = await precheck(takeId, decision.action, via);
+    if (pre.verdict === "denied") return { acted: "none", note: pre.note };
+    if (pre.verdict === "needs_approval") return { acted: "awaiting_approval", note: pre.note, parkedBy: "policy" };
+
     if (decision.action === "exit") {
-      const report = await deps.executor.exitTake(takeId, decision.rationale, "agent");
+      const report = await deps.executor.exitTake(takeId, decision.rationale, "agent", metaOf(ctx));
+      const verdict = policyVerdict(report);
+      if (verdict?.kind === "needs_approval" && via === "auto") return { acted: "awaiting_approval", report, note: verdict.message, parkedBy: "policy" };
+      if (verdict) return { acted: "none", report, note: verdict.message };
+      await logAction(takeId, ctx, "exit", 100, via);
       return { acted: "exit", report };
     }
+
     if (!deps.executor.trimTake) {
       logger.warn("executor cannot trim; leaving the decision recorded only", { takeId });
       return { acted: "none" };
     }
-    const report = await deps.executor.trimTake(takeId, decision.trimPct ?? 25, decision.rationale, `${takeId}:${decisionNode}`);
+    // The floor always applies. Hysteresis and cooldown guard automatic trims; an owner's approval waives them.
+    const history = await trimHistory(takeId);
+    const guard = evaluateTrimGuard(
+      { conviction: ctx.conviction, tauTrim: ctx.tauTrim, requestedPct: decision.trimPct ?? 25, history, nowMs: clock.now() },
+      via === "approved" ? { ...guardConfig, cooldownMs: 0, rearmBand: 0 } : guardConfig,
+    );
+    if (!guard.allowed) return { acted: "none", note: guard.detail };
+    const report = await deps.executor.trimTake(takeId, guard.pct, decision.rationale, `${takeId}:${ctx.decisionId}`, metaOf(ctx));
+    const verdict = policyVerdict(report);
+    if (verdict?.kind === "needs_approval" && via === "auto") return { acted: "awaiting_approval", report, note: verdict.message, parkedBy: "policy" };
+    if (verdict) return { acted: "none", report, note: verdict.message };
+    await logAction(takeId, ctx, "trim", guard.pct, via);
     return { acted: "trim", report };
   }
 
@@ -206,49 +413,112 @@ export function createEvidenceAgent(deps: EvidenceAgentDeps): EvidenceAgent {
       profile,
       { positionUsd: Number(take.amount_usd), autonomyLevel: take.autonomy_level ?? "threshold" },
     );
+    await rearmIfRecovered(takeId, result.conviction, profile.tauTrim);
 
-    const base = { takeId, decision: result.decision, previous: result.previous, conviction: result.conviction, graphHash: result.graphHash, warnings: result.warnings };
+    const base = {
+      takeId,
+      decision: result.decision,
+      previous: result.previous,
+      conviction: result.conviction,
+      graphHash: result.graphHash,
+      warnings: result.warnings,
+      decisionId: result.decisionNodeId,
+    };
     if (result.decision.action === "hold") return { ...base, acted: "none" };
-    if (result.decision.requiresApproval) {
-      const pending: PendingDecision = {
-        action: result.decision.action,
-        ...(result.decision.trimPct !== undefined ? { trimPct: result.decision.trimPct } : {}),
-        decisionNode: result.decisionNodeId,
-        rationale: result.decision.rationale,
-        at: new Date(clock.now()).toISOString(),
-      };
-      await db.query(
-        "INSERT INTO watcher_state (key, value, updated_at) VALUES ($1, $2::jsonb, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
-        [pendingKey(takeId), JSON.stringify(pending)],
+
+    const ctx: DecisionCtx = {
+      decisionId: result.decisionNodeId,
+      conviction: result.conviction,
+      tauTrim: profile.tauTrim,
+      tauExit: profile.tauExit,
+      findingIds: result.findingIds,
+      graphHash: result.graphHash,
+    };
+    let decision = result.decision;
+    if (decision.action === "trim") {
+      // Hysteresis / cooldown / floor first: a trim that may not run is neither parked nor executed.
+      const guard = evaluateTrimGuard(
+        { conviction: result.conviction, tauTrim: profile.tauTrim, requestedPct: decision.trimPct ?? 25, history: await trimHistory(takeId), nowMs: clock.now() },
+        guardConfig,
       );
-      logger.info("decision needs owner approval", { takeId, action: pending.action });
+      if (!guard.allowed) {
+        logger.info("trim held back", { takeId, reason: guard.reason });
+        return { ...base, acted: "none", note: guard.detail };
+      }
+      decision = { ...decision, trimPct: guard.pct };
+    }
+    if (decision.requiresApproval) {
+      await park(takeId, ctx, decision, "autonomy");
       return { ...base, acted: "awaiting_approval" };
     }
     try {
-      const acted = await run(takeId, result.decision, result.decisionNodeId);
-      return { ...base, ...acted };
+      const acted = await run(takeId, decision, ctx, "auto");
+      if (acted.acted === "awaiting_approval") await park(takeId, ctx, decision, "policy");
+      return { ...base, ...acted, warnings: acted.note ? [...result.warnings, acted.note] : result.warnings };
     } catch (err) {
       logger.error("acting on the decision failed", { takeId, err: String(err) });
       return { ...base, acted: "none", warnings: [...result.warnings, `action failed: ${String(err)}`] };
     }
   }
 
-  async function pending(takeId: string): Promise<PendingDecision | undefined> {
-    const res = await db.query<{ value: PendingDecision }>("SELECT value FROM watcher_state WHERE key = $1", [pendingKey(takeId)]);
-    return res.rows[0]?.value;
+  /** Atomically claims one pending decision (newest when `decisionId` is omitted) so it can resolve only once. */
+  async function claim(takeId: string, decisionId: string | undefined, status: "approved" | "rejected"): Promise<PendingDecision | undefined> {
+    await expirePending();
+    const res = await db.query<PendingRow>(
+      `UPDATE pending_decisions SET status = $4, resolved_at = $3
+        WHERE take_id = $1 AND status = 'pending'
+          AND decision_id = COALESCE($2, (SELECT decision_id FROM pending_decisions WHERE take_id = $1 AND status = 'pending' ORDER BY created_at DESC, decision_id DESC LIMIT 1))
+        RETURNING *`,
+      [takeId, decisionId ?? null, nowIso(), status],
+    );
+    return res.rows[0] ? rowToPending(res.rows[0]) : undefined;
+  }
+
+  async function approveDecision(takeId: string, decisionId?: string): Promise<{ decision: PendingDecision; report?: ExecutionReport; note?: string } | undefined> {
+    const p = await claim(takeId, decisionId, "approved");
+    if (!p) return undefined;
+    const take = await loadTake(takeId);
+    if (!take || (take.status !== "open" && take.status !== "partial")) {
+      return { decision: p, note: `take is ${take?.status ?? "missing"}; nothing to do` };
+    }
+    const decision: ActionDecision = { action: p.action, ...(p.trimPct !== undefined ? { trimPct: p.trimPct } : {}), requiresApproval: false, rationale: `${p.rationale} (owner approved)` };
+    const profile = await deps.getProfile(take.user_id);
+    const ctx: DecisionCtx = {
+      decisionId: p.id,
+      conviction: p.conviction ?? DEFAULT_CONVICTION,
+      tauTrim: profile.tauTrim,
+      tauExit: profile.tauExit,
+      findingIds: p.findingIds,
+      graphHash: p.graphHash ?? "",
+    };
+    try {
+      const out = await run(takeId, decision, ctx, "approved");
+      return { decision: p, report: out.report, ...(out.note ? { note: out.note } : {}) };
+    } catch (err) {
+      // The executor threw before doing anything durable: hand the decision back so it can be retried.
+      await db.query("UPDATE pending_decisions SET status = 'pending', resolved_at = NULL WHERE take_id = $1 AND decision_id = $2 AND status = 'approved'", [takeId, p.id]);
+      throw err;
+    }
   }
 
   return {
     seedTake,
     ingest,
     pending,
-    async approve(takeId) {
-      const p = await pending(takeId);
-      if (!p) return undefined;
-      const decision: ActionDecision = { action: p.action, ...(p.trimPct !== undefined ? { trimPct: p.trimPct } : {}), requiresApproval: false, rationale: `${p.rationale} (owner approved)` };
-      const { report } = await run(takeId, decision, p.decisionNode);
-      await db.query("DELETE FROM watcher_state WHERE key = $1", [pendingKey(takeId)]);
-      return report;
+    listPending,
+    expirePending,
+    approveDecision,
+    async approve(takeId, decisionId) {
+      return (await approveDecision(takeId, decisionId))?.report;
+    },
+    async reject(takeId, decisionId) {
+      const p = await claim(takeId, decisionId, "rejected");
+      if (p) {
+        await recordDecisionNode({ db, events: deps.events, clock }, takeId, `Owner rejected ${p.action}${p.trimPct !== undefined ? ` ${p.trimPct}%` : ""}: ${p.rationale}`, [p.id]).catch((err: unknown) =>
+          logger.warn("could not record the rejection", { takeId, err: String(err) }),
+        );
+      }
+      return p;
     },
     async recordRuleExit(info) {
       const kinds = info.triggered.map((t) => t.condition.kind).join(", ");

@@ -113,6 +113,14 @@ export const EnvSchema = z.object({
     FACTORY_AUDIT: flag,
     FACTORY_MAX_FIX_ITERATIONS: withDefault(z.coerce.number().int().min(0).max(20), 3),
     CONSOLIDATION_HOUR_UTC: withDefault(z.coerce.number().int().min(0).max(23), 3),
+    /** S6: minimum minutes between two conviction-driven trims of one take. */
+    AGENT_TRIM_COOLDOWN_MIN: withDefault(z.coerce.number().min(0), 60),
+    /** S6: conviction must recover this far above tauTrim before the next trim is allowed (hysteresis band). */
+    AGENT_TRIM_REARM_BAND: withDefault(z.coerce.number().min(0).max(0.5), 0.05),
+    /** S6: repeated trims never shrink a position below this percent of its size; only an exit decision closes it. */
+    AGENT_MIN_POSITION_PCT: withDefault(z.coerce.number().min(0).max(100), 25),
+    /** S6: minutes a parked decision waits for the owner before it expires. */
+    AGENT_PENDING_TTL_MIN: withDefault(z.coerce.number().min(1), 1440),
     SKEPTIC_ENABLED: flagOn,
     SKEPTIC_FADE: flag,
     SKEPTIC_HCS_TOPIC_ID: optional(HederaIdSchema),
