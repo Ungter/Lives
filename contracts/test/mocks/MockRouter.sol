@@ -40,6 +40,35 @@ contract MockRouter {
         }
     }
 
+    /// @dev Native HBAR variants (TakeVault adapter tests): `msg.value` is tinybars and the path starts or ends with WHBAR. The router needs
+    ///      a native balance to pay out (`vm.deal`).
+    receive() external payable {}
+
+    function swapExactETHForTokens(uint256 amountOutMin, address[] calldata path, address to, uint256)
+        external
+        payable
+        returns (uint256[] memory amounts)
+    {
+        amounts = getAmountsOut(msg.value, path);
+        uint256 out = amounts[amounts.length - 1];
+        if (enforceMin) require(out >= amountOutMin, "INSUFFICIENT_OUTPUT_AMOUNT");
+        MockERC20(path[path.length - 1]).mint(to, out);
+        lastOut = out;
+    }
+
+    function swapExactTokensForETH(uint256 amountIn, uint256 amountOutMin, address[] calldata path, address to, uint256)
+        external
+        returns (uint256[] memory amounts)
+    {
+        amounts = getAmountsOut(amountIn, path);
+        uint256 out = amounts[amounts.length - 1];
+        if (enforceMin) require(out >= amountOutMin, "INSUFFICIENT_OUTPUT_AMOUNT");
+        require(IERC20(path[0]).transferFrom(msg.sender, address(this), amountIn), "pull");
+        (bool ok,) = to.call{value: out}("");
+        require(ok, "send native");
+        lastOut = out;
+    }
+
     function swapExactTokensForTokens(uint256 amountIn, uint256 amountOutMin, address[] calldata path, address to, uint256)
         external
         returns (uint256[] memory amounts)
