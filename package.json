@@ -28,6 +28,7 @@
     "takes:arm": "tsx scripts/takes/cli.ts arm",
     "takes:armed": "tsx scripts/takes/cli.ts armed",
     "takes:cancel": "tsx scripts/takes/cli.ts cancel",
+    "approvals": "tsx src/approvals/cli.ts",
     "demo:dry": "tsx scripts/demo/dry-run.ts",
     "demo:fork": "tsx scripts/demo/m11-fork.ts",
     "report:git": "git --no-pager log --shortstat --oneline -n 80 && git status --short",
