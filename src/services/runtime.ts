@@ -25,7 +25,8 @@ import { createBonzoAdapter } from "../tools/index.js";
 import { endpointOrigins, parseEndpoints } from "../x402/news.js";
 import { getVenueAdapters, saucerSwapAddresses, STADER_MAINNET } from "../venues/index.js";
 import { createChainlinkPriceSource, createFallbackPriceSource, createPythPriceSource, pythOptionsFromEnv, type HealthFactorReader } from "../watcher/index.js";
-import { createFlashExecutorDecoder, createSaucerSwapPositionDecoder, createStaderDecoder, type CalldataDecoder } from "./decoders.js";
+import { vaultContracts, vaultRoutingFromEnv, type VaultRouting } from "../vault/routing.js";
+import { createFlashExecutorDecoder, createSaucerSwapPositionDecoder, createStaderDecoder, createTakeVaultDecoder, type CalldataDecoder } from "./decoders.js";
 
 export interface RuntimeOptions {
   env?: Env;
@@ -73,6 +74,8 @@ export interface Runtime {
   approvals: ApprovalService;
   /** EVM address that sends and receives (the operator's ECDSA alias), when an operator key is configured. */
   account?: string;
+  /** TakeVault routing when TAKE_VAULT_<NETWORK> is set (S1). */
+  vault?: VaultRouting;
   /** Flash client deps (testnet only). */
   flashDeps?: FlashDeps;
   flash?: FlashPort;
@@ -151,6 +154,9 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
   const saucer = saucerSwapAddresses(env, network);
   const decoders: CalldataDecoder[] = [createStaderDecoder(), createSaucerSwapPositionDecoder(saucer.positionManager)];
   if (flashAddress) decoders.push(createFlashExecutorDecoder(flashAddress));
+  // TakeVault (S1): venue legs and exits go through the vault when TAKE_VAULT_<NETWORK> is set; unset changes nothing.
+  const vault = vaultRoutingFromEnv(env, network, { rpc });
+  if (vault) decoders.push(createTakeVaultDecoder(vault.address, saucer.whbar));
   // Venue contracts the agent may call or approve (the env-derived list covers testnet tokens, Bonzo and the routers named in env).
   const venueContracts = [
     saucer.v1Router,
@@ -159,6 +165,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     saucer.whbar,
     ...(network === "mainnet" ? [STADER_MAINNET.stakingContractId, STADER_MAINNET.undelegationContractId, STADER_MAINNET.hbarxTokenId] : []),
     ...(flashAddress ? [flashAddress] : []),
+    ...(vault ? vaultContracts(vault) : []),
   ];
 
   const policy = createPolicyEngine({
@@ -207,6 +214,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     catalog,
     ...(account ? { account } : {}),
     ...(sender ? { sender } : {}),
+    ...(vault ? { vault } : {}),
     clock: options.clock,
     // Dependent steps cannot be simulated honestly in a dry run (earlier steps are not sent); live runs stay strict.
     dryRunDependentReverts: true,
@@ -252,6 +260,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     executor,
     approvals,
     ...(account ? { account } : {}),
+    ...(vault ? { vault } : {}),
     ...(flashDeps ? { flashDeps } : {}),
     ...(flash ? { flash } : {}),
     ...(healthFactors ? { healthFactors } : {}),

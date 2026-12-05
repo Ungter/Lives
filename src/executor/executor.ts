@@ -39,6 +39,8 @@ import { groupSteps, orderSteps } from "./dag.js";
 import { createLedger, txIdAgeSec, type ExecutionRow } from "./ledger.js";
 import { oracleMinOut, usdValueOf, type PricingDeps } from "./pricing.js";
 import { SendUncertainError, createSdkSender, evmAddressOfAccount } from "./sender.js";
+import { encodeExit, encodeOpenTake, vaultExitReason } from "../vault/encode.js";
+import { exitRoutesForLegs, routesThroughVault, translateToVault } from "../vault/routing.js";
 import { loadLegs, loadTake, setTakeStatus, updateLeg, upsertLegs } from "./store.js";
 import { assetTokenId } from "../catalog/index.js";
 import type { DecisionMeta, ExecutorDeps, ExecutorHandle, NativeAction, PollOptions, SendResult, TxSender } from "./types.js";
@@ -124,7 +126,8 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     const id = payerId();
     return id ? evmAddressOfAccount(id) : undefined;
   };
-  const watched = (): readonly string[] => deps.accounts ?? (payerId() ? [payerId()!] : []);
+  const watched = (): readonly string[] =>
+    deps.accounts ?? [...(payerId() ? [payerId()!] : []), ...(deps.vault?.accountId ? [deps.vault.accountId] : [])];
   const resolveAsset = (ref: string): string => {
     if (deps.resolveAsset) return deps.resolveAsset(ref);
     if (ref === "HBAR") return ref;
@@ -298,14 +301,19 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     return quote;
   }
 
-  async function buildEvm(step: PlanStep, quote: Quote | undefined): Promise<TxRequest> {
+  async function buildEvm(step: PlanStep, quote: Quote | undefined, takeId?: string): Promise<TxRequest> {
+    // Vault mode: the venue's own transaction is built with the vault as the account (it receives the output) and only decoded; what is
+    // sent is `vault.execute(takeId, adapter, data)`. Steps that already target the vault, and venues without a vault adapter, are untouched.
+    const vault = takeId !== undefined && step.venue !== "vault" && routesThroughVault(deps.vault, step.venue) ? deps.vault : undefined;
+    const viaVault = async (tx: TxRequest): Promise<TxRequest> =>
+      vault ? translateToVault({ routing: vault, venue: step.venue, takeId: takeId!, tx, quote }) : tx;
     const direct = TxRequestSchema.safeParse(step.params.tx);
-    if (direct.success) return direct.data;
+    if (direct.success) return viaVault(direct.data);
     const adapter = adapterFor(step.venue);
     if (!adapter) throw new Error(`no venue adapter for ${step.venue} on ${network}`);
-    const account = accountAddress();
+    const account = vault ? vault.address : accountAddress();
     if (!account) throw new Error("no sender account configured (set HEDERA_<NETWORK>_OPERATOR_ID or ExecutorDeps.account)");
-    return TxRequestSchema.parse(await adapter.buildTx({ network, action: step.action, account, quote, params: step.params }));
+    return viaVault(TxRequestSchema.parse(await adapter.buildTx({ network, action: step.action, account, quote, params: step.params })));
   }
 
   /** Mirror-node simulation with a funded `from` (HIP-1217). A failed simulation aborts the step. */
@@ -419,7 +427,7 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
       if (step.kind === "native") native = parseNative(step);
       else if (step.kind === "evm") {
         quote = await resolveQuote(step, adapter);
-        tx = await buildEvm(step, quote);
+        tx = await buildEvm(step, quote, env_.takeId);
       } else {
         if (!adapter?.intent) return fail(`build_failed: venue ${step.venue} has no async intent API on ${network}`);
         quote = await resolveQuote(step, adapter);
@@ -888,7 +896,7 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
         if (step.kind === "native") parseNative(step);
         else if (step.kind === "evm") {
           quote = await resolveQuote(step, adapterFor(step.venue));
-          tx = await buildEvm(step, quote);
+          tx = await buildEvm(step, quote, env_.takeId);
         } else if (!adapterFor(step.venue)?.intent) return { step, error: `build_failed: venue ${step.venue} has no async intent API on ${network}` };
         else quote = QuoteSchema.safeParse(step.params.quote).data;
         const ctx = policyCtx(step, env_, { tx, quote });
@@ -901,11 +909,80 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     return undefined;
   }
 
+  // --- TakeVault (S1): open with the committed exit routes, exit through the vault ---------------------------------------------
+
+  const VAULT_OPEN_ID = "vault:open";
+  const vaultOpenKey = (takeId: string): string => `${takeId}:${VAULT_OPEN_ID}`;
+
+  function vaultStep(id: string, key: string, action: string, tx: TxRequest, extra: JsonObject = {}): PlanStep {
+    return {
+      id,
+      kind: "evm",
+      venue: "vault",
+      action,
+      params: { tx: tx as unknown as JsonObject, ...extra },
+      dependsOn: [],
+      preconditions: [],
+      compensation: { action: "none", description: "vault calls are not compensated", params: {} },
+      requiresSimulation: true,
+      idempotencyKey: key,
+    };
+  }
+
+  /** The vault `openTake` step (committing the legs' exit routes) in front of the plan; vault-routed steps wait for it. No vault: unchanged. */
+  async function withVaultOpen(takeId: string, steps: readonly PlanStep[]): Promise<PlanStep[]> {
+    const routing = deps.vault;
+    if (!routing) return [...steps];
+    const exits = exitRoutesForLegs(routing, await loadLegs(db, takeId));
+    const calldata = encodeOpenTake(takeId as `0x${string}`, exits);
+    const open = vaultStep(VAULT_OPEN_ID, vaultOpenKey(takeId), "openTake", { target: routing.address, calldata, value: "0" });
+    return [open, ...steps.map((s) => (s.kind === "evm" && routesThroughVault(routing, s.venue) ? { ...s, dependsOn: [...s.dependsOn, open.id] } : s))];
+  }
+
+  /** A take is vault-bound once its `openTake` step has run (settled, or simulated in a dry run). */
+  async function vaultBound(takeId: string): Promise<boolean> {
+    if (!deps.vault) return false;
+    const row = await ledger.get(vaultOpenKey(takeId));
+    return row?.status === "settled" || row?.status === "simulated";
+  }
+
+  /** First key whose step is not a settled exit that left the take open on-chain (a partial vault exit is retried with a new key). */
+  async function vaultExitKey(takeId: string): Promise<string> {
+    const base = `${takeId}:exit:vault`;
+    for (let n = 0; n < 50; n++) {
+      const key = n === 0 ? base : `${base}:r${n}`;
+      const row = await ledger.get(key);
+      if (!row) return key;
+      if (row.status === "simulated") return key;
+      if (row.status === "settled" && (await deps.vault?.takeState?.(takeId)) === "exited") return key;
+    }
+    throw new Error(`too many vault exit attempts for ${takeId}`);
+  }
+
+  /** Full exit through `vault.exit`: one call, the committed routes, minOut computed on-chain. Per-leg results share the one step. */
+  async function vaultExit(takeId: string, legs: readonly Leg[], source: ExitSource, env_: RunEnv): Promise<{ done: Unwound[]; steps: StepResult[] }> {
+    const routing = deps.vault!;
+    const key = await vaultExitKey(takeId);
+    const calldata = encodeExit(takeId as `0x${string}`, vaultExitReason(source));
+    const step = vaultStep(key.slice(takeId.length + 1), key, "exit", { target: routing.address, calldata, value: "0" }, { exit: true });
+    const before = await ledger.get(key);
+    let res = await runStep(step, env_);
+    if (res.status === "settled" && !env_.dryRun) {
+      const state = await routing.takeState?.(takeId).catch(() => undefined);
+      if (state !== undefined && state !== "exited") {
+        res = StepResultSchema.parse({ ...res, status: "failed", error: "vault exit incomplete: a route failed (stale oracle or adapter) and the take is still open on-chain; retry" });
+      }
+    }
+    const fresh = before?.status !== "settled";
+    const done = legs.map((leg, i) => ({ legId: leg.id, fresh, result: i === 0 ? res : StepResultSchema.parse({ ...res, amounts: {} }) }));
+    return { done, steps: [res] };
+  }
+
   async function executePlanLocked(takeId: string, planInput: Plan, options: ExecutePlanOptions = {}): Promise<ExecutionReport> {
     const plan = PlanSchema.parse(planInput);
     if (plan.takeId !== takeId) throw new Error(`plan is for take ${plan.takeId}, not ${takeId}`);
     if (plan.network !== network) throw new Error(`plan is for ${plan.network} but the executor is bound to ${network}`);
-    const ordered = orderSteps(plan.steps);
+    const ordered = await withVaultOpen(takeId, orderSteps(plan.steps));
     const dryRun = effectiveDryRun(options.dryRun);
     const env_: RunEnv = { takeId, dryRun, signal: options.signal, exit: false, actor: "agent", plan };
     const take = await loadTake(db, takeId);
@@ -1186,8 +1263,10 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
 
     const legs = (await loadLegs(db, takeId)).filter((l) => l.status !== "exited" && l.status !== "planned");
     const bps = Math.round(Math.min(100, Math.max(0, pct)) * 100);
-    const done = await unwindLegs(takeId, legs, bps, keyBase, env_);
-    const steps = done.map((d) => d.result);
+    // A vault-bound take exits in one `vault.exit` call (its committed routes); a trim still goes leg by leg through `vault.execute`.
+    const vaultOut = pct >= 100 && (await vaultBound(takeId)) ? await vaultExit(takeId, legs, source, env_) : undefined;
+    const done = vaultOut?.done ?? (await unwindLegs(takeId, legs, bps, keyBase, env_));
+    const steps = vaultOut?.steps ?? done.map((d) => d.result);
     const failed = steps.filter((s) => s.status === "failed" || s.status === "submitted");
     const full = pct >= 100;
     let status: TakeStatus = take.status;

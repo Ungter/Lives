@@ -95,6 +95,11 @@ export interface ExecutorDeps {
    */
   dryRunDependentReverts?: boolean;
   /**
+   * TakeVault routing (PROPOSAL 6.7, S1). When set, plans open the take on the vault with its exit routes first, venue legs that have a
+   * vault adapter run through `vault.execute(takeId, adapter, data)`, and a full exit calls `vault.exit`. Unset: behaviour is unchanged.
+   */
+  vault?: import("../vault/routing.js").VaultRouting;
+  /**
    * Scheduled-transaction approvals (N7). When set, a policy needs_approval on a risk-adding step with a Hedera transaction is wrapped in a
    * ScheduleCreate for the owner to sign instead of blocking the plan; the saga resumes once the schedule executed. Unset: unchanged.
    */
