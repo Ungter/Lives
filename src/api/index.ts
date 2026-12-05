@@ -46,6 +46,8 @@ import type { SkepticPort } from "../agent/skeptic/index.js";
 import { ClarifyBodySchema, ComposeBodySchema, ConfirmBodySchema, ExitBodySchema, ListQuerySchema, ProfileUpdateSchema } from "./types.js";
 import { createMemoryApi, registerMemoryRoutes, type MemoryApi } from "./memory-routes.js";
 import { registerPendingRoutes, type PendingDecisionsApi } from "./pending-routes.js";
+import { createSkills, type SkillsApi } from "../skills/index.js";
+import { registerSkillsRoutes } from "./skills-routes.js";
 import { createApprovalService, createOwnerResolver, createPgApprovalStore, registerApprovalRoutes, type ApprovalService } from "../approvals/index.js";
 
 export interface ApiDeps {
@@ -90,6 +92,8 @@ export interface ApiDeps {
   agent?: PendingDecisionsApi;
   /** Skeptic agent (N6) reviewing each proposal between plan and confirm. Absent = no review (the services layer builds it from SKEPTIC_ENABLED). */
   skeptic?: SkepticPort;
+  /** Macro skills behind /skills/* (N9). Default: built from db, executor, venue adapters, catalog and hcs. */
+  skills?: SkillsApi;
   /** Scheduled-transaction approval inbox behind /approvals (N7). Default: built over db, mirror and hcs (no saga resume without the runtime's). */
   approvals?: ApprovalService;
 }
@@ -387,6 +391,24 @@ export function createApi(deps: ApiDeps): Hono {
         return false;
       }
     },
+  });
+
+  // --- macro skills (N9) ------------------------------------------------------------------------------------------------
+  registerSkillsRoutes(app, {
+    skills:
+      deps.skills ??
+      createSkills({
+        db: deps.db,
+        executor: deps.executor,
+        network,
+        venues: getVenueAdapters(network, { env: deps.env, mirror: deps.mirror }),
+        catalog: getCatalog(network),
+        hcs: deps.hcs,
+        clock: deps.clock,
+        repo,
+        logger,
+      }),
+    userOf,
   });
 
   return app;

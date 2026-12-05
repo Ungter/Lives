@@ -10,6 +10,7 @@ import type { CompileThesisInput } from "../shared/schemas.js";
 import { startApi, type ApiDeps, type ApiServer } from "../api/index.js";
 import type { Runtime } from "./runtime.js";
 import { buildSkeptic } from "./skeptic.js";
+import { buildSkills } from "./skills.js";
 
 /** Lessons relevant to the take, rendered for the thesis prompt. Best effort: no embeddings or a failed call means no memories. */
 export async function memoriesFor(rt: Pick<Runtime, "db" | "embeddings" | "userId" | "logger">, text: string): Promise<string[]> {
@@ -31,6 +32,7 @@ export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort; 
   const skeptic = overrides.skeptic ?? buildSkeptic(rt);
   return {
     ...(skeptic ? { skeptic } : {}),
+    skills: buildSkills(rt, { executor: overrides.executor }),
     ...(overrides.agent ? { agent: overrides.agent } : {}),
     approvals: rt.approvals,
     env: rt.env,

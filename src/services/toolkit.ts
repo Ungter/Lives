@@ -9,6 +9,8 @@ import { createHakHooks } from "../policy/index.js";
 import type { ToolPhase } from "../shared/schemas.js";
 import { createLivingTakesPlugin, type ToolDeps } from "../tools/index.js";
 import type { Runtime } from "./runtime.js";
+import { createMacroPort } from "../skills/index.js";
+import { buildSkills } from "./skills.js";
 
 export interface ToolkitOptions {
   /** Current phase of the conversation (router table, PROPOSAL 6.6). Mutating tools fail closed while it is undefined. */
@@ -29,6 +31,7 @@ export function createToolDeps(rt: Runtime, options: Pick<ToolkitOptions, "getTa
     prices: rt.prices,
     mirror: rt.mirror,
     ...(rt.flash ? { flash: rt.flash } : {}),
+    macros: createMacroPort(buildSkills(rt), rt.userId),
     ...(options.getTakeId ? { getTakeId: options.getTakeId } : {}),
   };
 }
