@@ -1,5 +1,6 @@
 // `npm run dev`: API + kill-condition watcher + evidence agent (+ liquidation monitor with LIQUIDATION_MONITOR=1) in one process.
-// `--only=api|watcher|cron` starts just one part (npm run dev:api / dev:watcher); graph events then travel through Postgres LISTEN/NOTIFY.
+// `--only=api|watcher|cron|xbot` starts just one part (npm run dev:api / dev:watcher / dev:xbot); graph events then travel through Postgres LISTEN/NOTIFY.
+// The X bot (N1) also runs in the all-in-one mode, but only when X_BEARER_TOKEN and X_BOT_USER_ID are set.
 // The cron part (src/services/cron.ts) also runs in the all-in-one mode; lanes register their jobs there.
 import { pathToFileURL } from "node:url";
 import { loadEnv } from "../config/env.js";
@@ -11,14 +12,15 @@ import { createEvidenceAgent, withEvidenceSeeding } from "./agent.js";
 import { createCron, registerConsolidationJob } from "./cron.js";
 import { createRuntime } from "./runtime.js";
 import { startWatcherServices } from "./watcher.js";
+import { startXbotService, xbotConfigured } from "./xbot.js";
 
-export type DevPart = "api" | "watcher" | "cron" | "all";
+export type DevPart = "api" | "watcher" | "cron" | "xbot" | "all";
 
 export function parseOnly(argv: readonly string[]): DevPart {
   const arg = argv.find((a) => a.startsWith("--only="))?.slice("--only=".length);
   if (arg === undefined) return "all";
-  if (arg === "api" || arg === "watcher" || arg === "cron") return arg;
-  throw new Error(`--only must be api, watcher or cron (got "${arg}")`);
+  if (arg === "api" || arg === "watcher" || arg === "cron" || arg === "xbot") return arg;
+  throw new Error(`--only must be api, watcher, cron or xbot (got "${arg}")`);
 }
 
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
@@ -65,6 +67,12 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     cron.start();
     stops.push(() => cron.stop());
     log.info("cron up", { jobs: cron.jobs() });
+  }
+  // X bot: always for --only=xbot (fails clearly when unconfigured); in the all-in-one mode only when X_BEARER_TOKEN is set.
+  if (part === "xbot" || (part === "all" && xbotConfigured(rt))) {
+    const bot = startXbotService(rt, { executor });
+    stops.push(() => bot.stop());
+    log.info("xbot up", { pollMs: env.XBOT_POLL_MS, posting: env.LIVE_TX && env.X_POSTING_ENABLED });
   }
   if (env.LIVE_TX) log.warn("LIVE_TX=1: transactions will be sent");
   else log.info("dry-run mode (LIVE_TX unset): nothing is sent to Hedera");
