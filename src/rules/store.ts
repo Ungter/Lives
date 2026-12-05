@@ -107,16 +107,15 @@ export function createPgRuleStore(db: Db): RuleStore {
       },
 
       async upsertModule(row) {
-        // the S3 columns keep what an earlier write stored when this one has none (the installer re-upserts without them)
+        // the S2 proof references are replaced as before; the S3 columns keep what an earlier write stored when this one has none (the
+        // installer re-upserts without them)
         await db.query(
         `INSERT INTO rule_modules (address, take_id, codehash, template_id, test_report_uri, halmos_report_uri, halmos_hash,
                                      test_hash, audit_report_uri, audit_hash, code_hash, factory_job_id)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          ON CONFLICT (address) DO UPDATE
             SET take_id = EXCLUDED.take_id, codehash = EXCLUDED.codehash, template_id = EXCLUDED.template_id,
-                test_report_uri = COALESCE(EXCLUDED.test_report_uri, rule_modules.test_report_uri),
-                halmos_report_uri = COALESCE(EXCLUDED.halmos_report_uri, rule_modules.halmos_report_uri),
-                halmos_hash = COALESCE(EXCLUDED.halmos_hash, rule_modules.halmos_hash),
+                test_report_uri = EXCLUDED.test_report_uri, halmos_report_uri = EXCLUDED.halmos_report_uri, halmos_hash = EXCLUDED.halmos_hash,
                 test_hash = COALESCE(EXCLUDED.test_hash, rule_modules.test_hash),
                 audit_report_uri = COALESCE(EXCLUDED.audit_report_uri, rule_modules.audit_report_uri),
                 audit_hash = COALESCE(EXCLUDED.audit_hash, rule_modules.audit_hash),
@@ -140,8 +139,22 @@ export function createPgRuleStore(db: Db): RuleStore {
     },
 
     async moduleOf(takeId) {
-      const { rows } = await db.query<{ address: string; take_id: string; codehash: string; template_id: string | null; test_report_uri: string | null; halmos_report_uri: string | null; halmos_hash: string | null }>(
-        "SELECT address, take_id, codehash, template_id, test_report_uri, halmos_report_uri, halmos_hash FROM rule_modules WHERE take_id = $1 ORDER BY created_at DESC LIMIT 1",
+      const { rows } = await db.query<{
+        address: string;
+        take_id: string;
+          codehash: string;
+        template_id: string | null;
+        test_report_uri: string | null;
+        halmos_report_uri: string | null;
+        halmos_hash: string | null;
+        test_hash: string | null;
+        audit_report_uri: string | null;
+        audit_hash: string | null;
+        code_hash: string | null;
+        factory_job_id: string | null;
+      }>(
+        `SELECT address, take_id, codehash, template_id, test_report_uri, halmos_report_uri, halmos_hash, test_hash, audit_report_uri, audit_hash, code_hash, factory_job_id
+           FROM rule_modules WHERE take_id = $1 ORDER BY created_at DESC LIMIT 1`,
         [takeId],
       );
       const r = rows[0];
@@ -154,6 +167,11 @@ export function createPgRuleStore(db: Db): RuleStore {
         ...(r.test_report_uri ? { testReportUri: r.test_report_uri } : {}),
         ...(r.halmos_report_uri ? { halmosReportUri: r.halmos_report_uri } : {}),
         ...(r.halmos_hash ? { halmosHash: r.halmos_hash } : {}),
+          ...(r.test_hash ? { testHash: r.test_hash } : {}),
+          ...(r.audit_report_uri ? { auditReportUri: r.audit_report_uri } : {}),
+        ...(r.audit_hash ? { auditHash: r.audit_hash } : {}),
+          ...(r.code_hash ? { codeHash: r.code_hash } : {}),
+        ...(r.factory_job_id ? { factoryJobId: r.factory_job_id } : {}),
       };
     },
 
@@ -282,7 +300,10 @@ export function createMemoryRuleStore(seed: Record<string, readonly KillConditio
     },
     async upsertModule(row) {
       const key = row.address.toLowerCase();
-      modules.set(key, { ...(modules.get(key) ?? {}), ...row, address: key });
+      const before = modules.get(key);
+      // like the pg store: the S2 proof references are replaced, the S3 fields survive a write that has none
+      const keep = before ? Object.fromEntries((["testHash", "auditReportUri", "auditHash", "codeHash", "factoryJobId"] as const).filter((k) => before[k] !== undefined && row[k] === undefined).map((k) => [k, before[k]])) : {};
+      modules.set(key, { ...keep, ...row, address: key });
     },
     async moduleOf(takeId) {
       return [...modules.values()].reverse().find((m) => m.takeId === takeId);
