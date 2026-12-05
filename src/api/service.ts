@@ -4,7 +4,7 @@ import { buildEnvelope } from "../hcs/envelope.js";
 import { hashJson } from "../lib/hash.js";
 import { createLogger, type Logger } from "../lib/log.js";
 import { systemClock } from "../lib/clock.js";
-import { makeTakeId } from "../shared/ids.js";
+import { makeTakeId, takeSeedForPost } from "../shared/ids.js";
 import type { Clock, ExecutorPort, GraphEvents, HcsPublisher } from "../shared/ports.js";
 import type {
   BasketPlan,
@@ -207,7 +207,8 @@ export function createTakeService(deps: ServiceDeps) {
     await repo.ensureUser(userId);
     const text = deps.sanitize(body.text).trim();
     if (text.length < 3) throw new ApiError("validation_error", "take text is empty after sanitizing");
-    const id = makeTakeId();
+    // An X take's id is derived from its post, so a retried mention maps to the same take (insertTake then fails on the duplicate).
+    const id = makeTakeId(meta.postId ? takeSeedForPost(meta.postId) : undefined);
     await repo.insertTake({
       id,
       userId,
