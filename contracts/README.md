@@ -169,6 +169,56 @@ Tests:
 
 ExitMath was proved by S1 (`ExitMathHalmos`); nothing was left open there.
 
+## Rule-triggered flash deleverage (S7, PROPOSAL 6.8 last paragraph, 6.18)
+
+A `HealthFactorBelow` rule can cut a vault-owned Bonzo position with a flash deleverage instead of a full exit. Position owner: the **vault**.
+
+| File | Role |
+|---|---|
+| `src/FlashExecutor.sol` | the four strategy entry points are callable by the operator **or the vault registered with `setVault`** (S1 reserved the slot). The position owner is the caller (`onBehalfOf = msg.sender`), so for the vault every Bonzo call is on the vault's account and every output is swept back to the vault. Every check is unchanged (repayment + premium, `minOut` on the measured balance change, target health factor, no stranded tokens) |
+| `src/TakeVault.sol` (`setFlashExecutor`, `approveDeleverageTemplate`, `setDeleverageRoute`, `deleverage`) | the owner approves the executor (its `vault()` must be this vault) and the rule-module code hashes that may deleverage; the operator commits one `DeleverageRoute` per take (`ITakeVault.sol`: debt asset, collateral asset, `maxRepay`, `targetHealthFactor`, `maxSlippageBps`, `via`); `deleverage(takeId, reason)` runs it |
+| `src/rules/DeleverageRuleModule.sol`, `DeleverageRuleModuleFactory.sol` | the variant module: a `HealthFactorBelow` trigger calls `vault.deleverage(takeId, RuleReasons.DELEVERAGE = 20)`; any other rule that fires (price, time, drawdown) still calls `vault.exit`; it re-arms its HSS schedule after every poke while the take is open (a deleverage leaves it open) |
+| `src/libraries/ExitMath.sol` | `fairIn` (rounded up) and `grossUp`, the inverse of `fairOut` and the slippage floor, used to size the sale |
+
+**Who decides what.** The module only decides *when* (and the vault re-runs its `check()`). Everything else is the vault's:
+- **Authorization** (`deleverage`): the owner, the operator, or the take's own registered module when (a) its code hash is in `deleverageTemplateApproved`
+  (the plain `RuleModule` hash never is), (b) its `check()` is triggered and (c) the reason is `HealthFactorBelow`. A module of take A cannot deleverage take
+  B; a price/time/drawdown trigger cannot; neither can an approved module that is not the take's registered one. Works while paused (it reduces risk, like `exit`).
+- **Amount** (`_sizeDeleverage`): the repayment is what the position needs to get back to the committed target, computed on-chain from the pool's own
+  `getUserAccountData` (health factor `HF`, weighted liquidation threshold `LT`): repaying a fraction `f` of the debt sells collateral worth `c*f*D` with
+  `c = (1 + flash premium) / (1 - maxSlippageBps)`, so `f = (T - HF) / (T - c*LT)` (ratios only: the Aave base currency does not matter), plus a 5% margin,
+  clamped to the committed `maxRepay` and the vault's variable debt. So the amount follows the position at the time of the poke (a deeper drop repays more)
+  and nobody can pick a number; `maxRepay` is only a ceiling (`src/flash/deleverage.ts` sizes it for a poke that finds HF 1.02).
+- **Sale**: `sold = fairIn(grossUp(repay + premium, maxSlippageBps))` from the owner-set **Chainlink** feeds of the debt and collateral assets, `minOut =
+  minOut(fairOut(sold), maxSlippageBps)`; `ExitMath` guarantees `minOut >= repay + premium`, and the executor measures the output itself.
+- **Aave v2 specifics**: repaying `onBehalfOf` the vault needs no delegation (credit delegation is only for borrowing); the executor withdraws by pulling the
+  vault's aTokens, so the vault approves the collateral aToken to the executor for exactly `sold` and resets it to 0; the Aave aToken transfer re-checks the
+  health factor after the repayment; leftovers swept back (debt surplus, collateral dust) are credited to the take's `held`; the aToken amount that left is debited.
+
+**If the flash deleverage reverts** (stale or missing price, thin liquidity so the swap misses `minOut`, a cap too small for the target, `TargetUnreachable`
+when the slippage bound makes the sale cost more than it frees, `AlreadyAboveTarget`, the flash pool lacking funds, ...): the whole attempt is undone
+(it runs in a self-call) and
+- **the rule module is the caller** (unattended): the vault emits `DeleverageFailed(takeId, reasonSelector)` and runs the committed **full exit** in the same
+  transaction (what `exit` does). If less than 500,000 gas is left for that, the call reverts instead (nobody can starve the flash of gas to force the exit).
+  The full exit only moves what the committed routes can move: a Bonzo position **with debt outstanding cannot be withdrawn**, so for such a take the exit leaves
+  the collateral supplied and shows `ExitRouteFailed`; `DeleverageFailed` is the signal for the off-chain monitor (the liquidation guardian) to act;
+- **the owner or the operator is the caller**: the call reverts with the reason, nothing changed, and they decide (`exit` is one call away).
+
+Tests:
+
+| Command | Covers |
+|---|---|
+| `npm run contracts:test -- --match-path test/TakeVaultDeleverage.t.sol` | the real vault, `BonzoAdapter`, `FlashExecutor` and factory over `MockLendingPool` / `MockRouter` (the vault holds the Aave position): HF below the level -> `poke()` -> `Deleveraged`, HF back at or above the target, executor empty, approvals reset; the repayment follows the position and the cap; module of take A cannot deleverage take B, non-health and plain modules cannot, a revoked template stops the module; fallback exit for the module (`minOut` missed, cap too small, stale price, target unreachable), clean revert for the operator and owner, the gas guard; route/executor configuration; the executor with a vault caller (position owner, outputs to the vault, no admin power); `DeleverageRuleModule` on a spy vault (deleverage vs exit vs nothing, re-arm); fuzz of `fairIn` / `grossUp`; the sale-math and `repayNeeded` vectors shared with `src/flash/deleverage.test.ts` |
+| `npm run contracts:halmos -- --contract DeleverageVaultHalmos` | `deleverage` access for every caller, trigger and approval; the numbers the executor receives (repayment at most the cap and the debt, assets, hop and target as committed, `minOut >= repay + premium` for symbolic prices, exactly the aToken amount sold can be pulled and not one unit more, approval reset to 0, nothing else approved); a manual caller never gets the fallback exit |
+| `npm run contracts:halmos -- --contract DeleverageModuleHalmos` | the variant module: a health trigger calls `vault.deleverage` with exactly `(takeId, 20)` and never `exit`, any other trigger calls `exit` for its own take, nothing when not triggered; re-arms iff the take is open, books itself with no value |
+| `npm run contracts:halmos -- --contract FlashExecutorVaultHalmos` | the vault caller on the real executor: every check holds and nothing is stranded or sent to the operator; only the operator and the registered vault reach the entry points (address(0) never), a replaced vault loses access, the vault has no admin power |
+| `--function ^reach_` on `DeleverageVaultHalmosReach`, `FlashExecutorVaultHalmosReach`; `--function ^checkBroken_` on `DeleverageHalmosBroken{Reason,Cap,MinOut}`, `FlashExecutorVaultHalmosBroken` | vacuity guard (every `reach_` MUST fail) and template strength (a vault that lets any trigger deleverage, ignores the cap, or has a low `minOut`, and an executor that sweeps to the operator, MUST each produce a counterexample) |
+| `npm run demo:deleverage` (also `npm run demo:fork -- --vault`) | the real Bonzo pool and SaucerSwap on a local anvil fork: the vault owns a Bonzo position, HBAR drops 20%, a stranger pokes the module, HF 1.08 -> 1.56, take still open (`scripts/demo/vault-deleverage-fork.ts`) |
+
+Not proved symbolically: `minOut(grossUp(x, s), s) >= x` and `fairOut(fairIn(x)) >= x` as stand-alone laws (nested 256-bit divisions time out the solver even for a
+fixed slippage and amounts below 2**24); they are fuzzed (512 runs, `DeleverageMathTest`) and fast-checked in TypeScript, and the vault-level consequence
+(`minOut >= repay + premium` for symbolic prices) is proved in `check_deleverage_numbersAreCommitted`.
+
 ## Deploy
 
 `script/DeployFlashExecutor.s.sol`, `script/DeployTakeVault.s.sol` and `script/DeployRuleModuleFactory.s.sol` are written, never executed by the
