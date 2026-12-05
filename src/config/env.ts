@@ -24,6 +24,15 @@ const flag = z.preprocess(
   z.enum(["1", "true", "yes", "on", "0", "false", "no", "off"]).default("0").transform((v) => ["1", "true", "yes", "on"].includes(v)),
 );
 
+/** Like `flag` but true when unset. */
+const flagOn = z.preprocess(
+  (v) => {
+    const u = unsetIfPlaceholder(v);
+    return typeof u === "string" ? u.toLowerCase() : u;
+  },
+  z.enum(["1", "true", "yes", "on", "0", "false", "no", "off"]).default("1").transform((v) => ["1", "true", "yes", "on"].includes(v)),
+);
+
 const hexKey = z
   .string()
   .regex(/^(0x)?[0-9a-fA-F]{64}$/, "expected a 64-character hex ECDSA private key");
@@ -96,6 +105,48 @@ export const EnvSchema = z.object({
   LIQUIDATION_MONITOR: flag,
   /** Minimum profit (base units of the debt asset) for a liquidation to be worth a flash run. */
   LIQUIDATION_MIN_PROFIT: withDefault(z.string().regex(/^\d+$/), "1"),
+
+    // Should/Nice-to-have (S1-S7, N1-N12): all optional.
+    TAKE_VAULT_TESTNET: optional(contractRef),
+    TAKE_VAULT_MAINNET: optional(contractRef),
+    RULE_POKE_INTERVAL_SEC: withDefault(z.coerce.number().int().min(1), 3600),
+    FACTORY_AUDIT: flag,
+    FACTORY_MAX_FIX_ITERATIONS: withDefault(z.coerce.number().int().min(0).max(20), 3),
+    CONSOLIDATION_HOUR_UTC: withDefault(z.coerce.number().int().min(0).max(23), 3),
+    SKEPTIC_ENABLED: flagOn,
+    SKEPTIC_FADE: flag,
+    SKEPTIC_HCS_TOPIC_ID: optional(HederaIdSchema),
+    X_BEARER_TOKEN: optional(z.string().min(1)),
+    X_BOT_USER_ID: optional(z.string().min(1)),
+    X_CLIENT_ID: optional(z.string().min(1)),
+    X_CLIENT_SECRET: optional(z.string().min(1)),
+    X_USER_ACCESS_TOKEN: optional(z.string().min(1)),
+    X_USER_REFRESH_TOKEN: optional(z.string().min(1)),
+    X_POSTING_ENABLED: flag,
+    XBOT_POLL_MS: withDefault(z.coerce.number().int().min(1_000), 60_000),
+    X402_FACILITATOR_URL: optional(url),
+    /** Comma-separated paid news endpoints. */
+    X402_NEWS_ENDPOINTS: optional(z.string().min(1)),
+    X402_MAX_PER_REQUEST_USD: withDefault(z.coerce.number().nonnegative(), 0.05),
+    X402_TAKE_BUDGET_USD: withDefault(z.coerce.number().nonnegative(), 1),
+    X402_DAILY_CAP_USD: withDefault(z.coerce.number().nonnegative(), 5),
+    X402_SELL_ENABLED: flag,
+    X402_SELL_PRICE_USD: withDefault(z.coerce.number().nonnegative(), 0.01),
+    ERC8004_IDENTITY_REGISTRY_TESTNET: optional(contractRef),
+    ERC8004_REPUTATION_REGISTRY_TESTNET: optional(contractRef),
+    AGENT_PUBLIC_URL: optional(url),
+    APPROVAL_EXPIRY_SEC: withDefault(z.coerce.number().int().min(1), 86_400),
+    STOCKS_ENABLED: flag,
+    POLYMARKET_ENABLED: flag,
+    POLYMARKET_SESSION_KEY: optional(z.string().min(1)),
+    POLYMARKET_DEPOSIT_WALLET: optional(EvmAddressSchema),
+    POLY_FLOAT_FLOOR_USD: withDefault(z.coerce.number().nonnegative(), 10),
+    POLY_FLOAT_CEILING_USD: withDefault(z.coerce.number().nonnegative(), 25),
+    POLY_MIN_EDGE: withDefault(z.coerce.number().min(0).max(1), 0.05),
+    /** Kelly fraction; hard-capped at quarter Kelly. */
+    POLY_KELLY_K: withDefault(z.coerce.number().positive().max(0.25), 0.25),
+    POLY_TAKE_BUDGET_USD: withDefault(z.coerce.number().nonnegative(), 10),
+    POLY_DAILY_BUDGET_USD: withDefault(z.coerce.number().nonnegative(), 20),
 });
 
 export type Env = z.infer<typeof EnvSchema>;
@@ -147,6 +198,11 @@ export function loadEnv(): Env {
     cached.SODAX_API_KEY,
     cached.PYTH_API_KEY,
     cached.SAUCERSWAP_API_KEY,
+      cached.X_BEARER_TOKEN,
+    cached.X_CLIENT_SECRET,
+    cached.X_USER_ACCESS_TOKEN,
+    cached.X_USER_REFRESH_TOKEN,
+    cached.POLYMARKET_SESSION_KEY,
   ]);
   return cached;
 }

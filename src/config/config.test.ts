@@ -100,3 +100,62 @@ describe("networks", () => {
     expect(resolved.rpcUrl).toBe("https://testnet.hashio.io/api");
   });
 });
+
+describe("Should/Nice-to-have variables", () => {
+  it("parses a blank env with the documented defaults", () => {
+    const env = parseEnv({});
+    expect(env.TAKE_VAULT_TESTNET).toBeUndefined();
+    expect(env.RULE_POKE_INTERVAL_SEC).toBe(3600);
+    expect(env.FACTORY_AUDIT).toBe(false);
+    expect(env.FACTORY_MAX_FIX_ITERATIONS).toBe(3);
+    expect(env.CONSOLIDATION_HOUR_UTC).toBe(3);
+    expect(env.SKEPTIC_ENABLED).toBe(true);
+    expect(env.SKEPTIC_FADE).toBe(false);
+    expect(env.X_POSTING_ENABLED).toBe(false);
+    expect(env.XBOT_POLL_MS).toBe(60_000);
+    expect(env.X402_MAX_PER_REQUEST_USD).toBe(0.05);
+    expect(env.X402_TAKE_BUDGET_USD).toBe(1);
+    expect(env.X402_DAILY_CAP_USD).toBe(5);
+    expect(env.X402_SELL_ENABLED).toBe(false);
+    expect(env.X402_SELL_PRICE_USD).toBe(0.01);
+    expect(env.APPROVAL_EXPIRY_SEC).toBe(86_400);
+    expect(env.STOCKS_ENABLED).toBe(false);
+    expect(env.POLYMARKET_ENABLED).toBe(false);
+    expect(env.POLY_FLOAT_FLOOR_USD).toBe(10);
+    expect(env.POLY_FLOAT_CEILING_USD).toBe(25);
+    expect(env.POLY_MIN_EDGE).toBe(0.05);
+    expect(env.POLY_KELLY_K).toBe(0.25);
+    expect(env.POLY_TAKE_BUDGET_USD).toBe(10);
+    expect(env.POLY_DAILY_BUDGET_USD).toBe(20);
+  });
+
+  it("treats blank, 0.0. and 0x placeholders as unset", () => {
+    const env = parseEnv({
+      TAKE_VAULT_TESTNET: "0x",
+      SKEPTIC_HCS_TOPIC_ID: "0.0.",
+      POLYMARKET_DEPOSIT_WALLET: "0x",
+      X_BEARER_TOKEN: "",
+      SKEPTIC_ENABLED: "",
+      POLY_KELLY_K: "",
+    });
+    expect(env.TAKE_VAULT_TESTNET).toBeUndefined();
+    expect(env.SKEPTIC_HCS_TOPIC_ID).toBeUndefined();
+    expect(env.POLYMARKET_DEPOSIT_WALLET).toBeUndefined();
+    expect(env.X_BEARER_TOKEN).toBeUndefined();
+    expect(env.SKEPTIC_ENABLED).toBe(true);
+    expect(env.POLY_KELLY_K).toBe(0.25);
+  });
+
+  it("accepts overrides, rejects Kelly above 0.25, reports secrets as booleans", () => {
+    const env = parseEnv({ SKEPTIC_ENABLED: "0", TAKE_VAULT_TESTNET: "0.0.1234", POLY_KELLY_K: "0.1", X_CLIENT_SECRET: "x-secret", POLYMARKET_SESSION_KEY: "pm-secret" });
+    expect(env.SKEPTIC_ENABLED).toBe(false);
+    expect(env.TAKE_VAULT_TESTNET).toBe("0.0.1234");
+    expect(env.POLY_KELLY_K).toBe(0.1);
+    expect(() => parseEnv({ POLY_KELLY_K: "0.5" })).toThrow(EnvError);
+    const presence = envPresence(env);
+    expect(presence.X_CLIENT_SECRET).toBe(true);
+    expect(presence.X_BEARER_TOKEN).toBeFalsy();
+    expect(JSON.stringify(presence)).not.toContain("pm-secret");
+  });
+});
+
