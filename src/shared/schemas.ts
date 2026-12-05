@@ -737,6 +737,75 @@ export const ScoredMemorySchema = z.object({
 });
 export type ScoredMemory = z.infer<typeof ScoredMemorySchema>;
 
+// Nightly consolidation diff (6.11, 6.12): what the model proposes and what memory_diffs.diff stores.
+
+export const MemoryDiffAddSchema = z.object({
+  kind: MemoryKindSchema,
+  text: z.string().trim().min(1).max(1_000),
+  confidence: z.number().min(0).max(1).default(0.5),
+  /** The model's claim; code clamps it (user_stated needs a user correction that day, third-party takes are untrusted_source). */
+  provenance: MemoryProvenanceSchema.default("inferred"),
+  takeId: z.string().optional(),
+  /** Set by code from the take's realized P&L, never by the model. */
+  outcome: z.number().min(-1).max(1).optional(),
+});
+export type MemoryDiffAdd = z.infer<typeof MemoryDiffAddSchema>;
+
+/** Replaces a valid memory by a new row (the old row gets valid_to). Kind and provenance are inherited. */
+export const MemoryDiffUpdateSchema = z.object({
+  id: z.string().uuid(),
+  text: z.string().trim().min(1).max(1_000),
+  confidence: z.number().min(0).max(1).optional(),
+  reason: z.string().max(300).default(""),
+  /** Text of the replaced memory (filled by code for the diff view). */
+  before: z.string().optional(),
+});
+export type MemoryDiffUpdate = z.infer<typeof MemoryDiffUpdateSchema>;
+
+/** Closes a valid memory (valid_to = now) without a replacement. Used for both `superseded` and `pruned`. */
+export const MemoryDiffRetireSchema = z.object({
+  id: z.string().uuid(),
+  reason: z.string().max(300).default(""),
+  before: z.string().optional(),
+});
+export type MemoryDiffRetire = z.infer<typeof MemoryDiffRetireSchema>;
+
+export const ProfileChangeFieldSchema = z.enum([
+  "riskDial",
+  "maxLeverage",
+  "bannedAssets",
+  "caps",
+  "autonomyThresholdUsd",
+  "maxDrawdownBps",
+  "tauTrim",
+  "tauExit",
+  "preferredVenues",
+  "trimPct",
+]);
+export type ProfileChangeField = z.infer<typeof ProfileChangeFieldSchema>;
+
+export const ProfileChangeValueSchema = z.union([z.number(), z.string(), z.array(z.string()), z.record(z.string(), z.number())]);
+export type ProfileChangeValue = z.infer<typeof ProfileChangeValueSchema>;
+
+export const ProfileChangeSchema = z.object({
+  field: ProfileChangeFieldSchema,
+  value: ProfileChangeValueSchema,
+  reason: z.string().max(300).default(""),
+  /** Profile value when the diff was made (filled by code). */
+  current: ProfileChangeValueSchema.optional(),
+});
+export type ProfileChange = z.infer<typeof ProfileChangeSchema>;
+
+export const MemoryDiffSchema = z.object({
+  added: z.array(MemoryDiffAddSchema).max(20).default([]),
+  updated: z.array(MemoryDiffUpdateSchema).max(20).default([]),
+  superseded: z.array(MemoryDiffRetireSchema).max(20).default([]),
+  pruned: z.array(MemoryDiffRetireSchema).max(20).default([]),
+  /** Profile edits; hard-rule fields (and trim/exit thresholds) become owner-confirmed proposals, never applied by consolidation. */
+  profileChanges: z.array(ProfileChangeSchema).max(10).default([]),
+});
+export type MemoryDiff = z.infer<typeof MemoryDiffSchema>;
+
 // ---------------------------------------------------------------------------
 // Flash executor (6.18)
 // ---------------------------------------------------------------------------
