@@ -18,7 +18,7 @@ import { createLogger, type Logger } from "../lib/log.js";
 import type { MirrorClient } from "../lib/mirror.js";
 import { getProfile, saveProfile } from "../memory/index.js";
 import { getVenueAdapters } from "../venues/index.js";
-import type { Clock, ExecutorPort, GraphEvents, HcsPublisher, LlmClient, Stoppable } from "../shared/ports.js";
+import type { Clock, Embeddings, ExecutorPort, GraphEvents, HcsPublisher, LlmClient, Stoppable } from "../shared/ports.js";
 import {
   ProfileSchema,
   TakeIdSchema,
@@ -38,8 +38,10 @@ import { createTakeService } from "./service.js";
 import { ArmBodySchema, armConditionalTake } from "../conditional/arm.js";
 import { createConditionalTakes, type ConditionalTakes } from "../conditional/controller.js";
 import { createSodaxLimitOrders } from "../conditional/limit-order.js";
+import { createMemoryConditionalStore, createPgConditionalStore, type ConditionalStore } from "../conditional/store.js";
 import { registerEventRoutes } from "./sse.js";
 import { ClarifyBodySchema, ComposeBodySchema, ExitBodySchema, ListQuerySchema, ProfileUpdateSchema } from "./types.js";
+import { createMemoryApi, registerMemoryRoutes, type MemoryApi } from "./memory-routes.js";
 
 export interface ApiDeps {
   env: Env;
@@ -70,6 +72,11 @@ export interface ApiDeps {
   webOrigins?: string[];
   /** SSE keep-alive interval in ms (default 15000). */
   heartbeatMs?: number;
+  /** Embeddings for memory consolidation (S5); without them POST /memory/consolidate cannot apply memories. */
+  embeddings?: Embeddings;
+  /** Memory consolidation service behind /memory/* (default: built from db, llm, hcs, embeddings). */
+  memory?: MemoryApi;
+  /** Conditional takes (src/conditional): defaults to a pg store (memory store when `repo` is injected) and, on mainnet, SODAX limit orders. */
   conditional?: ConditionalTakes;
   conditionalStore?: ConditionalStore;
 }
@@ -121,6 +128,7 @@ export function createApi(deps: ApiDeps): Hono {
   const profileSaver = deps.saveProfile ?? ((profile: Profile) => saveProfile(deps.db, profile));
   const readTimeline = deps.readTimeline ?? ((topicId: string) => readTopicTimeline(deps.mirror, topicId));
 
+  const conditionalStore = deps.conditionalStore ?? (deps.repo ? createMemoryConditionalStore() : createPgConditionalStore(deps.db));
   const sodaxAdapter = network === "mainnet" && !deps.conditional ? getVenueAdapters(network, { env: deps.env, mirror: deps.mirror }).find((v) => v.id === "sodax") : undefined;
   const conditional =
     deps.conditional ??
@@ -321,6 +329,9 @@ export function createApi(deps: ApiDeps): Hono {
     }
   });
 
+  // --- memory consolidation (S5) ----------------------------------------------------------------------------------------
+  registerMemoryRoutes(app, {
+    memory: deps.memory ?? createMemoryApi({ db: deps.db, llm: deps.llm, hcs: deps.hcs, embeddings: deps.embeddings, clock: deps.clock, logger }),
     userOf,
   });
 

@@ -39,6 +39,7 @@ export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort }
     logger: createLogger("api"),
     getProfile: (userId) => getProfile(rt.db, userId),
     saveProfile: (profile) => rt.saveProfile(profile),
+    ...(rt.embeddings ? { embeddings: rt.embeddings } : {}),
     conditional: buildConditionalTakes(rt),
     compileThesis: async (input: CompileThesisInput) =>
       compileThesis(

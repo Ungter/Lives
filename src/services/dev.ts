@@ -8,7 +8,7 @@ import { createLogger } from "../lib/log.js";
 import { migrate } from "../db/migrate.js";
 import { startApiService } from "./api.js";
 import { createEvidenceAgent, withEvidenceSeeding } from "./agent.js";
-import { createCron } from "./cron.js";
+import { createCron, registerConsolidationJob } from "./cron.js";
 import { createRuntime } from "./runtime.js";
 import { startWatcherServices } from "./watcher.js";
 
@@ -52,6 +52,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   if (part === "cron" || part === "all") {
     // Lanes register their jobs here (rule re-arm, nightly consolidation, ...); none yet.
     const cron = createCron({ logger: log.child("cron") });
+    registerConsolidationJob(cron, rt);
     cron.start();
     stops.push(() => cron.stop());
     log.info("cron up", { jobs: cron.jobs() });

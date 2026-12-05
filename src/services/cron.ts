@@ -3,6 +3,8 @@
 import { systemClock } from "../lib/clock.js";
 import { createLogger, type Logger } from "../lib/log.js";
 import type { Clock, Stoppable } from "../shared/ports.js";
+import { runNightlyConsolidation } from "../memory/consolidate.js";
+import type { Runtime } from "./runtime.js";
 
 export interface CronJob {
   /** Unique name (also the log scope). */
@@ -138,3 +140,24 @@ export function createCron(options: CronOptions = {}): CronScheduler {
   };
   return scheduler;
 }
+/** Cron name of the nightly memory consolidation (S5). */
+export const CONSOLIDATION_JOB = "memory-consolidation";
+
+/**
+ * Registers the nightly memory consolidation at CONSOLIDATION_HOUR_UTC: for every user with activity on the previous UTC day it
+ * stores one diff, applies the soft changes and publishes MEMORY_DIFF (dry-run unless LIVE_TX=1). Needs embeddings to apply memories.
+ */
+export function registerConsolidationJob(cron: CronScheduler, rt: Pick<Runtime, "db" | "llm" | "hcs" | "embeddings" | "env" | "logger">): void {
+  cron.registerJob({
+    name: CONSOLIDATION_JOB,
+    dailyAtUtcHour: rt.env.CONSOLIDATION_HOUR_UTC,
+    async run({ now }) {
+      if (!rt.embeddings) {
+        rt.logger.warn("memory consolidation skipped: no embeddings configured (OPENROUTER_API_KEY)");
+        return;
+      }
+      await runNightlyConsolidation({ db: rt.db, llm: rt.llm, hcs: rt.hcs, embeddings: rt.embeddings, logger: rt.logger }, now);
+    },
+  });
+}
+
