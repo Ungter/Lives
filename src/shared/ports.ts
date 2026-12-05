@@ -88,6 +88,8 @@ export interface VenueAdapter {
   intent?: {
     submit(request: BuildTxRequest): Promise<{ intentId: string }>;
     status(intentId: string): Promise<IntentStatus>;
+    /** Cancels an open intent (SODAX limit order). Optional; LIVE_TX=1 only. */
+    cancel?(intentId: string): Promise<void>;
   };
 }
 

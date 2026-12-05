@@ -40,8 +40,8 @@ export const SODAX_ACTIONS = ["swap", "bridgeIn", "bridgeOut", "supply", "borrow
 export type SodaxAction = (typeof SODAX_ACTIONS)[number];
 const MONEY_MARKET_ACTIONS: readonly string[] = ["supply", "borrow", "repay", "withdraw"];
 
-export { SODAX_HEDERA_CHAIN, createSdkSodaxGateway } from "./gateway.js";
-export type { SodaxGateway } from "./gateway.js";
+export { SODAX_HEDERA_CHAIN, LIMIT_ORDER_PARAM, createSdkSodaxGateway, encodeLimitOrderIntent } from "./gateway.js";
+export type { SodaxGateway, SodaxLimitOrderParams } from "./gateway.js";
 
 function sodaxAsset(network: "mainnet" | "testnet", id: string): CatalogAsset {
   const asset = getCatalog(network).assets.find((a) => a.id === id);
@@ -240,6 +240,11 @@ export function createSodaxAdapter(deps: VenueDeps): VenueAdapter {
       },
       status(intentId: string) {
         return gateway.status(intentId);
+      },
+      async cancel(intentId: string): Promise<void> {
+        if (!deps.env.LIVE_TX) throw new LiveTxDisabledError(VENUE, "SODAX intent cancellation");
+        if (!gateway.cancel) throw new VenueError(VENUE, "unsupported", "gateway cannot cancel intents");
+        await gateway.cancel(intentId);
       },
     },
   };

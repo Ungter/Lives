@@ -28,6 +28,55 @@ export interface SodaxGateway {
   submit(request: BuildTxRequest): Promise<{ intentId: string }>;
   /** Intent status by the hub-chain intent transaction hash. */
   status(intentId: string): Promise<IntentStatus>;
+  /** Cancels an open intent (limit order). Wallet-bound like submit; only ever called when LIVE_TX=1. */
+  cancel?(intentId: string): Promise<void>;
+}
+
+/** Marker params on a BuildTxRequest that make `submit` create a limit order (swap intent with deadline = 0) instead of a plain swap. */
+export const LIMIT_ORDER_PARAM = "limitOrder";
+
+/** SDK `CreateLimitOrderParams` (node_modules/@sodax/sdk: SwapService.createLimitOrder). `deadline` is always 0n: no expiry, cancelled by the owner. */
+export interface SodaxLimitOrderParams {
+  inputToken: string;
+  outputToken: string;
+  inputAmount: bigint;
+  minOutputAmount: bigint;
+  deadline: 0n;
+  allowPartialFill: boolean;
+  srcChainKey: string;
+  dstChainKey: string;
+  srcAddress: string;
+  dstAddress: string;
+  data: "0x";
+}
+
+/**
+ * Encodes a limit-order request: quote details carry the chains/tokens/amount in, `params.minOutputAmount` the floor that makes it a limit
+ * (the solver fills only at that output or better).
+ */
+export function encodeLimitOrderIntent(request: BuildTxRequest): SodaxLimitOrderParams {
+  const q = request.quote;
+  const d = q?.details ?? {};
+  const minOut = request.params?.minOutputAmount;
+  const str = (v: unknown, name: string): string => {
+    if (typeof v !== "string" || v.length === 0) throw new VenueError("sodax", "bad_request", `limit order needs ${name}`);
+    return v;
+  };
+  if (!q) throw new VenueError("sodax", "bad_request", "limit order needs a quote");
+  if (typeof minOut !== "string" || !/^\d+$/.test(minOut) || BigInt(minOut) <= 0n) throw new VenueError("sodax", "bad_request", "limit order needs a positive params.minOutputAmount");
+  return {
+    inputToken: str(d.srcToken, "quote.details.srcToken"),
+    outputToken: str(d.dstToken, "quote.details.dstToken"),
+    inputAmount: BigInt(q.amountIn),
+    minOutputAmount: BigInt(minOut),
+    deadline: 0n,
+    allowPartialFill: request.params?.allowPartialFill === true,
+    srcChainKey: str(d.srcChain, "quote.details.srcChain"),
+    dstChainKey: str(d.dstChain, "quote.details.dstChain"),
+    srcAddress: request.account,
+    dstAddress: request.account,
+    data: "0x",
+  };
 }
 
 interface SdkResultOk<T> {
@@ -52,6 +101,8 @@ export interface SodaxSdkLike {
       quote_type: "exact_input";
     }): Promise<SdkResult<{ quoted_amount: bigint | string }>>;
     getStatus(request: { intent_tx_hash: string }): Promise<SdkResult<{ status: number; fill_tx_hash?: string }>>;
+      /** Full limit-order lifecycle (create intent, relay, notify solver); `deadline` is forced to 0n by the SDK. */
+    createLimitOrder?(action: { params: SodaxLimitOrderParams; walletProvider: unknown; raw?: false }): Promise<SdkResult<{ solverExecutionResponse?: { intent_hash?: string }; intentDeliveryInfo?: { srcTxHash?: string; dstTxHash?: string } }>>;
   };
 }
 
@@ -79,7 +130,17 @@ function describeError(error: unknown): string {
 }
 
 /** Gateway over an SDK instance. `sdk` is created lazily with `@sodax/sdk` (dynamic import keeps module load free of its native bindings). */
-export function createSdkSodaxGateway(env: Env, options: { sdk?: SodaxSdkLike; submit?: SodaxGateway["submit"]; buildRawTx?: SodaxGateway["buildRawTx"] } = {}): SodaxGateway {
+export function createSdkSodaxGateway(
+  env: Env,
+  options: {
+    sdk?: SodaxSdkLike;
+    submit?: SodaxGateway["submit"];
+    buildRawTx?: SodaxGateway["buildRawTx"];
+    /** Wallet provider for SDK limit orders (injected by the executor; absent by default, so nothing can be submitted). */
+    walletProvider?: unknown;
+    cancel?: SodaxGateway["cancel"];
+  } = {},
+): SodaxGateway {
   let sdk = options.sdk;
   const getSdk = async (): Promise<SodaxSdkLike> => {
     if (sdk) return sdk;
@@ -103,10 +164,26 @@ export function createSdkSodaxGateway(env: Env, options: { sdk?: SodaxSdkLike; s
     },
     ...(options.buildRawTx ? { buildRawTx: options.buildRawTx } : {}),
     async submit(request) {
+      if (request.params?.[LIMIT_ORDER_PARAM] === true) {
+        const params = encodeLimitOrderIntent(request);
+        if (options.walletProvider === undefined) throw new VenueError("sodax", "no_wallet", "submitting a limit order needs a wallet provider injected by the executor");
+        const s = await getSdk();
+        if (!s.swaps.createLimitOrder) throw new VenueError("sodax", "unsupported", "installed @sodax/sdk has no createLimitOrder");
+        const res = await s.swaps.createLimitOrder({ params, walletProvider: options.walletProvider });
+        if (!res.ok) throw new VenueError("sodax", "limit_order_failed", describeError(res.error));
+        // [verify] which hash getStatus keys on for limit orders; the hub-side intent hash is preferred, the spoke tx hash is the fallback.
+        const id = res.value.solverExecutionResponse?.intent_hash ?? res.value.intentDeliveryInfo?.dstTxHash ?? res.value.intentDeliveryInfo?.srcTxHash;
+        if (!id) throw new VenueError("sodax", "limit_order_failed", "SDK returned no intent hash");
+        return { intentId: id };
+      }
       if (options.submit) return options.submit(request);
       throw new VenueError("sodax", "no_wallet", "submitting an intent needs a wallet-bound gateway injected by the executor");
     },
-    async status(intentId) {
+    async cancel(intentId) {
+      if (options.cancel) return options.cancel(intentId);
+      throw new VenueError("sodax", "no_wallet", "cancelling an intent needs a wallet-bound gateway injected by the executor");
+      },
+      async status(intentId) {
       const s = await getSdk();
       const res = await s.swaps.getStatus({ intent_tx_hash: intentId });
       if (!res.ok) return { state: "pending", detail: describeError(res.error) };
