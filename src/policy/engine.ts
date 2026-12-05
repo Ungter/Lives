@@ -57,6 +57,10 @@ export interface PolicyEngineDeps {
   decoders?: readonly ((target: string, calldata: `0x${string}`) => DecodedCall | undefined)[];
   /** Override the spend ledger (tests). */
   spendStore?: SpendStore;
+  /** x402 data-purchase caps (N4) on top of the profile's data caps; the lower of the two applies. */
+  x402Caps?: { perRequestUsd?: number; perTakeUsd?: number; perDayUsd?: number };
+  /** Origins (`https://host`) the agent may pay on. Omitted: any endpoint, within the caps. */
+  x402Origins?: readonly string[];
   logger?: Logger;
 }
 
@@ -301,6 +305,49 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
     }
   }
 
+  /**
+   * x402 rule (kind 'x402', postNormalize): per-request maximum, per-take data budget and daily cap, each the lower of the profile cap
+   * and the X402_* env cap. Spend is read from the ledger (kind 'data', asset `x402.*`), written by recordSpend after a payment.
+   * `ctx.usdValue` is the USD value of the payment; without it the rule refuses (fail closed).
+   */
+  async function checkX402(ctx: PolicyContext, profile: Profile): Promise<Verdict> {
+    const v = newVerdict();
+    const usd = ctx.usdValue;
+    if (usd === undefined || !Number.isFinite(usd)) {
+      block(v, "x402_usd_unavailable", "the USD value of this payment is unknown; refusing");
+      return v;
+    }
+    const lowest = (a: number, b: number | undefined): number => (b === undefined ? a : Math.min(a, b));
+    const perRequest = lowest(profile.caps.dataPerRequestUsd, deps.x402Caps?.perRequestUsd);
+    const perTake = lowest(profile.caps.dataPerTakeUsd, deps.x402Caps?.perTakeUsd);
+    const perDay = lowest(profile.caps.dataPerDayUsd, deps.x402Caps?.perDayUsd);
+    const fmt = (n: number): string => `$${n.toFixed(4)}`;
+    if (usd > perRequest) block(v, "x402_per_request_cap", `${fmt(usd)} exceeds the per-request data cap of ${fmt(perRequest)}`);
+
+    const payTo = str(ctx.params, "payTo");
+    if (!payTo || !HEDERA_ID.test(payTo)) block(v, "x402_payee_invalid", "the payee is not a Hedera account id");
+    const endpoint = str(ctx.params, "endpoint");
+    if (deps.x402Origins) {
+      let origin: string | undefined;
+      try {
+        origin = endpoint ? new URL(endpoint).origin : undefined;
+      } catch {
+        origin = undefined;
+      }
+      if (!origin || !deps.x402Origins.includes(origin)) block(v, "x402_endpoint_not_allowed", `${origin ?? endpoint ?? "endpoint"} is not an allowed x402 origin`);
+    }
+
+    const base = { kinds: ["data"] as const, assetPrefix: "x402." };
+    const day = await store.total({ ...base, sinceMs: clock.now() - DAY_MS });
+    if (day + usd > perDay) block(v, "x402_daily_cap", `${fmt(usd)} would take today's data spend to ${fmt(day + usd)}, over the daily cap of ${fmt(perDay)}`);
+    if (ctx.takeId) {
+      const take = await store.total({ ...base, takeId: ctx.takeId });
+      if (take + usd > perTake) block(v, "x402_take_budget", `${fmt(usd)} would take this take's data spend to ${fmt(take + usd)}, over its budget of ${fmt(perTake)}`);
+    }
+    note(v, "x402", `${fmt(usd)} to ${payTo ?? "?"} for ${endpoint ?? "?"}`);
+    return v;
+  }
+
   function finish(stage: PolicyStage, v: Verdict): PolicyDecision {
     const outcome = v.blocks.length > 0 ? "deny" : v.approvals.length > 0 ? "needs_approval" : "allow";
     const reasons = [...v.blocks, ...v.approvals, ...v.info];
@@ -338,6 +385,9 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
       }
       return finish(stage, v);
     }
+
+    // x402 data purchases (N4) have their own rule set: caps, endpoint and payee checks, no trading checks.
+    if (stage === "postNormalize" && ctx.params?.kind === "x402") return finish(stage, await checkX402(ctx, profile));
 
     // postNormalize and postCore
     const mutating = descriptor ? !descriptor.readOnly : true;
