@@ -442,6 +442,13 @@ export const HcsMessageTypeSchema = z.enum([
   "POLY_CANCEL",
   "POLY_FILL",
   "POLY_REDEEM",
+  "SKEPTIC_REVIEW",
+  "APPROVAL_REQUESTED",
+  "APPROVAL_RESOLVED",
+  "REPUTATION",
+  "SKILL_SAVED",
+  "SCHEDULE_ARMED",
+  "X_REPLY",
 ]);
 export type HcsMessageType = z.infer<typeof HcsMessageTypeSchema>;
 

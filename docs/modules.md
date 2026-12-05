@@ -88,6 +88,10 @@ own tables, put it in a new numbered file and tell integrate).
 - Body conventions (not enforced by schema): `LEG_EXECUTED` body `{stepId, legId?, status: "settled"|"failed"|"partial", txId?, amounts?}` (a saga
   `partial` state is recorded here); `EXIT` body `{reason, source: "agent"|"owner"|"rule", txIds?}`; `FLASH_EXECUTED` body
   `{strategy, amounts, premium, hfBefore, hfAfter, profit?}`; `EVIDENCE`/`CONVICTION` carry `hashes.graph`.
+- New types (S/N tiers): `SKEPTIC_REVIEW` body `{verdict: "agree"|"disagree"|"fade", confidence, reasons: string[], counterThesisHash?}`;
+  `APPROVAL_REQUESTED` body `{approvalId, kind, summary, amountUsd?, expiresAt}`; `APPROVAL_RESOLVED` body `{approvalId, outcome: "approved"|"rejected"|"expired", by}`;
+  `REPUTATION` body `{registry, agentId, score, basis: "take_closed"|"feedback", takeId?}`; `SKILL_SAVED` body `{skillId, name, version}` with `hashes.skill`;
+  `SCHEDULE_ARMED` body `{jobName, trigger: "interval"|"daily"|"rule", everyMs?, dailyAtUtcHour?, ruleModule?}`; `X_REPLY` body `{tweetId, inReplyTo, posted: boolean, textHash}` (text off-chain).
 - HAK's `HcsAuditTrailHook` **sends transactions directly** with its own client and ignores `LIVE_TX`. Do not use it as is; write a hook
   that calls `HcsPublisher.publish` instead (§6).
 
