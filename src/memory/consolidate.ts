@@ -43,6 +43,11 @@ export interface ConsolidationDeps {
   hcs: HcsPublisher;
   /** Required to apply memories (not for dry runs). */
   embeddings?: Embeddings;
+  /**
+   * Without embeddings, apply the part that does not need them (retirements, profile) and leave added/updated memories for a later run
+   * instead of throwing. The nightly cron sets it; the CLI keeps the strict behaviour.
+   */
+  deferMemoryWrites?: boolean;
   clock?: Clock;
   logger?: Logger;
 }
@@ -472,10 +477,14 @@ async function applyDiff(deps: ConsolidationDeps, record: DiffRecord): Promise<D
     return saveItems(db, record.id, items);
   };
   const needsMemories = diff.added.length + diff.updated.length > 0;
-  if (needsMemories && !deps.embeddings) throw new MemoryDiffError("unavailable", "embeddings are required to apply memories (set OPENROUTER_API_KEY)");
+  if (needsMemories && !deps.embeddings && !deps.deferMemoryWrites) throw new MemoryDiffError("unavailable", "embeddings are required to apply memories (set OPENROUTER_API_KEY)");
+  // Degraded mode (the nightly cron without embeddings): the embedding-backed writes (added / updated) are left for a later run; retiring
+  // memories and the profile part still apply. The row stays unapplied (applied_at null), so a run with embeddings finishes it.
+  const defer = needsMemories && !deps.embeddings;
+  if (defer) (deps.logger ?? createLogger("consolidate")).warn("memory writes deferred: no embeddings configured (OPENROUTER_API_KEY); applying retirements and the profile part only", { diffId: record.id });
   const mdeps = { db, embeddings: deps.embeddings!, clock };
 
-  for (const [i, a] of diff.added.entries()) {
+  for (const [i, a] of (defer ? [] : diff.added).entries()) {
     const key = `added:${i}`;
     if (items[key]) continue;
     const dup = await db.query("SELECT 1 FROM memories WHERE user_id = $1 AND kind = $2 AND valid_to IS NULL AND lower(text) = lower($3) LIMIT 1", [userId, a.kind, a.text]);
@@ -491,7 +500,7 @@ async function applyDiff(deps: ConsolidationDeps, record: DiffRecord): Promise<D
       await done(key, { status: "skipped", reason: err.message });
     }
   }
-  for (const [i, u] of diff.updated.entries()) {
+  for (const [i, u] of (defer ? [] : diff.updated).entries()) {
     const key = `updated:${i}`;
     if (items[key]) continue;
     const old = await getMemory(db, userId, u.id);
@@ -541,7 +550,7 @@ async function applyDiff(deps: ConsolidationDeps, record: DiffRecord): Promise<D
     }
   }
   await saveItems(db, record.id, items);
-  await db.query("UPDATE memory_diffs SET applied_at = COALESCE(applied_at, $2) WHERE id = $1::bigint", [record.id, new Date(clock.now())]);
+  if (!defer) await db.query("UPDATE memory_diffs SET applied_at = COALESCE(applied_at, $2) WHERE id = $1::bigint", [record.id, new Date(clock.now())]);
   return (await getDiffRow(db, record.id))!;
 }
 

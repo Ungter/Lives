@@ -577,15 +577,37 @@ describe.skipIf(!db)("consolidate (postgres)", () => {
     expect(llm.objectCalls).toHaveLength(1);
   });
 
-  it("skips the nightly job (with a warning, no error) when no embeddings are configured", async () => {
-    const clock = createManualClock(Date.parse("2026-12-05T02:00:00Z"));
-    const llm = createMockLlm();
-    const rt = { db: db!.pool, llm, hcs: createMockHcsPublisher(), embeddings: undefined, env: parseEnv({ CONSOLIDATION_HOUR_UTC: "3" }), logger: createLogger("test", { level: "silent" }) } as unknown as Pick<Runtime, "db" | "llm" | "hcs" | "embeddings" | "env" | "logger">;
-    const cron = createCron({ clock, logger: rt.logger });
+  it("without embeddings the nightly job still runs the retirement/profile part; only the memory writes wait, and a later run finishes them", async () => {
+    const userId = nextUser();
+    await seedTake(userId, { day: "2026-09-01" });
+    const old = await remember({ db: db!.pool, embeddings, clock: createManualClock(NOW) }, { userId, kind: "lesson", text: "stale lesson to retire", provenance: "inferred" });
+    const clock = createManualClock(Date.parse("2026-09-02T02:00:00Z"));
+    const llm = createMockLlm({
+      objects: [{ added: [{ kind: "lesson", text: "Lesson that needs embeddings", confidence: 0.6, provenance: "inferred" }], pruned: [{ id: old.id, reason: "stale" }] }],
+    });
+    const hcs = createMockHcsPublisher();
+    const logger = createLogger("test", { level: "silent" });
+    const rt = { db: db!.pool, llm, hcs, embeddings: undefined, env: parseEnv({ CONSOLIDATION_HOUR_UTC: "3" }), logger } as unknown as Pick<Runtime, "db" | "llm" | "hcs" | "embeddings" | "env" | "logger">;
+    const cron = createCron({ clock, logger });
     registerConsolidationJob(cron, rt);
     await cron.tick();
-    clock.set(Date.parse("2026-12-05T03:00:00Z"));
-    await expect(cron.tick()).resolves.toBeUndefined();
-    expect(llm.objectCalls).toHaveLength(0);
+    clock.set(Date.parse("2026-09-02T03:00:00Z"));
+    await cron.tick();
+    expect(llm.objectCalls).toHaveLength(1); // not skipped any more
+    expect(await validCount(userId)).toBe(0); // the retirement applied, the addition did not (it needs embeddings)
+    const [stored] = await listDiffs(db!.pool, userId);
+    expect(stored).toMatchObject({ day: "2026-09-01", appliedAt: null });
+    expect(stored!.result.items["pruned:0"]).toMatchObject({ status: "applied" });
+    expect(stored!.result.items["added:0"]).toBeUndefined();
+    expect(hcs.ofType("MEMORY_DIFF")).toHaveLength(1);
+
+    // a run that has embeddings finishes the same diff without a new model call or a second HCS message
+    const resumed = await consolidate({ db: db!.pool, llm, hcs, embeddings, clock, logger }, { userId, day: "2026-09-01" });
+    expect(resumed.status).toBe("existing");
+    expect(resumed.record!.appliedAt).not.toBeNull();
+    expect(await validCount(userId)).toBe(1);
+    expect(llm.objectCalls).toHaveLength(1);
+    expect(hcs.ofType("MEMORY_DIFF")).toHaveLength(1);
   });
+
 });

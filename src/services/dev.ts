@@ -73,7 +73,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     log.info("watcher up", { network: rt.network, liquidation: services.liquidation !== undefined, liveTx: env.LIVE_TX });
   }
   if (part === "cron" || part === "all") {
-    // Lanes register their jobs here (rule re-arm, nightly consolidation, ...); none yet.
+    // Jobs registered below: nightly memory consolidation (S5), pending-decision expiry, approvals sync, reputation sweep (N5), Polymarket jobs (N12).
     const cron = createCron({ logger: log.child("cron") });
     registerConsolidationJob(cron, rt);
     cron.registerJob({ name: "pending-decision-expiry", everyMs: 60_000, run: async () => void (await agent.expirePending()) });
