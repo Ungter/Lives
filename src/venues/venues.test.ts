@@ -21,12 +21,12 @@ const bonzo: VenueAdapter = {
 };
 
 describe("getVenueAdapters", () => {
-  it("testnet: SaucerSwap V1 and V2 only (Stader and SODAX are mainnet)", () => {
-    expect(getVenueAdapters("testnet", { env }).map((a) => a.id)).toEqual(["saucerswap_v1", "saucerswap_v2"]);
+  it("testnet: SaucerSwap V1 and V2 plus the additional bridges (Stader and SODAX are mainnet)", () => {
+    expect(getVenueAdapters("testnet", { env }).map((a) => a.id)).toEqual(["saucerswap_v1", "saucerswap_v2", "layerzero", "ccip", "axelar"]);
   });
 
-  it("mainnet: SaucerSwap, Stader and SODAX", () => {
-    expect(getVenueAdapters("mainnet", { env }).map((a) => a.id)).toEqual(["saucerswap_v1", "saucerswap_v2", "stader", "sodax"]);
+  it("mainnet: SaucerSwap, Stader, SODAX and the additional bridges", () => {
+    expect(getVenueAdapters("mainnet", { env }).map((a) => a.id)).toEqual(["saucerswap_v1", "saucerswap_v2", "stader", "sodax", "layerzero", "ccip", "axelar"]);
   });
 
   it("only returns adapters whose venue is in the capability matrix and which declare the network", () => {
@@ -54,7 +54,8 @@ describe("getVenueAdapters", () => {
     for (const a of getVenueAdapters("mainnet", { env })) {
       expect(["evm", "asyncIntent"]).toContain(a.executionKind);
       expect(a.actions.length).toBeGreaterThan(0);
-      expect(a.executionKind === "asyncIntent").toBe(a.intent !== undefined);
+      // Bridge adapters (N10) send bridge-out as an EVM tx and offer an intent API only for bridge-in (a tx on the source chain).
+      if (!("protocol" in a)) expect(a.executionKind === "asyncIntent").toBe(a.intent !== undefined);
     }
   });
 });
