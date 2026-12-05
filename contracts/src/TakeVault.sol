@@ -528,7 +528,8 @@ contract TakeVault is ITakeVault {
     // Internals
     // ---------------------------------------------------------------------------------------------
 
-    function _consume(address token, uint256 amount) internal {
+    /// @dev The limit check is `virtual` only so the Halmos suite can build deliberately broken vaults and prove its properties catch them.
+    function _consume(address token, uint256 amount) internal virtual {
         Limit storage l = _limits[token];
         uint256 perTx = l.perTx;
         if (perTx == 0) revert LimitNotSet(token);
@@ -558,7 +559,7 @@ contract TakeVault is ITakeVault {
     }
 
     /// @dev Balance-delta checks after an adapter call: at most `amountIn` left the vault, and the declared output token arrived.
-    function _measure(Spend memory s) internal view returns (uint256 spent, uint256 received) {
+    function _measure(Spend memory s) internal view virtual returns (uint256 spent, uint256 received) {
         uint256 inAfter = _balance(s.tokenIn);
         spent = s.inBefore > inAfter ? s.inBefore - inAfter : 0;
         if (spent > s.amountIn) revert OverSpent(spent, s.amountIn);
@@ -590,7 +591,7 @@ contract TakeVault is ITakeVault {
         }
     }
 
-    function _exitMinOut(address tokenIn, address tokenOut, uint256 amountIn, uint256 slippageBps) internal view returns (uint256 minOut) {
+    function _exitMinOut(address tokenIn, address tokenOut, uint256 amountIn, uint256 slippageBps) internal view virtual returns (uint256 minOut) {
         (bool okIn, uint256 priceIn) = _price(tokenIn);
         if (!okIn) revert PriceUnavailable(tokenIn);
         (bool okOut, uint256 priceOut) = _price(tokenOut);
