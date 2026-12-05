@@ -170,6 +170,9 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     clock: options.clock,
     hcs,
     allowedContracts: allowedContractsFromEnv(env, network, venueContracts),
+    // x402 data purchases (N4): env caps on top of the profile's, and only the configured paid endpoints may be paid.
+    x402Caps: { perRequestUsd: env.X402_MAX_PER_REQUEST_USD, perTakeUsd: env.X402_TAKE_BUDGET_USD, perDayUsd: env.X402_DAILY_CAP_USD },
+    x402Origins: endpointOrigins(parseEndpoints(env.X402_NEWS_ENDPOINTS)),
     ...(account ? { allowedRecipients: [account, ...(operator ? [operator.accountId] : [])] } : {}),
     decoders,
     logger: createLogger("policy"),
@@ -177,9 +180,6 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
 
   const approvals =
     options.approvals ??
-    // x402 data purchases (N4): env caps on top of the profile's, and only the configured paid endpoints may be paid.
-    x402Caps: { perRequestUsd: env.X402_MAX_PER_REQUEST_USD, perTakeUsd: env.X402_TAKE_BUDGET_USD, perDayUsd: env.X402_DAILY_CAP_USD },
-    x402Origins: endpointOrigins(parseEndpoints(env.X402_NEWS_ENDPOINTS)),
     createApprovalService({
       env,
       network,

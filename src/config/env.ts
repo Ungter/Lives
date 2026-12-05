@@ -144,11 +144,11 @@ export const EnvSchema = z.object({
     X402_DAILY_CAP_USD: withDefault(z.coerce.number().nonnegative(), 5),
     X402_SELL_ENABLED: flag,
     X402_SELL_PRICE_USD: withDefault(z.coerce.number().nonnegative(), 0.01),
+    /** Asset the evidence feed is priced in (the price itself is X402_SELL_PRICE_USD). */
+    X402_SELL_ASSET: withDefault(z.enum(["USDC", "HBAR"]), "USDC"),
     ERC8004_IDENTITY_REGISTRY_TESTNET: optional(contractRef),
     ERC8004_REPUTATION_REGISTRY_TESTNET: optional(contractRef),
     AGENT_PUBLIC_URL: optional(url),
-    /** Asset the evidence feed is priced in (the price itself is X402_SELL_PRICE_USD). */
-    X402_SELL_ASSET: withDefault(z.enum(["USDC", "HBAR"]), "USDC"),
     APPROVAL_EXPIRY_SEC: withDefault(z.coerce.number().int().min(1), 86_400),
     STOCKS_ENABLED: flag,
     POLYMARKET_ENABLED: flag,
