@@ -40,7 +40,8 @@ import { createLedger, txIdAgeSec, type ExecutionRow } from "./ledger.js";
 import { oracleMinOut, usdValueOf, type PricingDeps } from "./pricing.js";
 import { SendUncertainError, createSdkSender, evmAddressOfAccount } from "./sender.js";
 import { loadLegs, loadTake, setTakeStatus, updateLeg, upsertLegs } from "./store.js";
-import type { ExecutorDeps, ExecutorHandle, NativeAction, PollOptions, SendResult, TxSender } from "./types.js";
+import { assetTokenId } from "../catalog/index.js";
+import type { DecisionMeta, ExecutorDeps, ExecutorHandle, NativeAction, PollOptions, SendResult, TxSender } from "./types.js";
 
 export const EXIT_USD_MICROS = "exitUsdMicros";
 /** A transaction ID older than this (validStart + 120 s duration + margin) that is not on the mirror node never executed. */
@@ -127,7 +128,7 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     type: HcsMessageType,
     takeId: string,
     body: JsonObject,
-    extra: { hashOf?: Record<string, unknown>; txs?: string[] } = {},
+    extra: { hashOf?: Record<string, unknown>; txs?: string[]; hashes?: Record<string, `sha256:${string}`> } = {},
   ): Promise<void> {
     if (!publishEnabled(dryRun)) return;
     try {
@@ -137,6 +138,7 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
         takeId,
         ts: clock.now(),
         hashOf: extra.hashOf,
+        hashes: extra.hashes,
         refs: extra.txs && extra.txs.length > 0 ? { txs: extra.txs } : undefined,
         body: { ...body, dryRun },
       });
@@ -890,6 +892,27 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     fresh: boolean;
   }
 
+  /**
+   * Live exits and trims re-read the HTS balance from the mirror node and never sell more than the chain says is there (the ledger
+   * can be stale after a manual transfer). A failed read falls back to the ledger amount: it can only be too high, never sell more
+   * than the plan acquired. Dry runs and legs without a catalog token id use the ledger amount.
+   */
+  async function reconcileHeld(leg: Leg, ledgerHeld: bigint, env_: RunEnv): Promise<bigint> {
+    if (env_.dryRun || ledgerHeld === 0n || !deps.catalog) return ledgerHeld;
+    const asset = deps.catalog.assets.find((a) => a.id === leg.asset);
+    const tokenId = asset ? assetTokenId(asset, network) : undefined;
+    const account = deps.accounts?.[0] ?? payerId();
+    if (!tokenId || !account) return ledgerHeld;
+    try {
+      const onChain = await mirror.getTokenBalance(account, tokenId);
+      if (onChain < ledgerHeld) logger.warn("on-chain balance is below the ledger; unwinding the on-chain amount", { asset: leg.asset, ledger: ledgerHeld.toString(), onChain: onChain.toString() });
+      return onChain < ledgerHeld ? onChain : ledgerHeld;
+    } catch (err) {
+      logger.warn("could not re-read the balance on chain; using the ledger amount", { asset: leg.asset, error: msg(err) });
+      return ledgerHeld;
+    }
+  }
+
   async function unwindLegs(
     takeId: string,
     legs: readonly Leg[],
@@ -900,7 +923,7 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     const out: Unwound[] = [];
     for (const leg of legs) {
       const stepId = `${keyBase(leg).slice(takeId.length + 1)}`;
-      const held = heldAmount(leg.entryAmounts, leg.asset);
+      const held = await reconcileHeld(leg, heldAmount(leg.entryAmounts, leg.asset), env_);
       const route = leg.exitRoute;
       const amount = (held * BigInt(pctBps)) / 10_000n;
       if (amount === 0n) {
@@ -968,8 +991,15 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     }
   }
 
-  const exitOrTrim = (takeId: string, reason: string, source: ExitSource, pct: number, keyBase: (leg: Leg) => string): Promise<ExecutionReport> =>
-    withTakeLock(takeId, () => exitOrTrimLocked(takeId, reason, source, pct, keyBase));
+  const exitOrTrim = (
+    takeId: string,
+    reason: string,
+      source: ExitSource,
+    pct: number,
+    keyBase: (leg: Leg) => string,
+    meta?: DecisionMeta,
+    requestId?: string,
+    ): Promise<ExecutionReport> => withTakeLock(takeId, () => exitOrTrimLocked(takeId, reason, source, pct, keyBase, meta, requestId));
 
   async function exitOrTrimLocked(
     takeId: string,
@@ -977,6 +1007,8 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     source: ExitSource,
     pct: number,
     keyBase: (leg: Leg) => string,
+    meta?: DecisionMeta,
+    requestId?: string,
   ): Promise<ExecutionReport> {
     const dryRun = effectiveDryRun();
     const take = await loadTake(db, takeId);
@@ -1011,8 +1043,17 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
         status,
         failed: failed.length > 0 ? failed.map((f) => f.stepId) : undefined,
         txIds: steps.flatMap((s) => (s.txId ? [s.txId] : [])),
+          ...(meta
+            ? {
+                conviction: meta.conviction,
+              tauTrim: meta.tauTrim,
+              tauExit: meta.tauExit,
+              findingIds: [...meta.findingIds],
+              requestId: full ? undefined : requestId,
+            }
+          : {}),
       }),
-      { txs: steps.flatMap((s) => (s.txId ? [s.txId] : [])) },
+      { txs: steps.flatMap((s) => (s.txId ? [s.txId] : [])), ...(meta ? { hashes: { graph: meta.graphHash as `sha256:${string}` } } : {}) },
     );
     return report(takeId, full ? status : take.status, steps, dryRun, log);
   }
@@ -1057,11 +1098,11 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
   return {
     executePlan: (takeId, plan, options) => withTakeLock(takeId, () => executePlanLocked(takeId, plan, options)),
 
-    exitTake: (takeId, reason, source) => exitOrTrim(takeId, reason, source, 100, (leg) => `${takeId}:exit:${leg.id}`),
+    exitTake: (takeId, reason, source, meta) => exitOrTrim(takeId, reason, source, 100, (leg) => `${takeId}:exit:${leg.id}`, meta),
 
-    trimTake(takeId, pct, reason, requestId) {
+    trimTake(takeId, pct, reason, requestId, meta) {
       if (!(pct > 0 && pct <= 100)) throw new RangeError("trim percentage must be in (0, 100]");
-      return exitOrTrim(takeId, reason, "agent", pct, (leg) => `${takeId}:trim:${requestId}:${leg.id}`);
+      return exitOrTrim(takeId, reason, "agent", pct, (leg) => `${takeId}:trim:${requestId}:${leg.id}`, meta, requestId);
     },
 
     async status(takeId): Promise<TakeStatusReport> {

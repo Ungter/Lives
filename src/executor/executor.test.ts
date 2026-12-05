@@ -806,4 +806,35 @@ describe.skipIf(!db)("trimTake", () => {
     expect(t.sender.evm).toHaveLength(1);
     await expect(async () => t.executor.trimTake(TAKE_ID, 0, "x", "r")).rejects.toThrow(RangeError);
   });
+
+  it("publishes the conviction evidence in the TRIM and EXIT envelopes (body + hashes.graph)", async () => {
+    const t = build(true);
+    t.sender.onEvm = (_tx, i) => ok(`${OPERATOR_ID}@${1_800_000_000 + i}.000000001`, swapChanges(gainSauce("50000000"), { asset: USDC_ID, amount: "2475000" }));
+    await db!.pool.query("UPDATE takes SET status = 'open' WHERE id = $1", [TAKE_ID]);
+    await t.executor.upsertLegs(TAKE_ID, [
+      {
+        id: "l1",
+        venue: "saucerswap_v1",
+        action: "swap",
+        asset: "SAUCE",
+        weight: 1,
+        reason: "r",
+        gainsIfRight: "g",
+        stepIds: [],
+        status: "open",
+        exitRoute: { venue: "saucerswap_v1", assets: ["SAUCE", "USDC"], maxSlippageBps: 100 },
+        entryAmounts: { "in:SAUCE": "200000000", costUsdMicros: "10000000" },
+      },
+    ]);
+    const graphHash = `sha256:${"ab".repeat(32)}` as const;
+    const meta = { conviction: 0.31, tauTrim: 0.4, tauExit: 0.2, findingIds: ["f1", "f2"], graphHash };
+    await t.executor.trimTake(TAKE_ID, 25, "conviction low", "req-9", meta);
+    const trim = t.hcs.ofType("TRIM")[0]!;
+    expect(trim.hashes?.graph).toBe(graphHash);
+    expect(trim.body).toMatchObject({ pct: 25, conviction: 0.31, tauTrim: 0.4, findingIds: ["f1", "f2"], requestId: "req-9", source: "agent" });
+    await t.executor.exitTake(TAKE_ID, "conviction collapsed", "agent", { ...meta, conviction: 0.1 });
+    const exit = t.hcs.ofType("EXIT")[0]!;
+    expect(exit.hashes?.graph).toBe(graphHash);
+    expect(exit.body).toMatchObject({ source: "agent", conviction: 0.1, tauExit: 0.2 });
+  });
 });

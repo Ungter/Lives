@@ -105,7 +105,19 @@ export interface ExecutorHandle extends ExecutorPort {
   /** Persists plan legs (venue, exit route, weights) so exitTake can unwind them. Keeps status and entry amounts of existing rows. */
   upsertLegs(takeId: string, legs: readonly import("../shared/schemas.js").Leg[]): Promise<void>;
   /** Unwinds `pct` percent of every open leg through its committed exit route. Idempotent per `requestId`. */
-  trimTake(takeId: string, pct: number, reason: string, requestId: string): Promise<ExecutionReport>;
+  trimTake(takeId: string, pct: number, reason: string, requestId: string, meta?: DecisionMeta): Promise<ExecutionReport>;
+  /** Same as ExecutorPort.exitTake; `meta` (conviction-driven exits) lands in the EXIT envelope with the graph snapshot hash. */
+  exitTake(takeId: string, reason: string, source: import("../shared/schemas.js").ExitSource, meta?: DecisionMeta): Promise<ExecutionReport>;
+}
+
+/** Evidence behind a conviction-driven trim / exit: goes into the TRIM / EXIT envelope body and `hashes.graph`. */
+export interface DecisionMeta {
+  conviction: number;
+  tauTrim?: number;
+  tauExit?: number;
+  findingIds: readonly string[];
+  /** `sha256:<hex>` of the graph snapshot after the decision. */
+  graphHash: string;
 }
 
 export interface StepOutcome {
