@@ -107,6 +107,10 @@ export interface ApprovalView {
   assets?: string[];
   /** Planned in/out amounts of the step. */
   amounts?: Record<string, string>;
+  /** Vault owner action (N8). */
+  ownerAction?: ApprovalPayload["ownerAction"];
+  /** Threshold-key owner: signatures collected so far (N8). */
+  signatures?: ApprovalPayload["signatures"];
   /** The wrapped transaction in readable form. */
   inner: JsonObject;
 }
@@ -242,15 +246,17 @@ export function createApprovalService(deps: ApprovalServiceDeps): ApprovalServic
 
   async function publish(type: HcsMessageType, r: ApprovalRecord, body: JsonObject): Promise<void> {
     if (r.dryRun && env.LIVE_TX) return;
+    // Vault owner actions (N8) belong to no take: they go to the agent topic, with the vault scope in the body.
+    const scoped = r.payload.source !== "owner";
     try {
-      await hcs.createTakeTopic(r.takeId);
+      if (scoped) await hcs.createTakeTopic(r.takeId);
       await hcs.publish(
         buildEnvelope({
           type,
-          takeId: r.takeId,
+          ...(scoped ? { takeId: r.takeId } : {}),
           ts: clock.now(),
           hashes: { innerTx: r.innerTxHash as `sha256:${string}` },
-          body: { approvalId: r.id, stepId: r.stepId, dryRun: r.dryRun, ...(r.scheduleId ? { scheduleId: r.scheduleId } : {}), ...body },
+          body: { approvalId: r.id, stepId: r.stepId, dryRun: r.dryRun, ...(scoped ? {} : { scope: r.takeId }), ...(r.scheduleId ? { scheduleId: r.scheduleId } : {}), ...body },
         }),
       );
     } catch (err) {
@@ -303,6 +309,7 @@ export function createApprovalService(deps: ApprovalServiceDeps): ApprovalServic
       ...(input.assets ? { assets: [...input.assets] } : {}),
       ...(input.amounts ? { amounts: input.amounts } : {}),
       ...(input.plan ? { plan: input.plan } : {}),
+      ...(input.ownerAction ? { ownerAction: input.ownerAction } : {}),
       scheduleCreateHash: frozen.hash,
       expirySec,
     };
@@ -472,6 +479,8 @@ export function createApprovalService(deps: ApprovalServiceDeps): ApprovalServic
         ...(p.usdValue !== undefined ? { usdValue: p.usdValue } : {}),
         ...(p.assets ? { assets: p.assets } : {}),
         ...(p.amounts ? { amounts: p.amounts } : {}),
+        ...(p.ownerAction ? { ownerAction: p.ownerAction } : {}),
+        ...(p.signatures ? { signatures: p.signatures } : {}),
         inner: describeInner(p),
       };
     },

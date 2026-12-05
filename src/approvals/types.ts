@@ -30,8 +30,25 @@ export const ScheduledActionSchema = z.discriminatedUnion("kind", [
 ]);
 export type ScheduledAction = z.infer<typeof ScheduledActionSchema>;
 
-export const ApprovalSourceSchema = z.enum(["step", "decision", "trigger"]);
+export const ApprovalSourceSchema = z.enum(["step", "decision", "trigger", "owner"]);
 export type ApprovalSource = z.infer<typeof ApprovalSourceSchema>;
+
+/** Signature collection of a threshold-key owner (N8): refreshed from the mirror node's schedule signatures. */
+export const SignatureProgressSchema = z.object({
+  /** Signatures the owner key needs (the threshold). */
+  required: z.number().int().positive(),
+  /** Keys in the owner's key list. */
+  total: z.number().int().positive(),
+  collected: z.number().int().nonnegative(),
+  /** Public keys (raw hex) that signed. */
+  signed: z.array(z.string()),
+  updatedAt: z.string(),
+});
+export type SignatureProgress = z.infer<typeof SignatureProgressSchema>;
+
+/** An owner action of a TakeVault proposed by the agent (N8): the vault function and a one-line summary. */
+export const OwnerActionMetaSchema = z.object({ name: z.string(), summary: z.string(), vault: z.string() });
+export type OwnerActionMeta = z.infer<typeof OwnerActionMetaSchema>;
 
 export const ApprovalPayloadSchema = z.object({
   action: ScheduledActionSchema,
@@ -58,6 +75,10 @@ export const ApprovalPayloadSchema = z.object({
   expirySec: z.number().int().positive(),
   scheduleTxId: z.string().optional(),
   note: z.string().optional(),
+    /** Set for approvals of vault owner actions (source "owner", N8). */
+  ownerAction: OwnerActionMetaSchema.optional(),
+  /** Threshold-key owners: how many of the required signatures the schedule has collected. */
+  signatures: SignatureProgressSchema.optional(),
 });
 export type ApprovalPayload = z.infer<typeof ApprovalPayloadSchema>;
 
@@ -99,6 +120,8 @@ export interface ApprovalRequestInput {
   decisionId?: string;
   /** Explicit owner account; default: the take owner's bound account, or the testnet borrower stand-in. */
   owner?: string;
+    /** Vault owner action (source "owner"). */
+  ownerAction?: OwnerActionMeta;
 }
 
 /** The part of an approval the executor needs: where it stands and what the step is worth once it executed. */
@@ -167,4 +190,6 @@ export interface ApprovalStore {
   /** Live schedule created for a pending record. */
   setSchedule(id: string, patch: { scheduleId: string; scheduleTxId?: string }): Promise<ApprovalRecord | undefined>;
   markResumed(id: string, at: string): Promise<void>;
+  /** Records the signature collection progress of a threshold-key owner (N8). Any status: the final count stays on the row. */
+  setSignatures(id: string, progress: SignatureProgress): Promise<ApprovalRecord | undefined>;
 }

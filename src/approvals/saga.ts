@@ -10,6 +10,8 @@ export function createApprovalResumer(deps: { executor: Pick<ExecutorPort, "exec
   const logger = deps.logger ?? createLogger("approvals");
   return async (record) => {
     const plan = record.payload.plan;
+    // Vault owner actions (N8) are not part of a take's plan: their schedule executing is all there is to it.
+    if (!plan && record.payload.source === "owner") return;
     if (!plan) {
       logger.warn("approval has no stored plan; nothing to resume", { approvalId: record.id, takeId: record.takeId });
       return;
