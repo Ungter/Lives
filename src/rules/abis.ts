@@ -1,4 +1,4 @@
-// ABIs of the rule modules (PROPOSAL 6.8) and their clone factory, written to match contracts/src/rules (src/rules/rules.test.ts compares
+// ABIs of the rule modules (PROPOSAL 6.8) and their factory, written to match contracts/src/rules (src/rules/rules.test.ts compares
 // the function selectors with the forge artifacts when contracts/out exists).
 import { parseAbi } from "viem";
 
@@ -9,6 +9,7 @@ const RULE_NODE =
 export const ruleModuleFactoryAbi = parseAbi([
   RULE_NODE,
   "function implementation() view returns (address)",
+  "function moduleCodehash() view returns (bytes32)",
   "function cloneCodehash() view returns (bytes32)",
   "function paramsHashOf(address vault, bytes32 takeId, RuleNode[] nodes) pure returns (bytes32)",
   "function predict(address vault, bytes32 takeId, RuleNode[] nodes) view returns (address)",
@@ -31,10 +32,29 @@ export const ruleModuleAbi = parseAbi([
   "function check() view returns (bool triggered, uint8 reason)",
   "function poke()",
   "function initialize(address vault, bytes32 takeId, RuleNode[] nodes)",
+  // S4 self-scheduling (RuleSchedule.sol)
+  "function arm() returns (bool)",
+  "function reclaim() returns (uint256 amount)",
+  "function schedule() view returns (address)",
+  "function nextPokeAt() view returns (uint64)",
+  "function scheduleCount() view returns (uint32)",
+  "function POKE_INTERVAL() view returns (uint256)",
+  "function POKE_GAS_LIMIT() view returns (uint256)",
+  "function MAX_PROBES() view returns (uint256)",
+  "function MIN_RESERVE() view returns (uint256)",
   "event Initialized(bytes32 indexed takeId, address indexed vault, bytes32 paramsHash, uint256 nodes)",
   "event Poked(bytes32 indexed takeId, bool triggered, uint8 reason, address indexed caller)",
+  "event PokeScheduled(bytes32 indexed takeId, address indexed schedule, uint256 expirySecond, bool exactDeadline)",
+  "event PokeRescheduled(bytes32 indexed takeId, uint256 wantedSecond, uint256 bookedSecond, uint256 probes)",
+  "event ScheduleFailed(bytes32 indexed takeId, int64 code, uint256 wantedSecond)",
+  "event ScheduleDeleted(bytes32 indexed takeId, address indexed schedule, int64 code)",
+  "event Funded(address indexed from, uint256 amount)",
+  "event Reclaimed(address indexed vault, uint256 amount)",
   "error NotFactory()",
   "error AlreadyInitialized()",
   "error BadModule()",
   "error BadNode(uint256 index)",
+  "error TakeStillOpen()",
+  "error ReclaimFailed()",
+  "error NotInitialized()",
 ]);

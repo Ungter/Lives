@@ -24,7 +24,38 @@ export interface RuleModuleRow {
   halmosHash?: string;
 }
 
+/** What the schedule keeper (schedule.ts) reads about a module: the database's view of its take and of its HSS self-schedule. */
+export interface RuleScheduleRow {
+  takeId: string;
+  address: string;
+  /** `takes.status` (open, partial, closed, ...), undefined when the take row is gone. */
+  takeStatus?: string;
+  /** The second (epoch ms) the module booked its next poke for, as last read from the chain. */
+  scheduleNext?: number;
+  /** The pending HSS schedule's EVM address. */
+  scheduleAddress?: string;
+  /** Schedules the module has booked / of which SCHEDULE_ARMED has been published. */
+  scheduleCount: number;
+  publishedCount: number;
+  scheduleStatus?: string;
+  lastPokeAt?: number;
+}
+
+/** Fields of a module's schedule record; `null` clears one, `undefined` leaves it. */
+export interface RuleSchedulePatch {
+  next?: number | null;
+  scheduleAddress?: string | null;
+  count?: number;
+  publishedCount?: number;
+  status?: string | null;
+  lastPokeAt?: number | null;
+  checkedAt?: number;
+}
+
 export interface RuleStore {
+  /** Modules the schedule keeper looks at: those of open takes, and every module whose schedule record is not closed yet. */
+  scheduleRows(): Promise<RuleScheduleRow[]>;
+  recordSchedule(address: string, patch: RuleSchedulePatch): Promise<void>;
   /** Every kill condition of the take, oldest first. */
   conditions(takeId: string): Promise<StoredCondition[]>;
   /** Marks conditions as enforced on-chain by `moduleAddress`. */
@@ -98,11 +129,65 @@ export function createPgRuleStore(db: Db): RuleStore {
       );
       return rows.map((r) => ({ takeId: r.take_id, address: r.address }));
     },
-  };
+
+      async scheduleRows() {
+        const { rows } = await db.query<{
+          take_id: string;
+          address: string;
+          take_status: string | null;
+          schedule_next: Date | null;
+          schedule_address: string | null;
+          schedule_count: number;
+          schedule_published_count: number;
+          schedule_status: string | null;
+          last_poke_at: Date | null;
+        }>(
+          `SELECT rm.take_id, rm.address, t.status AS take_status, rm.schedule_next, rm.schedule_address, rm.schedule_count,
+                  rm.schedule_published_count, rm.schedule_status, rm.last_poke_at
+             FROM rule_modules rm LEFT JOIN takes t ON t.id = rm.take_id
+            WHERE t.status IN ('open', 'partial') OR rm.schedule_status IS DISTINCT FROM 'closed'
+            ORDER BY rm.created_at`,
+        );
+        return rows.map((r) => ({
+          takeId: r.take_id,
+          address: r.address,
+          ...(r.take_status ? { takeStatus: r.take_status } : {}),
+          ...(r.schedule_next ? { scheduleNext: r.schedule_next.getTime() } : {}),
+          ...(r.schedule_address ? { scheduleAddress: r.schedule_address } : {}),
+          scheduleCount: r.schedule_count,
+          publishedCount: r.schedule_published_count,
+          ...(r.schedule_status ? { scheduleStatus: r.schedule_status } : {}),
+          ...(r.last_poke_at ? { lastPokeAt: r.last_poke_at.getTime() } : {}),
+        }));
+      },
+
+      async recordSchedule(address, patch) {
+        const sets: string[] = [];
+        const values: unknown[] = [address.toLowerCase()];
+        const set = (column: string, value: unknown): void => {
+          values.push(value);
+          sets.push(`${column} = $${values.length}`);
+        };
+        const ts = (ms: number | null): Date | null => (ms === null ? null : new Date(ms));
+        if (patch.next !== undefined) set("schedule_next", ts(patch.next));
+        if (patch.scheduleAddress !== undefined) set("schedule_address", patch.scheduleAddress?.toLowerCase() ?? null);
+        if (patch.count !== undefined) set("schedule_count", patch.count);
+        if (patch.publishedCount !== undefined) set("schedule_published_count", patch.publishedCount);
+        if (patch.status !== undefined) set("schedule_status", patch.status);
+        if (patch.lastPokeAt !== undefined) set("last_poke_at", ts(patch.lastPokeAt));
+        if (patch.checkedAt !== undefined) set("schedule_checked_at", ts(patch.checkedAt));
+        if (sets.length === 0) return;
+        await db.query(`UPDATE rule_modules SET ${sets.join(", ")} WHERE address = $1`, values);
+      },
+    };
 }
 
 export interface MemoryRuleStore extends RuleStore {
   modules: Map<string, RuleModuleRow>;
+  /** The schedule records by module address (lowercase). */
+  schedules: Map<string, Omit<RuleScheduleRow, "takeId" | "address">>;
+  /** `takes.status` by take id; a module whose take is not listed counts as open. */
+  takeStatus: Map<string, string>;
 }
 
 export function createMemoryRuleStore(seed: Record<string, readonly KillCondition[]> = {}): MemoryRuleStore {
@@ -112,8 +197,33 @@ export function createMemoryRuleStore(seed: Record<string, readonly KillConditio
     rows.set(takeId, conditions.map((condition) => ({ id: String(next++), condition, status: "active", enforcement: "offchain" })));
   }
   const modules = new Map<string, RuleModuleRow>();
+  const schedules = new Map<string, Omit<RuleScheduleRow, "takeId" | "address">>();
+  const takeStatus = new Map<string, string>();
   return {
     modules,
+    schedules,
+    takeStatus,
+    async scheduleRows() {
+      return [...modules.values()]
+        .map((m) => ({ takeId: m.takeId, address: m.address, takeStatus: takeStatus.get(m.takeId) ?? "open", scheduleCount: 0, publishedCount: 0, ...(schedules.get(m.address) ?? {}) }))
+        .filter((r) => r.takeStatus === "open" || r.takeStatus === "partial" || r.scheduleStatus !== "closed");
+    },
+    async recordSchedule(address, patch) {
+      const key = address.toLowerCase();
+      const cur = { scheduleCount: 0, publishedCount: 0, ...(schedules.get(key) ?? {}) } as Omit<RuleScheduleRow, "takeId" | "address">;
+      const next: Omit<RuleScheduleRow, "takeId" | "address"> = { ...cur };
+      if (patch.next === null) delete next.scheduleNext;
+      else if (patch.next !== undefined) next.scheduleNext = patch.next;
+      if (patch.scheduleAddress === null) delete next.scheduleAddress;
+      else if (patch.scheduleAddress !== undefined) next.scheduleAddress = patch.scheduleAddress.toLowerCase();
+      if (patch.count !== undefined) next.scheduleCount = patch.count;
+      if (patch.publishedCount !== undefined) next.publishedCount = patch.publishedCount;
+      if (patch.status === null) delete next.scheduleStatus;
+      else if (patch.status !== undefined) next.scheduleStatus = patch.status;
+      if (patch.lastPokeAt === null) delete next.lastPokeAt;
+      else if (patch.lastPokeAt !== undefined) next.lastPokeAt = patch.lastPokeAt;
+      schedules.set(key, next);
+    },
     async conditions(takeId) {
       return (rows.get(takeId) ?? []).map((r) => ({ ...r }));
     },

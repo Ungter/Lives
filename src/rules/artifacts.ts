@@ -1,24 +1,27 @@
 // The code hashes a vault owner approves for rule modules, computed from the forge artifacts, and the check that a deployed factory really
-// is that code. The owner approves ONE hash (the EIP-1167 clone of the audited implementation); everything made by that factory shares it.
+// is that code. The owner approves ONE hash (the runtime code of a RuleModule built by that factory); every module the factory makes shares
+// it. Modules are full contracts (S4: no EIP-1167 proxies, HSS schedules must be booked from the module's own frame).
 //
-//   implementation code  = artifact RuleModule deployedBytecode with its `FACTORY` immutable = the factory address
-//   factory code         = artifact RuleModuleFactory deployedBytecode with its `implementation` immutable = the implementation address
-//   clone code hash      = keccak256(0x363d3d373d3d3d363d73 ++ implementation ++ 0x5af43d82803e903d91602b57fd5bf3)
+//   module code          = artifact RuleModule deployedBytecode with its `FACTORY` immutable = the factory address
+//   factory code         = artifact RuleModuleFactory deployedBytecode with its `implementation` immutable = the reference module's address
+//   module code hash     = keccak256(module code)   (what `extcodehash` returns on the vault, and `factory.moduleCodehash()`)
+//   module init code     = artifact RuleModule creation bytecode ++ abi.encode(factory)   (the CREATE2 init code)
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAddress, keccak256, pad, type Address, type Hex } from "viem";
 import type { HederaPublicClient } from "../lib/rpc.js";
 import { ruleModuleFactoryAbi } from "./abis.js";
-import { cloneCodehash, predictImplementationAddress } from "./encode.js";
+import { moduleInitCode, predictImplementationAddress } from "./encode.js";
 
 interface RawArtifact {
+  bytecode: { object: Hex };
   deployedBytecode: { object: Hex; immutableReferences?: Record<string, { start: number; length: number }[]> };
 }
 
 export interface RuleArtifacts {
-  /** RuleModule runtime code with zeroed immutables, and where the immutables sit (byte offsets). */
-  module: { code: Hex; immutables: { start: number; length: number }[] };
-  factory: { code: Hex; immutables: { start: number; length: number }[] };
+  /** RuleModule runtime code with zeroed immutables, where the immutables sit (byte offsets), and its creation bytecode. */
+  module: { code: Hex; immutables: { start: number; length: number }[]; creation: Hex };
+  factory: { code: Hex; immutables: { start: number; length: number }[]; creation: Hex };
 }
 
 export class RuleArtifactsMissingError extends Error {
@@ -33,7 +36,7 @@ function readOne(root: string, file: string, name: string): RuleArtifacts["modul
   if (!existsSync(path)) throw new RuleArtifactsMissingError(path);
   const raw = JSON.parse(readFileSync(path, "utf8")) as RawArtifact;
   const immutables = Object.values(raw.deployedBytecode.immutableReferences ?? {}).flat();
-  return { code: raw.deployedBytecode.object, immutables };
+  return { code: raw.deployedBytecode.object, immutables, creation: raw.bytecode.object };
 }
 
 export const ruleArtifactsAvailable = (root: string = process.cwd()): boolean =>
@@ -56,14 +59,26 @@ export function fillImmutables(code: Hex, immutables: readonly { start: number; 
 
 export interface ApprovedRuleHashes {
   factory: Address;
+  /** The factory's reference module (built in its constructor, never initialized). */
   implementation: Address;
-  /** Code hash of the RuleModule implementation the clones delegate to. */
+  /** Code hash of the reference module: equal to `moduleCodehash`. */
   implementationCodehash: Hex;
   /** Code hash of the factory contract itself. */
   factoryCodehash: Hex;
   /** The hash to give `vault.approveRuleTemplate(hash, true)`: covers every module this factory makes. */
-  cloneCodehash: Hex;
+  moduleCodehash: Hex;
+  /** `keccak256` of the init code the factory CREATE2s (feeds `predictModuleAddress`). */
+  initCodeHash: Hex;
 }
+
+/** Runtime code of a module made by `factory` (the artifact with its FACTORY immutable filled in). */
+export const moduleRuntimeCode = (artifacts: RuleArtifacts, factory: Address | string): Hex => fillImmutables(artifacts.module.code, artifacts.module.immutables, getAddress(factory));
+
+/** The code hash the vault sees for every module of `factory`. */
+export const moduleCodehash = (artifacts: RuleArtifacts, factory: Address | string): Hex => keccak256(moduleRuntimeCode(artifacts, factory));
+
+/** `keccak256` of the CREATE2 init code of a module of `factory`. */
+export const moduleInitCodeHash = (artifacts: RuleArtifacts, factory: Address | string): Hex => keccak256(moduleInitCode(artifacts.module.creation, getAddress(factory)));
 
 /**
  * The hashes for a factory at `factory`. `implementation` defaults to the address a constructor-created contract gets under the standard
@@ -73,12 +88,14 @@ export function approvedRuleHashes(input: { factory: Address | string; implement
   const factory = getAddress(input.factory);
   const implementation = getAddress(input.implementation ?? predictImplementationAddress(factory));
   const artifacts = input.artifacts ?? readRuleArtifacts(input.root);
+  const codehash = moduleCodehash(artifacts, factory);
   return {
     factory,
     implementation,
-    implementationCodehash: keccak256(fillImmutables(artifacts.module.code, artifacts.module.immutables, factory)),
+    implementationCodehash: codehash,
     factoryCodehash: keccak256(fillImmutables(artifacts.factory.code, artifacts.factory.immutables, implementation)),
-    cloneCodehash: cloneCodehash(implementation),
+    moduleCodehash: codehash,
+    initCodeHash: moduleInitCodeHash(artifacts, factory),
   };
 }
 
@@ -101,9 +118,9 @@ export async function verifyRuleFactory(rpc: Pick<HederaPublicClient, "getCode" 
   const hashes = approvedRuleHashes({ factory: address, implementation, ...(options.artifacts ? { artifacts: options.artifacts } : {}), ...(options.root ? { root: options.root } : {}) });
   if (keccak256(factoryCode) !== hashes.factoryCodehash) problems.push("the factory's code differs from the forge artifact");
   const implementationCode = await rpc.getCode({ address: implementation });
-  if (!implementationCode || implementationCode === "0x") problems.push(`no contract at the implementation ${implementation}`);
-  else if (keccak256(implementationCode) !== hashes.implementationCodehash) problems.push("the implementation's code differs from the forge artifact (or its FACTORY is not this factory)");
-  const reported = await rpc.readContract({ address, abi: ruleModuleFactoryAbi, functionName: "cloneCodehash" });
-  if (reported !== hashes.cloneCodehash) problems.push(`factory.cloneCodehash() is ${reported}, expected ${hashes.cloneCodehash}`);
+  if (!implementationCode || implementationCode === "0x") problems.push(`no contract at the reference module ${implementation}`);
+  else if (keccak256(implementationCode) !== hashes.implementationCodehash) problems.push("the reference module's code differs from the forge artifact (or its FACTORY is not this factory)");
+  const reported = await rpc.readContract({ address, abi: ruleModuleFactoryAbi, functionName: "moduleCodehash" });
+  if (reported !== hashes.moduleCodehash) problems.push(`factory.moduleCodehash() is ${reported}, expected ${hashes.moduleCodehash}`);
   return { ok: problems.length === 0, problems, hashes };
 }

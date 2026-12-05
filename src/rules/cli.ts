@@ -4,6 +4,7 @@
 //   npm run rules -- install <takeId> [--dry]      deploy + register the take's module (dry unless LIVE_TX=1; --dry forces a dry run)
 //   npm run rules -- check <takeId>                read the module's rule (eth_call)
 //   npm run rules -- poke <takeId> [--dry]         poke the module when its rule fired (dry unless LIVE_TX=1)
+//   npm run rules -- schedule [<takeId>] [--dry]   S4: re-arm missed HSS schedules / reconcile vault and database / reclaim reserves
 // Nothing is sent unless LIVE_TX=1 and --dry is absent. `compile`, `hashes` and `check` only read.
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -15,6 +16,7 @@ import { approvedRuleHashes, verifyRuleFactory } from "./artifacts.js";
 import { compileKillConditions } from "./compile.js";
 import { ruleFactoryFromEnv } from "./config.js";
 import { buildNodes, describeTree, treeFor } from "./spec.js";
+import type { ScheduleKeeper } from "./schedule.js";
 import type { RuleService } from "./service.js";
 
 export const USAGE_TEXT = `usage:
@@ -23,6 +25,7 @@ export const USAGE_TEXT = `usage:
   rules install <takeId> [--dry]
   rules check <takeId>
   rules poke <takeId> [--dry]
+    rules schedule [<takeId>] [--dry]    one HSS schedule keeper pass over every module, or arm one take's module
 `;
 
 export interface ParsedArgs {
@@ -52,6 +55,8 @@ export interface RulesCliContext {
   print(value: unknown): void;
   /** The installer over a runtime (needs a database and RULE_FACTORY / TAKE_VAULT); lazy so `compile` and `hashes` run without them. */
   service(): Promise<RuleService>;
+  /** The HSS self-schedule keeper (S4); same lazy runtime as `service`. */
+  scheduler?(): Promise<ScheduleKeeper>;
   rpc(): HederaPublicClient;
 }
 
@@ -84,7 +89,16 @@ export async function runCommand(args: ParsedArgs, ctx: RulesCliContext): Promis
         ctx.print(result);
         return result.ok ? 0 : 1;
       }
-      ctx.print({ ...approvedRuleHashes({ factory, ...(implementation ? { implementation } : {}) }), note: "approve cloneCodehash on the vault: approveRuleTemplate(cloneCodehash, true); run with --verify to check a deployed factory" });
+      ctx.print({ ...approvedRuleHashes({ factory, ...(implementation ? { implementation } : {}) }), note: "approve moduleCodehash on the vault: approveRuleTemplate(moduleCodehash, true); run with --verify to check a deployed factory" });
+      return 0;
+    }
+    case "schedule": {
+        // S4: one keeper pass over every module (re-arm missed HSS schedules, reconcile the vault, reclaim reserves), or arm one take's module.
+        if (!ctx.scheduler) throw new Error("this context has no schedule keeper");
+      const keeper = await ctx.scheduler();
+      const dryRun = args.flags.dry === true ? true : undefined;
+      const takeId = args.positional[0];
+      ctx.print(takeId ? await keeper.arm(takeId, { dryRun }) : await keeper.pass({ dryRun }));
       return 0;
     }
     case "install":
@@ -131,6 +145,17 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
       const rules = buildRules(rt);
       if (!rules) throw new Error("rule modules are not configured: set TAKE_VAULT_<NETWORK> and RULE_FACTORY_<NETWORK>");
       return rules.service;
+    },
+      scheduler: async () => {
+      const { migrate } = await import("../db/migrate.js");
+      const { createRuntime } = await import("../services/runtime.js");
+      const { buildRules } = await import("../services/rules.js");
+      const rt = await createRuntime({ env });
+      close = () => rt.close();
+      await migrate(rt.db);
+      const rules = buildRules(rt);
+      if (!rules) throw new Error("rule modules are not configured: set TAKE_VAULT_<NETWORK> and RULE_FACTORY_<NETWORK>");
+      return rules.schedule;
     },
   };
   // `hashes --verify` reads the chain only: build the read client without a database.

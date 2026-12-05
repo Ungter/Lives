@@ -113,6 +113,10 @@ export const EnvSchema = z.object({
     TAKE_VAULT_ADAPTERS_TESTNET: optional(z.string().min(1)),
     TAKE_VAULT_ADAPTERS_MAINNET: optional(z.string().min(1)),
     RULE_POKE_INTERVAL_SEC: withDefault(z.coerce.number().int().min(1), 3600),
+    /** Seconds between runs of the rule schedule keeper (S4): missed HSS schedules re-armed, vault vs database reconciled. */
+    RULE_SCHEDULE_CHECK_SEC: withDefault(z.coerce.number().int().min(1), 120),
+    /** A module's booked HSS second counts as missed once this many seconds have passed without a re-arm (S4). */
+    RULE_SCHEDULE_GRACE_SEC: withDefault(z.coerce.number().int().min(0), 180),
     /** Deployed RuleModuleFactory (S2): its clones are the vault's approved rule modules. */
     RULE_FACTORY_TESTNET: optional(contractRef),
     RULE_FACTORY_MAINNET: optional(contractRef),

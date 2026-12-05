@@ -13,7 +13,7 @@ import { createEvidenceAgent, withEvidenceSeeding, withPolymarketExit } from "./
 import { buildPolymarket, startPolymarketJobs } from "./polymarket.js";
 import { buildRules } from "./rules.js";
 import { withRuleModules } from "../rules/wire.js";
-import { createCron, registerConsolidationJob } from "./cron.js";
+import { createCron, registerConsolidationJob, registerRuleScheduleJob } from "./cron.js";
 import { buildIdentity } from "./identity.js";
 import { installMultisig } from "./multisig.js";
 import { createRuntime } from "./runtime.js";
@@ -88,6 +88,8 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     cron.registerJob({ name: "reputation-sweep", everyMs: 120_000, run: async () => void (await identity.sweep()) });
     // Rule modules (S2): poke the modules whose on-chain rule fired (permissionless; dry run unless LIVE_TX=1).
     if (rules) cron.registerJob({ name: "rule-keeper", everyMs: env.RULE_POKE_INTERVAL_SEC * 1000, run: async () => void (await rules.keep()) });
+    // Rule modules' HSS self-schedules (S4): re-arm the missed ones, reconcile the vault against the database, reclaim closed modules' reserves.
+    if (rules) registerRuleScheduleJob(cron, rules.schedule, { everyMs: env.RULE_SCHEDULE_CHECK_SEC * 1000 });
     // Polymarket float refill / sweep / redemption jobs and the user order stream (N12).
     if (poly) {
       const jobs = startPolymarketJobs(rt, poly, cron);

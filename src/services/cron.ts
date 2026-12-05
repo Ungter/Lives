@@ -140,6 +140,24 @@ export function createCron(options: CronOptions = {}): CronScheduler {
   };
   return scheduler;
 }
+/** Cron name of the rule schedule keeper (S4). */
+export const RULE_SCHEDULE_JOB = "rule-schedule";
+
+/**
+ * Registers the rule schedule keeper (S4): every RULE_SCHEDULE_CHECK_SEC it reads each rule module's HSS schedule state from the chain,
+ * re-arms or pokes the modules whose booked second passed without a re-arm (dry-run unless LIVE_TX=1), reconciles the vault against the
+ * database and returns the HBAR reserve of modules whose take closed. See src/rules/schedule.ts.
+ */
+export function registerRuleScheduleJob(cron: CronScheduler, keeper: { pass(): Promise<unknown> }, options: { everyMs: number }): void {
+  cron.registerJob({
+    name: RULE_SCHEDULE_JOB,
+    everyMs: options.everyMs,
+    async run() {
+      await keeper.pass();
+    },
+  });
+}
+
 /** Cron name of the nightly memory consolidation (S5). */
 export const CONSOLIDATION_JOB = "memory-consolidation";
 

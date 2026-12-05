@@ -1,4 +1,4 @@
-// Encoders for rule modules (PROPOSAL 6.8): clone factory calls, module init, poke, the EIP-1167 clone code and the CREATE2 address a
+// Encoders for rule modules (PROPOSAL 6.8): factory calls, module init, poke, arm, the module init code and the CREATE2 address a
 // composition will get. Pure: nothing here sends. `registerRule` on the vault is `encodeRegisterRule` in ../vault/encode.ts.
 import {
   concatHex,
@@ -16,12 +16,7 @@ import type { RuleNode } from "./spec.js";
 
 export { encodeRegisterRule } from "../vault/encode.js";
 
-/** EIP-1167 init code prefix (copies the 45-byte runtime and returns it), the runtime head and tail around the implementation address. */
-const CLONE_INIT = "0x3d602d80600a3d3981f3" as const;
-const CLONE_HEAD = "0x363d3d373d3d3d363d73" as const;
-const CLONE_TAIL = "0x5af43d82803e903d91602b57fd5bf3" as const;
-
-const nodeArg = (n: RuleNode) => ({ ...n, source: getAddress(n.source), secondary: getAddress(n.secondary) });
+export const nodeArg = (n: RuleNode) => ({ ...n, source: getAddress(n.source), secondary: getAddress(n.secondary) });
 
 export const encodeCreateModule = (vault: Address, takeId: Hex, nodes: readonly RuleNode[]): Hex =>
   encodeFunctionData({ abi: ruleModuleFactoryAbi, functionName: "create", args: [getAddress(vault), takeId, nodes.map(nodeArg)] });
@@ -59,21 +54,23 @@ export function ruleParamsHash(vault: Address, takeId: Hex, nodes: readonly Rule
   );
 }
 
-/** The 45-byte runtime code every clone of `implementation` has (what `extcodehash` hashes on the vault). */
-export const cloneRuntimeCode = (implementation: Address): Hex => concatHex([CLONE_HEAD, getAddress(implementation).toLowerCase() as Hex, CLONE_TAIL]);
-
-/** The init code the factory CREATE2s. */
-export const cloneCreationCode = (implementation: Address): Hex => concatHex([CLONE_INIT, cloneRuntimeCode(implementation)]);
+/** `arm()` and `reclaim()` of the module's self-scheduling (S4): permissionless calls, the first books a missed wake-up. */
+export const encodeArm = (): Hex => encodeFunctionData({ abi: ruleModuleAbi, functionName: "arm" });
+export const encodeReclaim = (): Hex => encodeFunctionData({ abi: ruleModuleAbi, functionName: "reclaim" });
 
 /**
- * The code hash to approve on a vault (`approveRuleTemplate`): identical for every composition cloned from `implementation`, different for
- * any other contract (the implementation address is inside the hashed code).
+ * The init code the factory CREATE2s for every module: the RuleModule creation bytecode (forge artifact) followed by the ABI-encoded
+ * constructor argument, the factory address. Modules are full contracts, not EIP-1167 proxies (S4: HSS schedules must be booked from the
+ * module's own frame), so the code hash to approve on a vault is the runtime code of one of them, read from the factory
+ * (`moduleCodehash()`) or computed from the artifact (`moduleCodehash` in artifacts.ts).
  */
-export const cloneCodehash = (implementation: Address): Hex => keccak256(cloneRuntimeCode(implementation));
+export const moduleInitCode = (creationBytecode: Hex, factory: Address): Hex =>
+  concatHex([creationBytecode, encodeAbiParameters([{ type: "address" }], [getAddress(factory)])]);
 
 export interface PredictInput {
   factory: Address;
-  implementation: Address;
+  /** `keccak256(moduleInitCode(...))`: from the forge artifact (artifacts.ts) or implied by `factory.predict`. */
+  initCodeHash: Hex;
   vault: Address;
   takeId: Hex;
   nodes: readonly RuleNode[];
@@ -84,12 +81,12 @@ export function predictModuleAddress(input: PredictInput): Address {
   return getCreate2Address({
     from: getAddress(input.factory),
     salt: ruleParamsHash(input.vault, input.takeId, input.nodes),
-    bytecodeHash: keccak256(cloneCreationCode(input.implementation)),
+    bytecodeHash: input.initCodeHash,
   });
 }
 
 /**
- * The implementation a factory creates in its constructor (its first CREATE, nonce 1). Standard EVM rule; whether Hedera derives the same
+ * The reference module a factory creates in its constructor (its first CREATE, nonce 1). Standard EVM rule; whether Hedera derives the same
  * address for a contract-created contract is a **[verify]** item, so deployments read `factory.implementation()` instead.
  */
 export const predictImplementationAddress = (factory: Address): Address => getContractAddress({ from: getAddress(factory), nonce: 1n });

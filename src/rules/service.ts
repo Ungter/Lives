@@ -21,11 +21,14 @@ import { CHAINLINK_FEEDS } from "../watcher/chainlink.js";
 import { PAIR_ALIASES } from "../watcher/feeds.js";
 import { ruleModuleAbi, ruleModuleFactoryAbi } from "./abis.js";
 import { compileKillConditions, type CompileContext, type Placement } from "./compile.js";
-import { cloneCodehash, encodeCreateModule, encodePoke, encodeRegisterRule, predictImplementationAddress, predictModuleAddress, ruleParamsHash } from "./encode.js";
+import { moduleCodehash, moduleInitCodeHash, readRuleArtifacts, ruleArtifactsAvailable } from "./artifacts.js";
+import { encodeArm, encodeCreateModule, encodePoke, encodeRegisterRule, nodeArg, predictModuleAddress, ruleParamsHash } from "./encode.js";
+import type { ScheduleKeeper } from "./schedule.js";
 import { RULE_REASON, buildNodes, describeTree, treeFor, validateNodes, type PrimitiveSpec, type RuleNode, type RuleTree } from "./spec.js";
 import type { RuleStore } from "./store.js";
 
-export const RULE_TEMPLATE_ID = "rule-module-clone-v1";
+/** Modules are full contracts since S4 (the S2 template `rule-module-clone-v1` was an EIP-1167 proxy; its rows keep that id). */
+export const RULE_TEMPLATE_ID = "rule-module-v2";
 const GAS_CAP = 15_000_000;
 const GAS_MARGIN_PERCENT = 125n;
 const FALLBACK_GAS = { create: 3_000_000, register: 600_000, poke: 3_000_000 } as const;
@@ -46,7 +49,7 @@ export type InstallStatus =
 export type StepStatus = "simulated" | "settled" | "skipped" | "failed";
 
 export interface InstallStep {
-  name: "createModule" | "registerRule";
+  name: "createModule" | "registerRule" | "armSchedule";
   tx: TxRequest;
   status: StepStatus;
   txId?: string;
@@ -63,7 +66,7 @@ export interface RuleInstallResult {
   nodes?: RuleNode[];
   /** `keccak256(abi.encode(vault, takeId, nodes))`: what the deployed module reports as `paramsHash()`. */
   paramsHash?: Hex;
-  /** The clone code hash the vault owner has to have approved. */
+  /** The module code hash the vault owner has to have approved. */
   codehash?: Hex;
   onchain: PrimitiveSpec[];
   offchain: KillCondition[];
@@ -91,6 +94,8 @@ export interface RuleServiceDeps {
   logger?: Logger;
   /** Bonzo LendingPool for healthFactorBelow conditions (default: BONZO_LENDING_POOL_TESTNET on testnet). */
   bonzoPool?: Address | string;
+  /** Books the module's first HSS wake-up after registration (S4, schedule.ts). Without it the module is armed by the keeper's next pass. */
+  scheduler?: Pick<ScheduleKeeper, "arm">;
   /** Overrides for the compile context (tests, a second feed). */
   compile?: Partial<Pick<CompileContext, "feeds" | "secondary" | "maxStalenessSec" | "feedDecimals">>;
   /** Repository root for the proof references stored with the module (default: cwd). */
@@ -153,11 +158,24 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
 
   const isLive = (options: InstallOptions): boolean => env.LIVE_TX && options.dryRun !== true && deps.sender !== undefined;
 
-  async function implementationAddress(): Promise<Address> {
+  /**
+   * Where the module for this composition lives and the code hash the owner has to approve. The chain is the source of truth
+   * (`factory.predict`, `factory.moduleCodehash`); with the factory unreachable they come from the forge artifacts (`npm run contracts:build`).
+   */
+  async function resolveModule(takeHex: Hex, nodes: readonly RuleNode[]): Promise<{ module: Address; codehash: Hex }> {
     try {
-      return getAddress(await deps.rpc.readContract({ address: factory, abi: ruleModuleFactoryAbi, functionName: "implementation" }));
-    } catch {
-      return predictImplementationAddress(factory);
+      const [module, codehash] = await Promise.all([
+        deps.rpc.readContract({ address: factory, abi: ruleModuleFactoryAbi, functionName: "predict", args: [vaultAddress, takeHex, nodes.map(nodeArg)] }),
+        deps.rpc.readContract({ address: factory, abi: ruleModuleFactoryAbi, functionName: "moduleCodehash" }),
+      ]);
+      return { module: getAddress(module as string), codehash: codehash as Hex };
+    } catch (err) {
+      if (!ruleArtifactsAvailable(root)) throw new Error(`the rule factory ${factory} could not be read (${err instanceof Error ? err.message : String(err)}) and there are no forge artifacts to compute from`);
+      const artifacts = readRuleArtifacts(root);
+      return {
+        module: predictModuleAddress({ factory, initCodeHash: moduleInitCodeHash(artifacts, factory), vault: vaultAddress, takeId: takeHex, nodes }),
+        codehash: moduleCodehash(artifacts, factory),
+      };
     }
   }
 
@@ -259,10 +277,14 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
     const problems = validateNodes(nodes);
     if (problems.length > 0) return fail(`the compiled rule is invalid: ${problems.join("; ")}`, result);
 
-    const implementation = await implementationAddress();
     const takeHex = takeId as Hex;
-    const module = predictModuleAddress({ factory, implementation, vault: vaultAddress, takeId: takeHex, nodes });
-    const codehash = cloneCodehash(implementation);
+    let planned: { module: Address; codehash: Hex };
+    try {
+      planned = await resolveModule(takeHex, nodes);
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : String(err), result);
+    }
+    const { module, codehash } = planned;
     Object.assign(result, { tree, nodes, module, codehash, paramsHash: ruleParamsHash(vaultAddress, takeHex, nodes) });
     logger.info("rule module planned", { takeId, module, rule: describeTree(tree) });
 
@@ -275,10 +297,10 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
     const create: TxRequest = { target: factory, calldata: encodeCreateModule(vaultAddress, takeHex, nodes), value: "0" };
     const register: TxRequest = { target: vaultAddress, calldata: encodeRegisterRule(takeHex, module), value: "0" };
 
-    // 1. deploy (or find) the clone
+    // 1. deploy (or find) the module
     const deployed = (await deps.rpc.getCode({ address: module }).catch(() => undefined)) ?? "0x";
     const exists = deployed !== "0x";
-    const createStep: InstallStep = { name: "createModule", tx: create, status: exists ? "skipped" : "simulated", ...(exists ? { detail: "the clone already exists" } : {}) };
+    const createStep: InstallStep = { name: "createModule", tx: create, status: exists ? "skipped" : "simulated", ...(exists ? { detail: "the module already exists" } : {}) };
     result.steps.push(createStep);
     if (!exists) {
       const blocked = await gate(takeId, "createRule", create);
@@ -303,6 +325,8 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
     if (blocked) return failStep(result, registerStep, blocked);
     if (!live) {
       registerStep.detail = exists ? "not sent: dry run" : "not sent: dry run (the module does not exist yet, so the registration is not simulated)";
+      // 3 (dry). the first HSS wake-up the module would book once registered (S4)
+      result.steps.push({ name: "armSchedule", tx: { target: module, calldata: encodeArm(), value: "0" }, status: "simulated", detail: "not sent: dry run (the module needs an HBAR reserve to book; see RuleSchedule.MIN_RESERVE)" });
       return { ...result, status: "dry_run" };
     }
     const approved = await vault.ruleTemplateApproved(codehash).catch(() => false);
@@ -320,6 +344,22 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
     await store.upsertModule({ address: module, takeId, codehash, templateId: RULE_TEMPLATE_ID, ...proofReferences(root) });
     const assigned = compiled.placements.flatMap((p, i) => (p.enforcement === "onchain" ? [{ id: stored[i]!.id, moduleAddress: module }] : []));
     await store.markOnchain(takeId, assigned);
+
+    // 4. book the first HSS wake-up (S4). Best effort: the module is installed either way and the schedule keeper arms any module that has no
+    //    live schedule, so a missing reserve or a busy second only delays the first self-poke.
+    const armStep: InstallStep = { name: "armSchedule", tx: { target: module, calldata: encodeArm(), value: "0" }, status: "skipped", detail: "no scheduler configured: the schedule keeper arms it" };
+    result.steps.push(armStep);
+    if (deps.scheduler) {
+      try {
+        const armed = await deps.scheduler.arm(takeId, { dryRun: false });
+        armStep.status = armed.status === "armed" ? "settled" : armed.status === "failed" ? "failed" : "skipped";
+        if (armed.txId) armStep.txId = armed.txId;
+        armStep.detail = armed.detail ?? armed.status;
+      } catch (err) {
+        armStep.status = "failed";
+        armStep.detail = err instanceof Error ? err.message : String(err);
+      }
+    }
     return { ...result, status: "installed" };
   }
 
