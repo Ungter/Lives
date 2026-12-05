@@ -24,7 +24,7 @@ covers the must-have tier M1–M11, §12).
 | M8 | Evidence graph, conviction, live UI | implemented | `src/agent/evidence`, `src/services/agent.ts`, `web/` |
 | M9 | Profile and hybrid-retrieval memory | implemented | `src/memory` |
 | M10 | This README | done | `README.md`, `docs/modules.md` |
-| M11 | Flash executor on Bonzo testnet + liquidation monitor | contract, Halmos checks, client and monitor implemented; **needs a live testnet step** (deploy, seed reserves, delegation) | `contracts/`, `src/flash`, `src/watcher/liquidation` |
+| M11 | Flash executor on Bonzo testnet + liquidation monitor | implemented; all four strategies and a monitor-driven liquidation run end to end on a local testnet fork (`npm run demo:fork`); live testnet **blocked** by Bonzo's oracle and incentives controller | `contracts/`, `src/flash`, `src/watcher/liquidation` |
 
 "Dry-run only" means: simulated against the mirror node, logged, never sent. "Needs a live testnet step" means an operator action is
 required before it can run for real (listed in [Going live](#going-live-testnet)).
@@ -97,12 +97,13 @@ The lanes only touch through `src/shared/schemas.ts` (zod), `src/shared/ports.ts
 | `src/executor` | plan DAG, simulation, idempotent ledger, sagas, SDK sender, exit and trim |
 | `src/watcher` | price sources (Pyth Hermes, Chainlink on Hedera, fallback chain), kill-condition engine, mirror poller; `watcher/liquidation` is the Bonzo liquidation monitor |
 | `src/flash` | Bonzo reads, flash strategy planner and gated executor |
+| `src/fork` | local Hedera forks: HTS-emulating JSON-RPC forwarder, anvil, fork mirror and sender, fork-only cheats, Bonzo world setup |
 | `src/memory` | profile store and hybrid (BM25 + vector + recency + outcome) memory retrieval |
 | `src/api` | Hono HTTP API, SSE graph stream, Postgres repository |
 | `src/services` | composition root, evidence agent, watcher and API services, entry triggers, HAK toolkit, `dev.ts` |
 | `contracts` | Foundry project: `FlashExecutor.sol`, unit, fork and Halmos tests |
 | `web` | standalone Next.js app (own `package.json`) |
-| `scripts/demo` | `dry-run.ts`, the end-to-end dry-run demo |
+| `scripts/demo` | `dry-run.ts`, the end-to-end dry-run demo; `m11-fork.ts`, M11 on a local testnet fork |
 | `scripts/setup`, `scripts/dev` | HCS topic creation, `doctor`, the Foundry/uv PATH wrapper |
 
 ## Setup
@@ -130,6 +131,7 @@ The lanes only touch through `src/shared/schemas.ts` (zod), `src/shared/ports.ts
 | `npm run dev:api` / `npm run dev:watcher` | one half only; graph events cross processes through Postgres `LISTEN/NOTIFY` |
 | `npm run dev:web` | the Next.js app on `:3000` (`NEXT_PUBLIC_API_URL`, default `http://localhost:8787`) |
 | `npm run demo:dry` | the end-to-end dry-run demo; `-- --mock-llm` scripts the model (no paid calls); also `--text=`, `--amount=`, `--risk=` |
+| `npm run demo:fork` | M11 on a local fork of Hedera testnet (below); `-- --drop=12` sets the HBAR drop, `--keep` leaves anvil running |
 
 `npm run demo:dry` runs, on testnet, in a throwaway Postgres schema: take → thesis → basket (every leg dry-evaluated by the policy engine)
 → mirror-node simulation → dry-run execution → HCS envelopes (printed, never sent) → a synthetic price crosses the kill level → the
@@ -155,6 +157,26 @@ watcher fires → dry-run exit. It forces `LIVE_TX=0`.
    timer; findings are labelled by the model (polarity, strength, hypotheses) but **scored in code**, which updates conviction and decides
    hold / trim (`conviction < tauTrim`) / exit (`< tauExit`). Decisions above the autonomy threshold are parked for owner approval.
 9. **Exit** (`exitTake`): unwinds through the committed exit routes, exactly once per take (claim in `watcher_state`), publishes `EXIT`.
+
+## M11 on a local testnet fork
+
+Bonzo testnet cannot run M11 (Known gaps), so `npm run demo:fork` runs it on a local fork instead: anvil forks Hedera testnet through
+`src/fork/forwarder.ts`, a JSON-RPC forwarder that uses hedera-forking's HTS emulation, so HTS tokens hold their real testnet balances.
+
+- **Real:** the Bonzo LendingPool and its tokens, the SaucerSwap V1 router and pairs, the operator and borrower accounts, and the agent's
+  code: `planFlash`, `executeFlash`, the policy engine, the liquidation monitor and the Chainlink price source.
+- **Supplied on the fork:**
+  - The incentives controller becomes a no-op.
+  - The oracle reads settable feeds seeded from Chainlink's Hedera testnet answers.
+  - The WHBAR/USDC pool is set to the oracle price (on testnet it quotes about $2.50 per HBAR).
+  - Balances are dealt through the emulation's storage slots.
+- **Flow:** an LP seeds the reserves. The borrower borrows at 99% of max LTV. The operator runs a leverage loop, a deleverage and a
+  collateral swap through `FlashExecutor`. Then HBAR drops 12%: the price source ticks, and the monitor plans and sends the liquidation.
+  It settled about 3 s after the drop, with a 3.56 USDC profit.
+
+Transactions go to anvil on localhost through the fork sender (impersonation, no keys). `LIVE_TX` is set only inside the demo's env and
+only reaches that sender. Needs Foundry and the local Postgres. `set FORK_TESTS=1&& npx vitest run src/fork` checks the forwarder against
+live testnet state.
 
 ## Verification
 
@@ -188,7 +210,8 @@ None of this has been done; each item needs an operator.
 1. Set `LIVE_TX=1` for a single run of `npm run dev`; fund the testnet operator (done: ~999 HBAR) and keep takes small.
 2. Deploy the flash executor (`contracts/script/DeployFlashExecutor.s.sol`, see `contracts/README.md`), set `FLASH_EXECUTOR_TESTNET`,
    seed the Bonzo testnet reserves (wrap HBAR → WHBAR → deposit; USDC), grant `approveDelegation` on the variable debt token, open the
-   borrower's position, then set `LIQUIDATION_MONITOR=1`. **Blocked** until Bonzo's testnet oracle prices its reserves (see Known gaps).
+   borrower's position, then set `LIQUIDATION_MONITOR=1`. **Blocked** until Bonzo prices its testnet reserves and fixes the incentives
+   controller (see Known gaps); `npm run demo:fork` runs the same steps on a local fork meanwhile.
 3. Optional: add HBAR/USD to the `PYTH_API_KEY` grants for streaming HBAR prices; until then HBAR/USD comes from Chainlink (`npm run doctor`
    lists which feeds the key reads).
 4. Mainnet (SODAX, Stader, real SaucerSwap prices) only with a small float and a wallet-bound SODAX gateway.
@@ -216,7 +239,12 @@ None of this has been done; each item needs an operator.
   deposits, withdrawals without debt and mode-0 flash loans work. That blocks the borrower position, the leverage loop and live liquidations
   on testnet. `test_fork_oracleCannotPriceAnyReserve` tracks it (it fails once Bonzo prices the reserves), and
   `test_fork_chainlinkSourcesPriceTheReserves` shows the fix: point the oracle at Chainlink's Hedera testnet feeds (owner only, so a fork or Bonzo).
-- **Flash:** `FlashExecutor` is not deployed; `check_ceilDiv_isCeiling` is proven only below 2^24 (fuzz-covered above); only some `reach_*` /
+- **Bonzo testnet deposits:** the aTokens' incentives controller (`0xdfd4…b760`) rejects them in `handleAction` with `CALLER_NOT_AUTHORIZED`
+  (traced on the fork), so every deposit reverts on testnet too, and borrows would as well. The fork demo replaces the controller with a no-op.
+- **Fork emulation:** hedera-forking emulates the int64 HTS `mintToken` only, so the WHBAR helper's `deposit()` (wrap HBAR) reverts on the
+  fork, and the demo deals WHBAR instead. `FlashExecutor.setup()` also reverts there (no `associateToken` for contracts), but the emulation
+  does not enforce associations.
+- **Flash:** `FlashExecutor` is not deployed to testnet; `check_ceilDiv_isCeiling` is proven only below 2^24 (fuzz-covered above); only some `reach_*` /
   `checkBroken_*` Halmos functions were run (commands in `contracts/README.md`).
 - **Identity and approval:** one dev user; no HashPack or X OAuth binding; owner approval is an API-level flag, `ownerSig` is checked for presence,
   not verified. Intake state (entry condition, approval, clarifications) lives in `watcher_state` under `api:intake:<id>` (no migration).
