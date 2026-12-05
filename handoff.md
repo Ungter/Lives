@@ -150,3 +150,42 @@ Pyth 403 fixed: Chainlink on Hedera now covers the pairs the Pyth key can't read
 2. Deploy `FlashExecutor` to testnet (does not depend on the oracle).
 3. First `LIVE_TX` runs: smallest SaucerSwap swap and an HCS publish.
 4. The remaining items from the 18:50 entry (SODAX fees, Stader **[verify]**, mainnet funding, S1–S7).
+
+---
+
+## 2026-12-04 19:54 EST
+
+### Done
+- Pushed `6d8529b..ef2496b` (the oracle-blocker commits).
+- The user chose option (b): **M11 now runs end to end on a local fork of Hedera testnet** (`npm run demo:fork`). Commits `b80076e`..`cc48d4a` (9) plus this entry.
+- **New blocker found on the fork:** Bonzo testnet's incentives controller (`0xdfd4…b760`) rejects every aToken call in `handleAction` with `CALLER_NOT_AUTHORIZED`. So on real testnet, deposits revert too, not only borrows.
+- **`src/fork/`:**
+  - `forwarder.ts`: a JSON-RPC forwarder in front of Hashio that uses hedera-forking's HTS emulation (HtsSystemContract at 0x167, HIP-719 proxies, token slots served from the mirror node). Long-zero contracts that are not tokens (the WHBAR helper, the SaucerSwap router) keep their real storage. Block headers get the Cancun fields the relay leaves out.
+  - `anvil.ts`: starts anvil.
+  - `mirror.ts`: fork-backed `MirrorClient` (calls, logs, balances from the fork; metadata from the real mirror).
+  - `sender.ts`: `TxSender` that sends by impersonation and turns HTS Transfer logs into balance changes.
+  - `cheats.ts`: deal HTS balances through emulation slots, deploy, send as any account.
+  - `bonzo.ts`: patches the incentives controller to a no-op; points the oracle at `MockAggregator` feeds seeded from Chainlink testnet answers; sets the SaucerSwap WHBAR/USDC pair to the oracle price (testnet quotes about $2.50 per HBAR).
+- **Demo run (agent code: `planFlash`, `executeFlash`, policy engine at risk dial 3, liquidation monitor, Chainlink price source):**
+  - An LP seeds 50k USDC and 1M WHBAR.
+  - The borrower puts up 5,000 WHBAR and borrows 162 USDC at 99% of max LTV (health factor 1.077).
+  - leverageLoop 150 USDC: settled, HF goes from no debt to 3.12.
+  - deleverage 75 USDC: settled, HF 3.12 → 5.43.
+  - collateralSwap WHBAR → 50 USDC: settled, HF 5.43 → 5.41.
+  - HBAR drops 12% (borrower HF 0.948). A price tick reaches the monitor, which liquidates within 3 s: settled, profit 3.56 USDC, borrower HF back to 1.056.
+  - 4 FLASH_EXECUTED envelopes built (mock HCS publisher). Nothing sent to Hedera.
+- **Verification:** typecheck pass; vitest 682 pass, 17 skipped; `FORK_TESTS=1` vitest on `src/fork` passes; forge 45 pass; `contracts:fork` 9/9 pass.
+
+### Decisions
+- Fork liquidity comes from a fork-only LP address, so the operator's position stays clean for the strategy runs.
+- `LIVE_TX=1` is set only in the demo's in-process env, and only the fork sender ever sees it: no Hedera client is created.
+- Bonzo reserves the demo does not use get a placeholder feed at $0.01, because Bonzo prices every reserve a borrower touches.
+- WHBAR is dealt rather than wrapped: the emulation implements only the int64 `mintToken`, and the WHBAR helper calls the uint64 one.
+- A Foundry fork test for the deposit revert was dropped, because hedera-forking's Foundry flavor cannot `deal` HTS tokens. The revert was traced on the anvil fork instead (see README).
+
+### Next steps
+1. Record the 5-minute demo video from `npm run demo:fork` (plus `demo:dry` for M1–M10).
+2. Report both Bonzo testnet issues to Bonzo (oracle sources, incentives controller). Once they are fixed, the live testnet steps run unchanged.
+3. Deploy `FlashExecutor` to testnet (works today; strategies stay blocked by Bonzo).
+4. First `LIVE_TX` runs: smallest SaucerSwap swap and an HCS publish.
+5. SODAX fees at small sizes, Stader **[verify]**, mainnet funding, S1–S7.
