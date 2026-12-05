@@ -7,11 +7,13 @@ import { createLogger } from "../../lib/log.js";
 import type { Clock, LlmClient } from "../../shared/ports.js";
 import { CompileThesisInputSchema, type Catalog, type CatalogAsset, type CompileThesisInput, type ThesisResult } from "../../shared/schemas.js";
 import { createDraftSchema } from "./draft.js";
+import { fadeDraft } from "./fade.js";
 import { buildThesisPrompt, buildThesisSystemPrompt, sanitizeInput } from "./prompt.js";
 import { finalizeDraft } from "./rules.js";
 
 export { sanitizeUntrusted, containsGraphMarkup, MAX_UNTRUSTED_CHARS } from "./sanitize.js";
 export { createDraftSchema, type ThesisDraft } from "./draft.js";
+export { fadeDraft } from "./fade.js";
 export { buildThesisSystemPrompt, buildThesisPrompt } from "./prompt.js";
 export { applyDefaultKillConditions, validateKillConditions, finalizeDraft, isCheckableOnChain, DEFAULT_CLARIFYING_QUESTIONS } from "./rules.js";
 
@@ -31,6 +33,8 @@ export interface CompileThesisOptions {
    * carries the user's answer to an earlier clarification (the user was asked once).
    */
   defaults?: boolean;
+  /** Take the other side of the described view (X bot `fade`): the draft is inverted by code (see fade.ts) and default kill conditions apply. */
+  fade?: boolean;
 }
 
 /** The result plus the compiler's notes (what was dropped or adjusted), for the evidence graph and logs. */
@@ -88,13 +92,15 @@ export async function compileThesis(input: CompileThesisInput, deps: ThesisDeps,
     throw error;
   }
 
+  if (options.fade) draft = fadeDraft(draft);
+
   const outcome = finalizeDraft(draft, {
     catalog: deps.catalog,
     profile: request.profile,
     riskDial: request.riskDial,
     nowSec,
     snapshot: request.snapshot,
-    applyDefaults: options.defaults === true || Boolean(parts.clarification),
+    applyDefaults: options.defaults === true || options.fade === true || Boolean(parts.clarification),
   });
   switch (outcome.kind) {
     case "ok":
