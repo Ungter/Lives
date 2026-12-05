@@ -297,3 +297,23 @@ Pyth 403 fixed: Chainlink on Hedera now covers the pairs the Pyth key can't read
 ## Integration (final verification)
 - Commits over the ~1,500-line cap, kept as they are (history is not rewritten): `48f74e2` (N4 x402, 1,969 lines), `37440be` (N1 X bot intake, 1,729), `37b4b23` (S3 templates, 1,678), `9f9e6d0` (S3 pipeline, 1,572), `eaae233` (S3 agent sandbox, 2,227 incl. a 1,551-line lockfile), `75b39a1` (S2 install/keep/poke, ~1,503) and the vendored skill `0f7331e` (2,696). The M11 over-cap commits are documented above.
 - Verified: whole-tree `tsc`, vitest (1,700 passed / 28 skipped), forge (287 passed), Halmos (7 contracts, 66 properties), `contracts:strength` (15 variants), `demo:dry --mock-llm`, `demo:fork`, `demo:vault`, `demo:deleverage` (local anvil, no live transaction), `web:build`.
+
+## 2026-12-05 18:58 EST
+
+### Done
+- Docs step after the S1-S7 and N1-N12 lanes (no code changed): `README.md` (status rows for every S and N feature, architecture diagram, directory map, every new npm script, verification numbers, safety gates, Going live step 5, Known gaps; `60ecec2`), `docs/modules.md` (S/N entry-point/ports/gates table, cron jobs, migrations, stale Agent SDK note; `c32e098`), `docs/blockers.md` (new, `19d4e8a`), `env.example` (header and pointer; every variable of `src/config/env.ts` was already present with a comment, none missing; `9b2f23b`).
+- Features by commit range: S1 `c321557`..`56fa184` + `80bf968` (deploy script, fork demo) + `f072280` (executor routing); S2 `4ec74bd`..`6a70c6f`, `24df4e0`; S3 `37b4b23`..`b20763a`, `dccd6ad`, `9f85354`; S4 `c8026c3`..`8ba0ae3`; S5 consolidation + `cc4ce5b`; S6 `0bd4c0a`, `981d721`, `92e2f9c`; S7 `089bf05`..`50dca1d`, `2dd2283`; N1 `37440be`, `5c85c44`; N2 `5c1ab46`..`1885842`; N3 `17e1476`..`f332142`; N4 `7d289bd`..`f5f0f1a`; N5 `c124e34`..`f3fa4f3`, `4e67852`; N6 `96888c8`; N7 `847ce0a`..`7700dfd`; N8 `bd6abdf`..`fad3d6c`, `ca95eb8`; N9 `6d4df4d`, `b0d60b8`, `c852266`, `5054d73`; N10 `ce103de`..`7454c2d`; N11 `a043cbf`, `d1135e4`, `8b8a1e4`; N12 `c5b31df`..`6cdde05`, `4f2f65c`; fixups `96888c8`..`5f731e3`; integration `f4f4ea4`.
+- Verification (integration run, not repeated here): `tsc` clean; vitest 1,700 passed / 28 skipped; forge 287 passed / 1 skipped; Halmos 66 properties in 7 contracts, 0 failed; `contracts:strength` 15 variants (13 broken caught, 2 controls pass); `demo:dry --mock-llm`, `demo:fork`, `demo:vault`, `demo:deleverage`, `web:build` pass; `web/` untouched; `LIVE_TX` stayed 0.
+- Over-cap commits kept as they are (history not rewritten): `48f74e2` (N4, 1,969 lines), `37440be` (N1, 1,729), plus those in the Integration entry.
+
+### Decisions
+- Per-feature detail stays in the lane entries above and `docs/modules.md`; the README status table carries status, key files and what is dry-run or blocked. The web UI for S and N features is documented as not built.
+- `docs/blockers.md` is the single deduplicated list of manual actions (funding, credentials, third-party fixes, eligibility, signatures, deploy order) with the env var or command each unlocks and the feature IDs it gates; README Going live links to it.
+- Reviewer leftovers recorded, not fixed here: S4 `reclaim` send skips the policy gate and simulation (`src/rules/schedule.ts`); `IRuleModule.sol` lives in `contracts/src/interfaces/`; the approved-but-needs_approval edge case in S6; `memory:consolidate` and `leaderboard` print usage inside an error on `--help`.
+
+### Next steps
+1. BLOCKERS (manual), in this order (details in `docs/blockers.md`): fund the testnet operator and set `HCS_AGENT_TOPIC_ID`; deploy `TakeVault`, the rule factory, `FlashExecutor` and the deleverage factory (funded key, `LIVE_TX=1`, `--broadcast`) and do the owner setup (limits, feeds, adapters, `approveRuleTemplate` / `approveDeleverageTemplate`, `setFlashExecutor`, HBAR to each module); run the pashov audit; ask Bonzo to fix the testnet oracle and incentives controller.
+2. Credentials: `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY` + budget, X app and OAuth tokens, x402 facilitator and news endpoint, `AGENT_PUBLIC_URL`, Polymarket Deposit Wallet and Session Key, a wallet-bound SODAX gateway.
+3. Humans: a HashPack `ScheduleSign` and `signMessages` check, threshold key holders' public keys, `ownerSig` verification, stock attestation and legal review, an eligible Polymarket account.
+4. Then one supervised live testnet run with `LIVE_TX=1`: S4 schedule execution from a module frame, S1/S7 on a vault-owned Bonzo position, N5 registration.
+5. Code follow-ups: web UI for S/N features, real auth in `resolveUser`, per-user spend caps, the `reclaim` policy-gate leftover.
