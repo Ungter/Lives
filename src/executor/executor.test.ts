@@ -4,6 +4,7 @@ import { FIXTURE_ROUTER, fakePrices, fixtureCatalog, testProfile } from "../poli
 import type { PolicyContext, PolicyDecision, PolicyStage } from "../shared/schemas.js";
 import type { PolicyEngine } from "../shared/ports.js";
 import { createTestDb } from "../db/testing.js";
+import { valueMicros } from "../leaderboard/score.js";
 import { PlanGraphError } from "./dag.js";
 import { createExecutor, type ExecutorDeps } from "./index.js";
 import {
@@ -676,6 +677,27 @@ describe.skipIf(!db)("exitTake", () => {
     expect(exits).toHaveLength(1);
     expect(exits[0]?.body).toMatchObject({ reason: "kill condition priceCross", source: "rule", status: "closed" });
     expect((exits[0]?.refs?.txs ?? []).length).toBe(2);
+  });
+
+  it("carries the summed receipt amounts in the EXIT and TRIM envelopes so the leaderboard can price the proceeds (N11)", async () => {
+    const t = build(true);
+    t.sender.onEvm = exitOk;
+    await seed(t);
+    await t.executor.trimTake(TAKE_ID, 50, "trim", "req-amt");
+    const trim = t.hcs.ofType("TRIM")[0]!;
+    // two legs, 9.9 USDC received per unwind send (the mock sender returns the same changes for each)
+    expect(trim.body.amounts).toEqual({ "in:USDC": "19800000", "out:SAUCE": "400000000" });
+    expect(valueMicros(trim.body.amounts, "in", { decimals: { USDC: 6, SAUCE: 6 }, stable: ["USDC"] })).toBe(19_800_000n);
+  });
+
+  it("the EXIT envelope of a full unwind carries the summed in:/out: amounts the leaderboard prices as proceeds (N11)", async () => {
+    const t = build(true);
+    t.sender.onEvm = exitOk;
+    await seed(t);
+    await t.executor.exitTake(TAKE_ID, "kill", "rule");
+    const exit = t.hcs.ofType("EXIT")[0]!;
+    expect(exit.body.amounts).toEqual({ "in:USDC": "19800000", "out:SAUCE": "400000000" });
+    expect(valueMicros(exit.body.amounts, "in", { decimals: { USDC: 6, SAUCE: 6 }, stable: ["USDC"] })).toBe(19_800_000n);
   });
 
   it("is idempotent per take: a second call sends and publishes nothing", async () => {

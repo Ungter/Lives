@@ -1297,6 +1297,8 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
         status,
         failed: failed.length > 0 ? failed.map((f) => f.stepId) : undefined,
         txIds: steps.flatMap((s) => (s.txId ? [s.txId] : [])),
+          // Receipt amounts summed over the steps (in:/out:<asset>, base units): the leaderboard (N11) prices the proceeds from them.
+          amounts: ((total) => (Object.keys(total).length > 0 ? total : undefined))(steps.reduce<Amounts>((acc, s) => addAmounts(acc, s.amounts), {})),
           ...(meta
             ? {
                 conviction: meta.conviction,
