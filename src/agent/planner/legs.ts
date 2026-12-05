@@ -3,6 +3,7 @@
 // a candidate, and at the final normalized size to build the plan.
 import { findAsset, venueMinimumUsd } from "../../catalog/index.js";
 import type { PlanStep, Precondition, Quote, VenueId } from "../../shared/schemas.js";
+import { DEFAULT_STOCK_FAILURE_MODE, type StockFailureMode } from "../../stocks/constants.js";
 import { MAX_BORROW_LTV, lendingVenue, type CandidateSpec } from "./instruments.js";
 import {
   PlanningError,
@@ -22,6 +23,13 @@ import {
   type PlanCtx,
   type QuoteResult,
 } from "./context.js";
+
+/** Compensation of a stock leg's step (N2): "reroute" unwinds back to USDC (take rejected when everything unwinds), "cash" keeps it (take partial). */
+export function stockCompensation(mode: StockFailureMode | undefined, asset: string): PlanStep["compensation"] {
+  return (mode ?? DEFAULT_STOCK_FAILURE_MODE) === "cash"
+    ? compensation("keepAsCash", `If the stock leg fails, keep the settled ${asset} as cash in the vault (the take is recorded as partial).`, { asset })
+    : compensation("rerouteToUsdc", `If the stock leg fails, re-route the settled ${asset} back to USDC through the committed exit route.`, { asset });
+}
 
 export interface LegBuild {
   venue: VenueId;
@@ -67,6 +75,7 @@ async function swap(
   venues: readonly VenueId[],
   dependsOn: string[],
   amountIn?: bigint,
+  comp?: PlanStep["compensation"],
 ): Promise<{ step: PlanStep; result: QuoteResult; out: bigint } | undefined> {
   if (from === to) return undefined;
   const { ctx } = b;
@@ -82,7 +91,11 @@ async function swap(
     params: toJson({ ...quoteParams(result), assetIn: from, assetOut: to, amountIn: units.toString(), minAmountOut: result.quote.minAmountOut }),
     dependsOn,
     preconditions: [balancePrecondition(from, units), approvalPrecondition(ctx, from, spender, units), associationPrecondition(ctx, to)],
-    compensation: compensation("rerouteToUsdc", `If a later step fails, swap the acquired ${to} back to USDC through the committed exit route.`, { asset: to }),
+    compensation:
+      comp ??
+      (assetOf(ctx, to).kind === "stock"
+        ? stockCompensation(ctx.stockFailureMode, to)
+        : compensation("rerouteToUsdc", `If a later step fails, swap the acquired ${to} back to USDC through the committed exit route.`, { asset: to })),
     usdValue: usd,
   });
   b.steps.push(step);
@@ -128,7 +141,15 @@ export async function buildLeg(ctx: PlanCtx, cand: CandidateSpec, usd: number, l
 
   switch (cand.instrument) {
     case "spot": {
-      const s = await swap(b, "swap", funding, cand.asset, usd, cand.venues, deps(b));
+      // A stock leg funded in anything but USDC is staged through USDC (the solver quotes stocks against USDC). If the stock swap then fails,
+      // the staged USDC is re-routed (stays USDC, the leg is compensated) or kept as cash (the take goes partial), per STOCK_FAILURE_MODE.
+      const stage =
+        assetOf(ctx, cand.asset).kind === "stock" && funding !== "USDC"
+          ? await swap(b, "fund-usdc", funding, "USDC", usd, ["saucerswap_v2", "saucerswap_v1"], deps(b), undefined, stockCompensation(ctx.stockFailureMode, "USDC"))
+          : undefined;
+      const s = stage
+        ? await swap(b, "swap", "USDC", cand.asset, usd, cand.venues, deps(b, stage.step.id), stage.out)
+        : await swap(b, "swap", funding, cand.asset, usd, cand.venues, deps(b));
       if (!s) throw new PlanningError(`${cand.asset} is the funding asset: nothing to buy`);
       venue = s.result.adapter.id;
       break;

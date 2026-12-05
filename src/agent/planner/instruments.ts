@@ -90,6 +90,8 @@ export interface EnumerateArgs {
   adapters: readonly VenueAdapter[];
   network: Network;
   fundingAsset: string;
+  /** Tokenized stocks may be offered (STOCKS_ENABLED and the user's signed attestation). Default false: stocks are excluded. */
+  allowStocks?: boolean;
 }
 
 function adapterFor(adapters: readonly VenueAdapter[], id: VenueId): VenueAdapter | undefined {
@@ -147,6 +149,10 @@ export function enumerateCandidates(args: EnumerateArgs): { candidates: Candidat
       const asset = findAsset(catalog, assetId);
       if (!asset) {
         rejected.push({ id: `*:${assetId}`, reason: `${assetId} is not in the ${network} catalog` });
+        continue;
+      }
+      if (asset.kind === "stock" && !args.allowStocks) {
+        rejected.push({ id: `*:${assetId}`, reason: `${assetId} is a tokenized stock: it needs STOCKS_ENABLED and a signed jurisdiction attestation (stocksEligible) for this account` });
         continue;
       }
       const ex = { sign: exposure.sign, factor: exposure.factor, asset: assetId };

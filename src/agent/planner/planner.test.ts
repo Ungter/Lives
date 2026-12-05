@@ -561,6 +561,66 @@ function mainnetWorld(objects: unknown[]): World {
   return { llm: createMockLlm({ objects }), venues, catalog: getCatalog("mainnet"), clock };
 }
 
+const STOCKS_ON = { enabled: true } as const;
+
+describe("tokenized stock legs (N2)", () => {
+  const tesla = (amount = 100) => inputFor("mainnet", 1, [{ factor: "Tesla", sign: 1, assets: ["TSLA"] }], {}, amount);
+  const tslaLeg = (r: PlanBasketResult) => r.legs.find((l) => l.asset === "TSLA");
+
+  it.each([
+    ["STOCKS_ENABLED off", { stocks: { enabled: false }, eligible: true }],
+    ["no stocks deps at all", { stocks: undefined, eligible: true }],
+    ["user not eligible", { stocks: STOCKS_ON, eligible: false }],
+    ["eligibility unknown", { stocks: STOCKS_ON, eligible: undefined }],
+  ])("excludes stock legs: %s", async (_name, c) => {
+    const w = mainnetWorld([weights([["spot:TSLA", 0.5]])]);
+    const input = { ...tesla(), ...(c.eligible === undefined ? {} : { stocksEligible: c.eligible }) };
+    await expect(planBasket(input, { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock, ...(c.stocks ? { stocks: c.stocks } : {}) })).rejects.toThrow(/tokenized stock/);
+  });
+
+  it("an ineligible user still gets the non-stock legs of a mixed thesis", async () => {
+    const w = mainnetWorld([weights([["spot:HBAR", 0.4]])]);
+    const input = { ...inputFor("mainnet", 1, [{ factor: "mixed", sign: 1, assets: ["HBAR", "TSLA"] }], {}, 200), stocksEligible: false };
+    const r = await planBasket(input, { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock, stocks: STOCKS_ON });
+    expect(r.legs.map((l) => l.asset)).toEqual(["HBAR"]);
+    expect(r.diagnostics.rejected.some((x) => /TSLA/.test(x.reason))).toBe(true);
+  });
+
+  it("never offers stocks on testnet (not in the testnet catalog)", () => {
+    expect(getCatalog("testnet").assets.some((a) => a.kind === "stock")).toBe(false);
+    expect(getCatalog("mainnet").assets.filter((a) => a.kind === "stock").length).toBeGreaterThan(10);
+  });
+
+  it("a stock leg below the SODAX minimum merges into a sibling with the same exposure", async () => {
+    // $100: AAPL 0.02 -> $2 < $5 minimum; merged into TSLA (same factor and sign), which has headroom under maxLegWeight
+    const w = mainnetWorld([weights([["spot:TSLA", 0.3], ["spot:AAPL", 0.02]])]);
+    const input = { ...inputFor("mainnet", 1, [{ factor: "US equities", sign: 1, assets: ["TSLA", "AAPL"] }], {}, 100), stocksEligible: true };
+    const r = await planBasket(input, { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock, stocks: STOCKS_ON });
+    assertPlanInvariants(r);
+    expect(r.legs.map((l) => l.asset)).toEqual(["TSLA"]);
+    expect(r.diagnostics.notes.join("\n")).toMatch(/below the \$5 swap minimum: merged/);
+    for (const l of r.legs) expect(l.amountUsd!).toBeGreaterThanOrEqual(5);
+  });
+
+  it("a sub-minimum stock leg with no sibling is dropped and its weight stays cash", async () => {
+    const w = mainnetWorld([weights([["spot:HBAR", 0.3], ["spot:TSLA", 0.02]])]);
+    const input = { ...inputFor("mainnet", 1, [{ factor: "mixed", sign: 1, assets: ["HBAR", "TSLA"] }], {}, 100), stocksEligible: true };
+    const r = await planBasket(input, { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock, stocks: STOCKS_ON });
+    expect(tslaLeg(r)).toBeUndefined();
+    expect(r.diagnostics.notes.join("\n")).toMatch(/stock leg .*TSLA.* dropped/);
+  });
+
+  it.each([
+    ["reroute", "rerouteToUsdc"],
+    ["cash", "keepAsCash"],
+  ] as const)("STOCK_FAILURE_MODE=%s sets the stock step's compensation to %s", async (failureMode, action) => {
+    const w = mainnetWorld([weights([["spot:TSLA", 0.5]])]);
+    const r = await planBasket({ ...tesla(), stocksEligible: true }, { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock, stocks: { enabled: true, failureMode } });
+    const step = r.plan.steps.find((s) => s.legId === tslaLeg(r)!.id)!;
+    expect(step.compensation.action).toBe(action);
+  });
+});
+
 describe("planBasket on mainnet", () => {
   it("liquid staking leg (dial 1): swap USDC -> HBAR then Stader stake, exit through Stader", async () => {
     const w = mainnetWorld([weights([["liquidStaking:HBARX", 0.5]])]);
@@ -580,23 +640,26 @@ describe("planBasket on mainnet", () => {
 
   it("SODAX stock leg is an asyncIntent step with no simulation, and the venue minimum applies", async () => {
     const w = mainnetWorld([weights([["spot:TSLA", 0.5]])]);
-    const r = await planBasket(inputFor("mainnet", 0, [{ factor: "Tesla", sign: 1, assets: ["TSLA"] }], {}, 100), { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock });
+    const r = await planBasket({ ...inputFor("mainnet", 0, [{ factor: "Tesla", sign: 1, assets: ["TSLA"] }], {}, 100), stocksEligible: true }, { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock, stocks: STOCKS_ON });
     assertPlanInvariants(r);
     expect(r.legs[0]).toMatchObject({ venue: "sodax", action: "swap", asset: "TSLA" });
     expect(r.plan.steps[0]).toMatchObject({ kind: "asyncIntent", venue: "sodax", requiresSimulation: false });
     expect(r.legs[0]!.exitRoute).toMatchObject({ venue: "sodax", assets: ["TSLA", "USDC"] });
     // $8 take -> $4 leg < $5 stock minimum
     const w2 = mainnetWorld([]);
-    await expect(planBasket(inputFor("mainnet", 0, [{ factor: "Tesla", sign: 1, assets: ["TSLA"] }], {}, 8), { llm: w2.llm, catalog: w2.catalog, venues: w2.venues, clock: w2.clock })).rejects.toThrow(/below the venue minimum/);
+    await expect(
+      planBasket({ ...inputFor("mainnet", 0, [{ factor: "Tesla", sign: 1, assets: ["TSLA"] }], {}, 8), stocksEligible: true }, { llm: w2.llm, catalog: w2.catalog, venues: w2.venues, clock: w2.clock, stocks: STOCKS_ON }),
+    ).rejects.toThrow(/below the venue minimum/);
   });
 
   it("models bridge in as an asyncIntent step that every leg waits for", async () => {
     const w = mainnetWorld([weights([["spot:HBAR", 0.4], ["spot:TSLA", 0.4]])]);
     const input = {
       ...inputFor("mainnet", 0, [{ factor: "mixed", sign: 1, assets: ["HBAR", "TSLA"] }], {}, 200),
+      stocksEligible: true,
       bridgeIn: { chain: "0x2105.base", token: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", symbol: "USDC", decimals: 6 },
     };
-    const r = await planBasket(input, { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock });
+    const r = await planBasket(input, { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock, stocks: STOCKS_ON });
     assertPlanInvariants(r);
     const bridge = r.plan.steps[0]!;
     expect(bridge).toMatchObject({ id: "bridge-in", kind: "asyncIntent", venue: "sodax", action: "bridgeIn", requiresSimulation: false });

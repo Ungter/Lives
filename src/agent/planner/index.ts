@@ -18,6 +18,8 @@ import {
   type PlanStep,
   type Precondition,
 } from "../../shared/schemas.js";
+import { STOCK_QUOTE_MIN_USD, type StockFailureMode } from "../../stocks/constants.js";
+import { applyStockMinimum } from "../../stocks/minimum.js";
 import { sanitizeUntrusted } from "../thesis/sanitize.js";
 import { PlanningError, adapterOf, assetOf, makeStep, priceUsd, quoteParams, quoteWith, toJson, type PlanCtx } from "./context.js";
 import { enumerateCandidates, type CandidateSpec, type RejectedCandidate } from "./instruments.js";
@@ -37,10 +39,14 @@ export interface PlannerDeps {
   clock?: Clock;
   /** PolicyEngine port: each leg is dry-evaluated at the postNormalize stage. Omitted: policy compatibility is not checked (noted). */
   policy?: PolicyEngine;
+  /** Tokenized stocks (N2): `enabled` is STOCKS_ENABLED. Omitted: stocks are never planned. */
+  stocks?: { enabled: boolean; failureMode?: StockFailureMode };
 }
 
 /** Optional planning inputs on top of PlanBasketInput. */
 export interface PlanBasketExtras {
+  /** The user's signed jurisdiction attestation is on file (stocksEligible). Stocks are planned only when this and `deps.stocks.enabled` are true. */
+  stocksEligible?: boolean;
   /** Catalog asset the take is funded in. Default USDC. */
   fundingAsset?: string;
   /** SODAX bridge-in: funds arrive from another chain as an asyncIntent step that every leg waits for. Mainnet only. */
@@ -124,6 +130,7 @@ export async function planBasket(input: PlanBasketInput & PlanBasketExtras, deps
     clock,
     policy: deps.policy,
     fundingAsset,
+    ...(deps.stocks?.failureMode ? { stockFailureMode: deps.stocks.failureMode } : {}),
     quoteCalls: 0,
   };
   assetOf(ctx, fundingAsset);
@@ -151,6 +158,7 @@ export async function planBasket(input: PlanBasketInput & PlanBasketExtras, deps
     adapters,
     network: parsed.network,
     fundingAsset,
+    allowStocks: Boolean(deps.stocks?.enabled && input.stocksEligible),
   });
 
   // --- 2. per-leg checks at the largest size a leg can take ------------------------------------------------------------------------------
@@ -204,6 +212,20 @@ export async function planBasket(input: PlanBasketInput & PlanBasketExtras, deps
   const inputs = evaluated.map((e) => ({ id: e.cand.id, venue: venueOf.get(e.cand.id)!, weight: proposal.weights[e.cand.id] ?? 0 }));
   const normalized = normalizeWeights(inputs, { maxLegWeight: caps.maxLegWeight, maxVenueWeight: caps.maxVenueWeight, reserve });
   const weightOf = new Map(evaluated.map((e, i) => [e.cand.id, normalized[i]!]));
+
+  // Stock legs under the SODAX swap minimum are merged into a sibling expressing the same exposure, or dropped (their weight stays cash).
+  if (evaluated.some((e) => assetOf(ctx, e.cand.asset).kind === "stock")) {
+    const adjusted = applyStockMinimum(
+      evaluated.map((e) => ({ id: e.cand.id, weight: weightOf.get(e.cand.id) ?? 0, stock: assetOf(ctx, e.cand.asset).kind === "stock", group: `${e.cand.factor}|${e.cand.exposureSign}` })),
+      { amountUsd: parsed.amountUsd, minUsd: STOCK_QUOTE_MIN_USD, maxLegWeight: caps.maxLegWeight },
+    );
+    for (const [id, w] of Object.entries(adjusted.weights)) weightOf.set(id, w);
+    for (const m of adjusted.merged) notes.push(`stock leg ${m.from} was below the $${STOCK_QUOTE_MIN_USD} swap minimum: merged into ${m.into}`);
+    for (const d of adjusted.dropped) {
+      notes.push(`stock leg ${d.id} dropped: ${d.reason}`);
+      rejected.push({ id: d.id, reason: d.reason });
+    }
+  }
 
   // --- 4. bridge in (SODAX asyncIntent) --------------------------------------------------------------------------------------------------
   const chosen = evaluated.filter((e) => (weightOf.get(e.cand.id) ?? 0) > 0);

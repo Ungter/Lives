@@ -18,6 +18,7 @@ import {
   type RiskDial,
   type VenueId,
 } from "../../shared/schemas.js";
+import type { StockFailureMode } from "../../stocks/constants.js";
 import { SAUCERSWAP_DEPLOYMENTS } from "../../venues/saucerswap/addresses.js";
 import { STADER_MAINNET } from "../../venues/stader/abi.js";
 
@@ -42,6 +43,8 @@ export interface PlanCtx {
   clock: Clock;
   policy: PolicyEngine | undefined;
   fundingAsset: string;
+  /** What a failing stock leg does with funds that already settled (N2). Default "reroute". */
+  stockFailureMode?: StockFailureMode;
   /** Round-trip price probes and quotes made so far (for tests and diagnostics). */
   quoteCalls: number;
 }
@@ -81,7 +84,8 @@ export async function priceUsd(ctx: PlanCtx, assetId: string): Promise<number> {
     // Probe: quote one whole unit into USDC on the first venue that can.
     const one = 10n ** BigInt(asset.decimals);
     const usdc = assetOf(ctx, "USDC");
-    const swapVenues = ctx.adapters.filter((a) => a.actions.includes("swap") && a.executionKind === "evm");
+    // Tokenized stocks are only quotable on SODAX (an asyncIntent venue): its solver quote is the mark-to-market fallback when no equity feed is in the snapshot.
+    const swapVenues = ctx.adapters.filter((a) => a.actions.includes("swap") && (a.executionKind === "evm" || (asset.kind === "stock" && a.id === "sodax")));
     for (const adapter of swapVenues) {
       try {
         ctx.quoteCalls++;
