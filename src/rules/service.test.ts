@@ -1,4 +1,4 @@
-import { decodeFunctionData, getAddress, type Address, type Hex } from "viem";
+import { decodeFunctionData, getAddress, keccak256, type Address, type Hex } from "viem";
 import { describe, expect, it, vi } from "vitest";
 import { parseEnv } from "../config/env.js";
 import type { SendResult, TxSender } from "../executor/types.js";
@@ -11,7 +11,7 @@ import type { ExecutionReport, KillCondition, Plan, TxRequest } from "../shared/
 import { takeVaultAbi } from "../vault/abis.js";
 import { ruleModuleAbi, ruleModuleFactoryAbi } from "./abis.js";
 import { createRuleFactoryDecoder } from "./decoder.js";
-import { cloneCodehash, predictImplementationAddress } from "./encode.js";
+import { predictModuleAddress, ruleParamsHash } from "./encode.js";
 import { RULE_TEMPLATE_ID, createRuleService, type RuleServiceDeps } from "./service.js";
 import { createMemoryRuleStore } from "./store.js";
 import { keepRuleModules, withRuleModules } from "./wire.js";
@@ -20,7 +20,9 @@ const addr = (n: number): Address => getAddress(`0x${n.toString(16).padStart(40,
 const TAKE = `0x${"ab".repeat(32)}` as Hex;
 const VAULT = addr(0xa11ce);
 const FACTORY = addr(0xfac70);
-const IMPL = predictImplementationAddress(FACTORY);
+/** What the factory reports on this fake chain: the init code hash its modules are CREATE2'd from, and their code hash. */
+const INIT_HASH = keccak256("0x696e6974");
+const MODULE_CODEHASH = keccak256("0x6d6f64756c65");
 const POOL = addr(0xb0270);
 const HBAR_FEED = getAddress("0x59bC155EB6c6C415fE43255aF66EcF0523c92B4a");
 const OPERATOR = addr(0x0b0b);
@@ -38,7 +40,7 @@ function fakeChain(options: { state?: VaultState; entryComplete?: boolean; appro
     state: options.state ?? ("open" as VaultState),
     rule: undefined as Address | undefined,
     entryComplete: options.entryComplete ?? true,
-    approved: new Set<string>(options.approved === false ? [] : [cloneCodehash(IMPL).toLowerCase()]),
+    approved: new Set<string>(options.approved === false ? [] : [MODULE_CODEHASH.toLowerCase()]),
     code: new Set<string>(),
     triggered: options.triggered ?? false,
     reason: 16,
@@ -49,7 +51,7 @@ function fakeChain(options: { state?: VaultState; entryComplete?: boolean; appro
   };
   const rpc = {
     async getCode({ address }: { address: Address }) {
-      return chain.code.has(address.toLowerCase()) ? ("0x363d3d37" as Hex) : undefined;
+      return chain.code.has(address.toLowerCase()) ? ("0x6080" as Hex) : undefined;
     },
     async readContract(request: { address: Address; abi: unknown; functionName: string; args?: readonly unknown[] }) {
       const target = request.address.toLowerCase();
@@ -61,7 +63,13 @@ function fakeChain(options: { state?: VaultState; entryComplete?: boolean; appro
         }
         if (request.functionName === "ruleTemplateApproved") return chain.approved.has(String(request.args?.[0]).toLowerCase());
       }
-      if (target === FACTORY.toLowerCase() && request.functionName === "implementation") return IMPL;
+      if (target === FACTORY.toLowerCase()) {
+        if (request.functionName === "moduleCodehash") return MODULE_CODEHASH;
+        if (request.functionName === "predict") {
+          const [vault, takeId, nodes] = request.args as [Address, Hex, never];
+          return predictModuleAddress({ factory: FACTORY, initCodeHash: INIT_HASH, vault, takeId, nodes });
+        }
+      }
       if (request.functionName === "decimals") return 8;
       if (chain.code.has(target)) {
         switch (request.functionName) {
@@ -98,15 +106,14 @@ function fakeChain(options: { state?: VaultState; entryComplete?: boolean; appro
       if (tx.target.toLowerCase() === FACTORY.toLowerCase()) {
         const decoded = decodeFunctionData({ abi: ruleModuleFactoryAbi, data: tx.calldata as Hex });
         expect(decoded.functionName).toBe("create");
-        const { predictModuleAddress, ruleParamsHash } = await import("./encode.js");
         const [vault, takeId, nodes] = decoded.args as [Address, Hex, never];
-        const module = predictModuleAddress({ factory: FACTORY, implementation: IMPL, vault, takeId, nodes });
+        const module = predictModuleAddress({ factory: FACTORY, initCodeHash: INIT_HASH, vault, takeId, nodes });
         lastParams.hash = ruleParamsHash(vault, takeId, nodes);
         chain.code.add(module.toLowerCase());
       } else if (tx.target.toLowerCase() === VAULT.toLowerCase()) {
         const decoded = decodeFunctionData({ abi: takeVaultAbi, data: tx.calldata as Hex });
         if (decoded.functionName === "registerRule") {
-          if (!chain.approved.has(cloneCodehash(IMPL).toLowerCase())) return { ...base, success: false, status: "CONTRACT_REVERT_EXECUTED" };
+          if (!chain.approved.has(MODULE_CODEHASH.toLowerCase())) return { ...base, success: false, status: "CONTRACT_REVERT_EXECUTED" };
           chain.rule = decoded.args?.[1] as Address;
         }
       } else if (decodeFunctionData({ abi: ruleModuleAbi, data: tx.calldata as Hex }).functionName === "poke") {
@@ -176,11 +183,12 @@ describe("RuleService.install", () => {
     expect(r.steps.map((s) => [s.name, s.status])).toEqual([
       ["createModule", "simulated"],
       ["registerRule", "simulated"],
+      ["armSchedule", "simulated"],
     ]);
     expect(r.onchain.map((s) => s.kind)).toEqual(["priceCross", "timeAfter"]);
     expect(r.offchain).toEqual([EVIDENCE]);
     expect(r.module).toMatch(/^0x[0-9a-fA-F]{40}$/);
-    expect(r.codehash).toBe(cloneCodehash(IMPL));
+    expect(r.codehash).toBe(MODULE_CODEHASH);
     expect(t.chain.sent).toEqual([]);
     expect(t.store.modules.size).toBe(0);
     expect((await t.store.conditions(TAKE)).every((c) => c.enforcement === "offchain")).toBe(true);
@@ -198,7 +206,7 @@ describe("RuleService.install", () => {
     expect((await t.service.install(TAKE)).status).toBe("dry_run");
   });
 
-  it("live: deploys the clone, registers it, records the module and marks only the enforced conditions on-chain", async () => {
+  it("live: deploys the module, registers it, records the module and marks only the enforced conditions on-chain", async () => {
     const t = setup({ live: true });
     const r = await t.service.install(TAKE);
     expect(r.status).toBe("installed");
@@ -206,11 +214,11 @@ describe("RuleService.install", () => {
     expect(t.chain.sent.map((s) => s.tx.target)).toEqual([FACTORY, VAULT]);
     expect(decodeFunctionData({ abi: ruleModuleFactoryAbi, data: t.chain.sent[0]!.tx.calldata as Hex }).functionName).toBe("create");
     expect(decodeFunctionData({ abi: takeVaultAbi, data: t.chain.sent[1]!.tx.calldata as Hex })).toMatchObject({ functionName: "registerRule", args: [TAKE, r.module] });
-    expect(r.steps.map((s) => s.status)).toEqual(["settled", "settled"]);
+    expect(r.steps.map((s) => s.status)).toEqual(["settled", "settled", "skipped"]); // no scheduler wired: the keeper books the first wake-up
     expect(t.chain.rule).toBe(r.module);
 
     const row = await t.store.moduleOf(TAKE);
-    expect(row).toMatchObject({ address: r.module!.toLowerCase(), takeId: TAKE, codehash: cloneCodehash(IMPL), templateId: RULE_TEMPLATE_ID });
+    expect(row).toMatchObject({ address: r.module!.toLowerCase(), takeId: TAKE, codehash: MODULE_CODEHASH, templateId: RULE_TEMPLATE_ID });
     expect(row?.halmosReportUri).toBe("contracts/test/halmos/RuleModule.halmos.t.sol");
     expect(row?.halmosHash).toMatch(/^sha256:[0-9a-f]{64}$/);
     const stored = await t.store.conditions(TAKE);
@@ -237,14 +245,14 @@ describe("RuleService.install", () => {
     expect(first.status).toBe("failed");
     expect(first.error).toContain("approveRuleTemplate");
     expect(first.steps.map((s) => s.status)).toEqual(["settled", "failed"]);
-    expect(t.chain.sent).toHaveLength(1); // the clone was deployed, the registration was not even sent
+    expect(t.chain.sent).toHaveLength(1); // the module was deployed, the registration was not even sent
     expect(t.store.modules.size).toBe(0);
     expect((await t.store.conditions(TAKE)).every((c) => c.enforcement === "offchain")).toBe(true);
 
-    t.chain.approved.add(cloneCodehash(IMPL).toLowerCase());
+    t.chain.approved.add(MODULE_CODEHASH.toLowerCase());
     const second = await t.service.install(TAKE);
     expect(second.status).toBe("installed");
-    expect(second.steps.map((s) => s.status)).toEqual(["skipped", "settled"]);
+    expect(second.steps.map((s) => s.status)).toEqual(["skipped", "settled", "skipped"]);
     expect(t.chain.sent.map((s) => s.tx.target)).toEqual([FACTORY, VAULT]);
   });
 

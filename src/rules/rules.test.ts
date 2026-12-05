@@ -14,13 +14,13 @@ import { RuleArtifactsMissingError, approvedRuleHashes, fillImmutables, readRule
 import { DEFAULT_MAX_STALENESS_SEC, compileKillConditions, healthLevelWad, levelToRaw } from "./compile.js";
 import { createRuleFactoryDecoder } from "./decoder.js";
 import {
-  cloneCodehash,
-  cloneCreationCode,
-  cloneRuntimeCode,
+  encodeArm,
   encodeCreateModule,
   encodeInitialize,
   encodePoke,
+  encodeReclaim,
   encodeRegisterRule,
+  moduleInitCode,
   predictImplementationAddress,
   predictModuleAddress,
   ruleParamsHash,
@@ -141,12 +141,8 @@ describe("golden vectors shared with contracts/test/RuleModule.t.sol", () => {
     expect(ruleParamsHash(addr(0xa11ce), `0x${"00".repeat(31)}01`, buildNodes(tree))).toBe("0x5a92078775e5b297533dd17e723f91e63cf265522297371319787a7942b89829");
   });
 
-  it("the EIP-1167 clone code and its hashes are the factory's", () => {
-    const impl = addr(0xbeef);
-    expect(keccak256(cloneRuntimeCode(impl))).toBe("0x667aba68552654bd3140530ab2e451e9ad33621d48edfa3d6aabbe508e3d58ec");
-    expect(cloneCodehash(impl)).toBe("0x667aba68552654bd3140530ab2e451e9ad33621d48edfa3d6aabbe508e3d58ec");
-    expect(keccak256(cloneCreationCode(impl))).toBe("0x5697cd44146094e8f128ebba44afd22c351a9eec57978bac3d000b3db70fca01");
-    expect((cloneRuntimeCode(impl).length - 2) / 2).toBe(45);
+  it("the module init code is the creation bytecode plus the ABI-encoded factory (no proxy)", () => {
+    expect(moduleInitCode("0x6080", addr(0xfac70))).toBe(`0x6080${"00".repeat(12)}${"00".repeat(17)}0fac70`.toLowerCase());
   });
 });
 
@@ -168,14 +164,22 @@ describe("encoders", () => {
     expect(encodeRegisterRule(TAKE, addr(0xc10e)).slice(0, 10)).toBe(toFunctionSelector("registerRule(bytes32,address)"));
   });
 
-  it("the predicted address follows CREATE2 over the clone init code and the params hash", () => {
+  it("the predicted address follows CREATE2 over the module init code and the params hash", () => {
     const factory = addr(0xfac70);
-    const implementation = predictImplementationAddress(factory);
-    const a = predictModuleAddress({ factory, implementation, vault: VAULT, takeId: TAKE, nodes });
-    const b = predictModuleAddress({ factory, implementation, vault: VAULT, takeId: TAKE, nodes: [...nodes].reverse() });
-    const c = predictModuleAddress({ factory, implementation, vault: VAULT, takeId: `0x${"00".repeat(31)}02`, nodes });
-    expect(new Set([a, b, c]).size).toBe(3);
-    expect(predictModuleAddress({ factory, implementation, vault: VAULT, takeId: TAKE, nodes })).toBe(a);
+    const initCodeHash = keccak256("0x6080");
+    const a = predictModuleAddress({ factory, initCodeHash, vault: VAULT, takeId: TAKE, nodes });
+    const b = predictModuleAddress({ factory, initCodeHash, vault: VAULT, takeId: TAKE, nodes: [...nodes].reverse() });
+    const c = predictModuleAddress({ factory, initCodeHash, vault: VAULT, takeId: `0x${"00".repeat(31)}02`, nodes });
+    const d = predictModuleAddress({ factory, initCodeHash: keccak256("0x6081"), vault: VAULT, takeId: TAKE, nodes });
+    expect(new Set([a, b, c, d]).size).toBe(4);
+    expect(predictModuleAddress({ factory, initCodeHash, vault: VAULT, takeId: TAKE, nodes })).toBe(a);
+    expect(predictImplementationAddress(factory)).toMatch(/^0x[0-9a-fA-F]{40}$/);
+  });
+
+  it("arm and reclaim are the module's self-scheduling calls", () => {
+    expect(decodeFunctionData({ abi: ruleModuleAbi, data: encodeArm() }).functionName).toBe("arm");
+    expect(decodeFunctionData({ abi: ruleModuleAbi, data: encodeReclaim() }).functionName).toBe("reclaim");
+    expect(encodeArm()).toBe(`0x${toFunctionSelector("arm()").slice(2)}`);
   });
 
   it("rejects a malformed address instead of encoding it", () => {
@@ -402,16 +406,21 @@ describe("compileKillConditions", () => {
 describe("approved code hashes from the forge artifacts", () => {
   const have = ruleArtifactsAvailable();
 
-  it.skipIf(!have)("fills the immutables and hashes the clone of the audited implementation", () => {
+  it.skipIf(!have)("fills the immutables and hashes the module the factory builds (a full contract, not a proxy)", () => {
     const artifacts = readRuleArtifacts();
     const factory = addr(0xfac70);
     const hashes = approvedRuleHashes({ factory, artifacts });
     expect(hashes.implementation).toBe(predictImplementationAddress(factory));
-    expect(hashes.cloneCodehash).toBe(cloneCodehash(hashes.implementation));
-    // the implementation's FACTORY and the factory's `implementation` are baked into the code, so other addresses give other hashes
-    expect(approvedRuleHashes({ factory: addr(0xfac71), artifacts }).implementationCodehash).not.toBe(hashes.implementationCodehash);
+    expect(hashes.moduleCodehash).toBe(keccak256(fillImmutables(artifacts.module.code, artifacts.module.immutables, factory)));
+    expect(hashes.implementationCodehash).toBe(hashes.moduleCodehash);
+    expect(artifacts.module.code.length).toBeGreaterThan(2 * 1000); // not the 45-byte EIP-1167 runtime
+    expect(artifacts.module.code.startsWith("0x363d3d373d3d3d363d73")).toBe(false);
+    // the module's FACTORY and the factory's `implementation` are baked into the code, so other addresses give other hashes
+    expect(approvedRuleHashes({ factory: addr(0xfac71), artifacts }).moduleCodehash).not.toBe(hashes.moduleCodehash);
     expect(approvedRuleHashes({ factory, implementation: addr(0x1234), artifacts }).factoryCodehash).not.toBe(hashes.factoryCodehash);
-    expect(approvedRuleHashes({ factory, implementation: addr(0x1234), artifacts }).cloneCodehash).not.toBe(hashes.cloneCodehash);
+    expect(approvedRuleHashes({ factory, implementation: addr(0x1234), artifacts }).moduleCodehash).toBe(hashes.moduleCodehash);
+    expect(hashes.initCodeHash).toBe(keccak256(moduleInitCode(artifacts.module.creation, factory)));
+    expect(approvedRuleHashes({ factory: addr(0xfac71), artifacts }).initCodeHash).not.toBe(hashes.initCodeHash);
     // the filled implementation really contains the factory address where the immutable sits
     const code = fillImmutables(artifacts.module.code, artifacts.module.immutables, factory);
     expect(code.toLowerCase()).toContain(factory.slice(2).toLowerCase());

@@ -68,6 +68,32 @@ describe.skipIf(!db)("pg rule store", () => {
     const { rows: stamped } = await db!.pool.query("SELECT triggered_at FROM kill_conditions WHERE take_id = $1 AND status = 'triggered'", [takeId]);
     expect(stamped.every((r: { triggered_at: Date | null }) => r.triggered_at !== null)).toBe(true);
   });
+
+  it("keeps the HSS schedule record of each module and drops a module once it is closed and its reserve is back (S4)", async () => {
+    const store = createPgRuleStore(db!.pool);
+    // the take is closed in the database (an earlier test), but the module's schedule record is not closed yet
+    expect(await store.scheduleRows()).toEqual([{ takeId, address: MODULE.toLowerCase(), takeStatus: "closed", scheduleCount: 0, publishedCount: 0 }]);
+    await store.recordSchedule(MODULE, { next: 1_800_000_900_000, scheduleAddress: "0x00000000000000000000000000000000005C4ED1", count: 2, publishedCount: 1, status: "pending", lastPokeAt: 1_800_000_000_000, checkedAt: 1_800_000_001_000 });
+    expect(await store.scheduleRows()).toEqual([
+      {
+        takeId,
+        address: MODULE.toLowerCase(),
+        takeStatus: "closed",
+        scheduleNext: 1_800_000_900_000,
+        scheduleAddress: "0x00000000000000000000000000000000005c4ed1",
+        scheduleCount: 2,
+        publishedCount: 1,
+        scheduleStatus: "pending",
+        lastPokeAt: 1_800_000_000_000,
+      },
+    ]);
+    // the next wake-up is rule_modules.schedule_next (PROPOSAL section 8)
+    const { rows } = await db!.pool.query<{ schedule_next: Date }>("SELECT schedule_next FROM rule_modules WHERE address = $1", [MODULE.toLowerCase()]);
+    expect(rows[0]!.schedule_next.getTime()).toBe(1_800_000_900_000);
+    await store.recordSchedule(MODULE, { next: null, status: "closed" });
+    expect(await store.scheduleRows()).toEqual([]);
+    await store.recordSchedule(MODULE, {}); // an empty patch is a no-op
+  });
 });
 
 describe("memory rule store", () => {
@@ -78,5 +104,16 @@ describe("memory rule store", () => {
     await store.markTriggered("t1");
     expect((await store.conditions("t1")).map((c) => [c.enforcement, c.status])).toEqual([["onchain", "triggered"], ["offchain", "active"], ["offchain", "active"]]);
     expect(await store.conditions("none")).toEqual([]);
+  });
+
+  it("keeps the schedule record like the pg store does", async () => {
+    const store = createMemoryRuleStore({ t1: CONDITIONS });
+    await store.upsertModule({ address: MODULE, takeId: "t1", codehash: `0x${"11".repeat(32)}`, templateId: "rule-module-v2" });
+    expect(await store.scheduleRows()).toEqual([{ takeId: "t1", address: MODULE.toLowerCase(), takeStatus: "open", scheduleCount: 0, publishedCount: 0 }]);
+    await store.recordSchedule(MODULE, { next: 5, count: 2, status: "pending", scheduleAddress: "0xABC" });
+    expect(await store.scheduleRows()).toMatchObject([{ scheduleNext: 5, scheduleCount: 2, scheduleStatus: "pending", scheduleAddress: "0xabc" }]);
+    await store.recordSchedule(MODULE, { next: null, status: "closed" });
+    store.takeStatus.set("t1", "closed");
+    expect(await store.scheduleRows()).toEqual([]);
   });
 });

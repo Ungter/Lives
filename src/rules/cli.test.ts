@@ -50,7 +50,7 @@ describe("rules CLI", () => {
   it.skipIf(!ruleArtifactsAvailable())("hashes prints the code hash to approve, computed from the forge artifacts", async () => {
     const { ctx, printed } = context();
     expect(await runCommand(parseArgs(["hashes", "--factory", "0x00000000000000000000000000000000000fac70"]), ctx)).toBe(0);
-    expect(printed[0]).toMatchObject({ cloneCodehash: expect.stringMatching(/^0x[0-9a-f]{64}$/), implementationCodehash: expect.any(String), factoryCodehash: expect.any(String) });
+    expect(printed[0]).toMatchObject({ moduleCodehash: expect.stringMatching(/^0x[0-9a-f]{64}$/), implementationCodehash: expect.any(String), factoryCodehash: expect.any(String) });
     await expect(runCommand(parseArgs(["hashes"]), context().ctx)).rejects.toThrow(/--factory/);
   });
 

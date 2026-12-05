@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import { createPublicClient, defineChain, encodeFunctionData, getAddress, http, parseAbi, type Address, type Hex } from "viem";
+import { createPublicClient, defineChain, encodeFunctionData, getAddress, http, keccak256, parseAbi, type Address, type Hex } from "viem";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseEnv } from "../config/env.js";
 import { createForkSender, createJsonRpc, deployArtifact, readArtifact, sendAs, setNativeBalance, type JsonRpc } from "../fork/index.js";
@@ -21,6 +21,8 @@ import { encodeApproveRuleTemplate, encodeExecute, encodeOpenTake, encodeSetAdap
 import { ruleModuleAbi } from "./abis.js";
 import { approvedRuleHashes, ruleArtifactsAvailable, verifyRuleFactory } from "./artifacts.js";
 import { createRuleFactoryDecoder } from "./decoder.js";
+import { createMockHcsPublisher } from "../hcs/mock.js";
+import { createScheduleKeeper } from "./schedule.js";
 import { createRuleService } from "./service.js";
 import { createMemoryRuleStore } from "./store.js";
 import { keepRuleModules } from "./wire.js";
@@ -44,9 +46,19 @@ const STRANGER = getAddress("0x4444444444444444444444444444444444444444");
 const TAKE_A = `0x${"a1".repeat(32)}` as Hex;
 const TAKE_B = `0x${"b2".repeat(32)}` as Hex;
 const TAKE_C = `0x${"c3".repeat(32)}` as Hex;
+const TAKE_D = `0x${"d4".repeat(32)}` as Hex;
+/** The Hedera Schedule Service system contract; the local chain gets contracts/test/mocks/MockScheduleService.sol at this address. */
+const HSS = getAddress("0x000000000000000000000000000000000000016b");
+const hssAbi = parseAbi([
+  "function count() view returns (uint256)",
+  "function bookingAt(uint256 index) view returns (address caller, address to, uint256 expirySecond, uint256 gasLimit, uint64 value, bytes callData, bool deleted, bool executed)",
+  "function fire(uint256 index) returns (bool ok)",
+]);
 const hbarFeedAbi = parseAbi(["function push(int256 answer)"]);
 const erc20Abi = parseAbi(["function balanceOf(address) view returns (uint256)", "function mint(address to, uint256 amount)"]);
 const routerAbi = parseAbi(["function setRate(address tokenIn, address tokenOut, uint256 num, uint256 den)", "function setImpactBps(uint256 bps)"]);
+
+const keeperPass = (keeper: ReturnType<typeof createScheduleKeeper>) => keeper.pass();
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -70,7 +82,7 @@ describe.skipIf(!ready)("rule modules on a local chain (real contracts, real enc
     hbarFeed: Address;
     factory: Address;
     implementation: Address;
-    cloneCodehash: Hex;
+    moduleCodehash: Hex;
   };
 
   const tx = (to: Address, data: Hex) => sendAs(rpc, OWNER, { to, data });
@@ -117,13 +129,13 @@ describe.skipIf(!ready)("rule modules on a local chain (real contracts, real enc
     await tx(world.usdc, encodeFunctionData({ abi: erc20Abi, functionName: "mint", args: [world.vault, 5_000n * 10n ** 6n] }));
 
     // each take opens with the committed route WHBAR -> USDC and buys 500 WHBAR with USDC so it holds something to sell
-    for (const take of [TAKE_A, TAKE_B, TAKE_C]) {
+    for (const take of [TAKE_A, TAKE_B, TAKE_C, TAKE_D]) {
       await asOperator(world.vault, encodeOpenTake(take, [{ adapter, path: packV1Path([world.whbar, world.usdc]), maxSlippageBps: 100 }]));
       const swap = encodeV1Swap({ tokenIn: world.usdc, amountIn: 50n * 10n ** 6n, tokenOut: world.whbar, minOut: 1n, path: packV1Path([world.usdc, world.whbar]), deadline: BigInt(Math.floor(Date.now() / 1000) + 3600) });
       await asOperator(world.vault, encodeExecute(take, adapter, swap));
     }
     world.implementation = getAddress((await client.readContract({ address: world.factory, abi: parseAbi(["function implementation() view returns (address)"]), functionName: "implementation" })) as Address);
-    world.cloneCodehash = approvedRuleHashes({ factory: world.factory, implementation: world.implementation, root: ROOT }).cloneCodehash;
+    world.moduleCodehash = approvedRuleHashes({ factory: world.factory, implementation: world.implementation, root: ROOT }).moduleCodehash;
   }, 180_000);
 
   afterAll(() => {
@@ -132,7 +144,7 @@ describe.skipIf(!ready)("rule modules on a local chain (real contracts, real enc
 
   const heldWhbar = async (take: Hex) => createVaultClient({ env: parseEnv({}), network: "testnet", rpc: client, address: world.vault }).held(take, world.whbar);
 
-  function buildService(conditions: Record<string, KillCondition[]>, over: { factory?: Address; live?: boolean } = {}) {
+  function buildService(conditions: Record<string, KillCondition[]>, over: { factory?: Address; live?: boolean; scheduler?: Pick<ReturnType<typeof createScheduleKeeper>, "arm"> } = {}) {
     const store = createMemoryRuleStore(conditions);
     const clock = createManualClock(Date.now());
     const factory = over.factory ?? world.factory;
@@ -156,22 +168,23 @@ describe.skipIf(!ready)("rule modules on a local chain (real contracts, real enc
       sender: createForkSender({ rpc, accountId: "0.0.1001", address: OPERATOR }),
       from: OPERATOR,
       compile: { feeds: { "HBAR/USD": { address: world.hbarFeed } } },
-      root: ROOT,
+      ...(over.scheduler ? { scheduler: over.scheduler } : {}),
+        root: ROOT,
     });
     return { store, service };
   }
 
-  it("the deployed factory and its implementation are the forge artifacts, and the clone hash is the one to approve", async () => {
+  it("the deployed factory and its reference module are the forge artifacts, and the module hash is the one to approve", async () => {
     const check = await verifyRuleFactory(client, world.factory, { root: ROOT });
     expect(check).toMatchObject({ ok: true, problems: [] });
-    expect(check.hashes?.cloneCodehash).toBe(world.cloneCodehash);
+    expect(check.hashes?.moduleCodehash).toBe(world.moduleCodehash);
     // a different contract at the factory address is caught
     const imposter = await verifyRuleFactory(client, world.vault, { root: ROOT }).catch((e: unknown) => ({ ok: false, problems: [String(e)] }));
     expect(imposter.ok).toBe(false);
   });
 
-  it("an approved clone registers, a price cross is poked into a real exit, and the same approval covers another composition", async () => {
-    await tx(world.vault, encodeApproveRuleTemplate(world.cloneCodehash, true));
+  it("an approved module registers, a price cross is poked into a real exit, and the same approval covers another composition", async () => {
+    await tx(world.vault, encodeApproveRuleTemplate(world.moduleCodehash, true));
 
     const now = Math.floor(Date.now() / 1000);
     const evidence: KillCondition = { kind: "evidence", convictionBelow: 0.3 };
@@ -187,8 +200,9 @@ describe.skipIf(!ready)("rule modules on a local chain (real contracts, real enc
     const moduleA = a.module!;
     const vault = createVaultClient({ env: parseEnv({}), network: "testnet", rpc: client, address: world.vault });
     expect((await vault.take(TAKE_A)).rule).toBe(moduleA);
-    expect(await vault.ruleTemplateApproved(world.cloneCodehash)).toBe(true);
-    expect(await client.getCode({ address: moduleA })).toMatch(/^0x363d3d373d3d3d363d73/); // a minimal proxy
+    expect(await vault.ruleTemplateApproved(world.moduleCodehash)).toBe(true);
+    expect(await client.getCode({ address: moduleA })).not.toMatch(/^0x363d3d373d3d3d363d73/); // a full contract: HSS schedules need the module's own frame
+    expect(keccak256((await client.getCode({ address: moduleA }))!)).toBe(world.moduleCodehash);
 
     // the deployed module is exactly the plan
     const onChain = (await client.readContract({ address: moduleA, abi: ruleModuleAbi, functionName: "paramsHash" })) as Hex;
@@ -227,8 +241,103 @@ describe.skipIf(!ready)("rule modules on a local chain (real contracts, real enc
     expect(await heldWhbar(TAKE_B)).toBe(0n);
   }, 120_000);
 
+  it("S4: a module books its own HSS wake-up, the scheduled poke re-arms it, the price cross exits, and the reserve returns to the vault", async () => {
+    // the HSS stand-in at 0x16b (a deployed MockScheduleService's code)
+    const mock = await deployArtifact(rpc, OWNER, readArtifact(ROOT, "MockScheduleService.sol", "MockScheduleService"), []);
+    await rpc.call("anvil_setCode", [HSS, await rpc.call<string>("eth_getCode", [mock, "latest"])]);
+    await tx(world.vault, encodeApproveRuleTemplate(world.moduleCodehash, true));
+
+    const chainNow = async (): Promise<number> => Number(BigInt((await rpc.call<{ timestamp: string }>("eth_getBlockByNumber", ["latest", false])).timestamp)) * 1000;
+    const advance = async (seconds: number): Promise<void> => {
+      await rpc.call("evm_increaseTime", [seconds]);
+      await rpc.call("evm_mine", []);
+    };
+    const clock = createManualClock(await chainNow());
+    const hcs = createMockHcsPublisher();
+    const sender = createForkSender({ rpc, accountId: "0.0.1001", address: OPERATOR });
+    const env = parseEnv({ LIVE_TX: "1", RULE_SCHEDULE_GRACE_SEC: "30" });
+    const store = createMemoryRuleStore({ [TAKE_D]: [{ kind: "priceCross", pair: "HBAR/USD", op: "<", level: 0.05 }] });
+    const keeper = createScheduleKeeper({ env, network: "testnet", vault: world.vault, rpc: client, store, clock, sender, from: OPERATOR, hcs });
+    const policy = createPolicyEngine({
+      network: "testnet",
+      profile: testProfile(),
+      prices: fakePrices(clock),
+      catalog: fixtureCatalog("testnet"),
+      clock,
+      allowedContracts: [world.vault, world.factory],
+      decoders: [createTakeVaultDecoder(world.vault), createRuleFactoryDecoder(world.factory)],
+    });
+    const service = createRuleService({
+      env,
+      network: "testnet",
+      vault: world.vault,
+      factory: world.factory,
+      rpc: client,
+      store,
+      policy,
+      sender,
+      from: OPERATOR,
+      scheduler: keeper,
+      compile: { feeds: { "HBAR/USD": { address: world.hbarFeed } } },
+      root: ROOT,
+    });
+    const vault = createVaultClient({ env: parseEnv({}), network: "testnet", rpc: client, address: world.vault });
+    const bookings = async (): Promise<number> => Number(await client.readContract({ address: HSS, abi: hssAbi, functionName: "count" }));
+    const poke = (index: number) => sendAs(rpc, STRANGER, { to: HSS, data: encodeFunctionData({ abi: hssAbi, functionName: "fire", args: [BigInt(index)] }), gas: 8_000_000n });
+
+    // install: the module is deployed and registered; it has no HBAR reserve yet, so the first wake-up is NOT booked
+    const installed = await service.install(TAKE_D);
+    expect(installed.status).toBe("installed");
+    const module = installed.module!;
+    expect(installed.steps.find((s) => s.name === "armSchedule")).toMatchObject({ status: "skipped" });
+    expect(await bookings()).toBe(0);
+    let pass = await keeperPass(keeper);
+    expect(pass.failed).toEqual([{ takeId: TAKE_D, error: expect.stringContaining("reserve") }]);
+    expect(pass.discrepancies.map((d) => d.kind)).toContain("module_underfunded");
+
+    // the owner funds the module: the next keeper pass finds it never armed and arms it (the module itself calls HSS)
+    await setNativeBalance(rpc, module, 10n ** 21n);
+    clock.set(await chainNow());
+    pass = await keeperPass(keeper);
+    expect(pass.recovered).toEqual([{ takeId: TAKE_D, module, action: "arm", dryRun: false, txId: expect.any(String) }]);
+    expect(await bookings()).toBe(1);
+    const [caller, to, expirySecond, , value, callData] = (await client.readContract({ address: HSS, abi: hssAbi, functionName: "bookingAt", args: [0n] })) as readonly [Address, Address, bigint, bigint, bigint, Hex, boolean, boolean];
+    expect(caller).toBe(module); // the payer is the module: the call into 0x16b came from its own frame
+    expect(to).toBe(module);
+    expect(callData).toBe(encodeFunctionData({ abi: ruleModuleAbi, functionName: "poke" }));
+    expect(value).toBe(0n);
+    expect(Number(await client.readContract({ address: module, abi: ruleModuleAbi, functionName: "nextPokeAt" }))).toBe(Number(expirySecond));
+    expect(hcs.ofType("SCHEDULE_ARMED")).toHaveLength(1);
+
+    // the wake-up arrives: the scheduled poke finds nothing crossed and books the next one by itself
+    await advance(901);
+    clock.set(await chainNow());
+    await tx(world.hbarFeed, encodeFunctionData({ abi: hbarFeedAbi, functionName: "push", args: [10_000_000n] }));
+    expect((await poke(0)).status).toBe("0x1");
+    expect(await bookings()).toBe(2);
+    expect((await vault.take(TAKE_D)).state).toBe("open");
+    expect((await keeperPass(keeper)).recovered).toEqual([]); // nothing was missed
+    expect(hcs.ofType("SCHEDULE_ARMED")).toHaveLength(2); // the module's own re-arm was observed and published
+
+    // the price crosses before the next wake-up: the scheduled poke exits the take through the committed route and stops scheduling
+    await tx(world.hbarFeed, encodeFunctionData({ abi: hbarFeedAbi, functionName: "push", args: [4_000_000n] }));
+    await advance(901);
+    clock.set(await chainNow());
+    await tx(world.hbarFeed, encodeFunctionData({ abi: hbarFeedAbi, functionName: "push", args: [4_000_000n] }));
+    expect((await poke(1)).status).toBe("0x1");
+    expect((await vault.take(TAKE_D)).state).toBe("exited");
+    expect(await bookings()).toBe(2);
+
+    // the take is closed: the keeper takes the module's reserve back to the vault
+    const vaultBefore = await client.getBalance({ address: world.vault });
+    pass = await keeperPass(keeper);
+    expect(pass.reclaimed).toEqual([{ takeId: TAKE_D, module, dryRun: false, txId: expect.any(String) }]);
+    expect(await client.getBalance({ address: module })).toBe(0n);
+    expect((await client.getBalance({ address: world.vault })) - vaultBefore).toBe(10n ** 21n);
+  }, 120_000);
+
   it("a module from a factory the owner has not approved is refused, and a stale answer never fires a rule", async () => {
-    // a second factory: a different implementation address, so a different clone code hash that nobody approved
+    // a second factory: a different FACTORY immutable, so a different module code hash that nobody approved
     const rogueFactory = await deployArtifact(rpc, OWNER, readArtifact(ROOT, "RuleModuleFactory.sol", "RuleModuleFactory"), []);
     const rogue = buildService({ [TAKE_C]: [{ kind: "timeAfter", unix: Math.floor(Date.now() / 1000) - 60 }] }, { factory: rogueFactory });
     const r = await rogue.service.install(TAKE_C);
