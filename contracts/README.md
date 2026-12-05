@@ -87,8 +87,10 @@ A take's kill conditions that the chain can decide by itself become one `RuleMod
 |---|---|
 | `src/rules/RuleTypes.sol` | `Kind`, `Op`, the flat `Node` struct (a tree through `childMask`), `RuleReasons` (16 price, 17 health, 18 time, 19 drawdown) |
 | `src/rules/PriceCross.sol`, `HealthFactorBelow.sol`, `TimeAfter.sol`, `DrawdownBelow.sol` | the primitives, as libraries so Halmos can prove each one for every input |
-| `src/rules/RuleModule.sol` | the module: storage-initialized tree, `check()`, permissionless `poke()`, an internal `_afterPoke` hook for S4's schedule re-arm |
-| `src/rules/RuleModuleFactory.sol` | deploys EIP-1167 clones of one `RuleModule` (CREATE2, salt = the composition's `paramsHash`) |
+| `src/rules/RuleModule.sol` | the module: storage-initialized tree, `check()`, permissionless `poke()`, which re-arms its own HSS schedule through `_afterPoke` (S4) |
+| `src/rules/RuleSchedule.sol` | S4: the module's self-scheduling through the Hedera Schedule Service (`arm`, `reclaim`, capacity search, events), see "Self-scheduling" below |
+| `src/interfaces/IHederaScheduleService.sol` | the HIP-1215 HSS interface at `0x16b` (`scheduleCall`, `hasScheduleCapacity`, `deleteSchedule`, ...) with its sources and response codes |
+| `src/rules/RuleModuleFactory.sol` | deploys every `RuleModule` as a full contract (CREATE2, salt = the composition's `paramsHash`); one `moduleCodehash()` for all of them |
 | `script/DeployRuleModuleFactory.s.sol` | written, never executed (`LIVE_TX=1`, `DEPLOYER_PRIVATE_KEY`, `--broadcast`) |
 
 **Primitives** (`check()` fails closed: unusable data means "not triggered"):
@@ -109,28 +111,61 @@ A take's kill conditions that the chain can decide by itself become one `RuleMod
 - `AnyOf` / `AllOf` over child nodes (up to 16 nodes, every node but the root has exactly one parent with a lower index; the initializer
   rejects anything else). The reason is the first firing child's (`AllOf`: the first child's). A combinator with no firing child never fires.
 
-**Why clones and storage parameters (the code-hash decision).** `registerRule` needs the module's `extcodehash` to be owner-approved. Immutables are
-part of the runtime code, so a module with its feed and level as immutables would have a different hash for every take and the owner would have
-to approve each one. Instead parameters live in **storage**, written once by `initialize`, and modules are **EIP-1167 minimal proxies**: a clone's
-runtime code is the fixed 45 bytes `363d3d373d3d3d363d73 ++ implementation ++ 5af43d82803e903d91602b57fd5bf3`, so `extcodehash(clone)` is identical
-for every composition and changes if the implementation address does. The owner approves ONE hash (`factory.cloneCodehash()`) and it covers every
-composition. Safety: the implementation is ordinary immutable code (no `selfdestruct`, no `delegatecall`); its only immutable is the factory
-address, so the approved hash implies "made by that factory"; `initialize` is callable by the factory alone, once, after validating the tree
-(feeds are contracts with the stated decimals, unused fields are zero, the tree is acyclic and has no dead branch); and a module's reach is
-limited by the vault itself, which only lets the take's registered module call `exit` for that take while `check()` is true. The worst a
-mis-parameterized approved module can do is exit its own take early, which the operator may do anyway. `npm run rules -- hashes --factory <addr> --verify`
-checks a deployed factory and implementation against the forge artifacts before the owner approves anything. Hedera: CREATE2 and DELEGATECALL are
-standard EVM, but contract-created contracts are child-contract creations and the address of the implementation made in the factory's constructor
-is a **[verify]** item (always read `implementation()`).
+**Why storage parameters, and why full contracts and not clones (the code-hash decision).** `registerRule` needs the module's `extcodehash` to be
+owner-approved. Immutables are part of the runtime code, so a module with its feed and level as immutables would have a different hash for every
+take and the owner would have to approve each one. Instead parameters live in **storage**, written once by `initialize`, and every module is built
+from the same creation code with the same constructor argument (the factory), so `extcodehash` is identical for every composition and changes if
+the factory address does. The owner approves ONE hash (`factory.moduleCodehash()`, alias `cloneCodehash()`) and it covers every composition.
+S2 deployed these as EIP-1167 minimal proxies; **S4 replaced that** because a module books its own HSS schedules and a schedule booked from a
+DELEGATECALL frame (which is where a proxy runs the implementation's code) fails at execution with `INVALID_PAYER_SIGNATURE` on testnet
+(hiero-consensus-node#27263). The cost is a full ~11 KB deployment per take (about 2.5M gas on a plain EVM; Hedera bills it as a child contract
+creation, **[verify]** the HBAR price on testnet) instead of 45 bytes. Safety: the module is ordinary immutable code (no `selfdestruct`, no
+`delegatecall`); its only immutable is the factory address, so the approved hash implies "made by that factory" (anyone can deploy the same code,
+but only the factory can `initialize` it, and the vault refuses a module whose `takeId()` does not match); `initialize` is callable by the factory
+alone, once, after validating the tree (feeds are contracts with the stated decimals, unused fields are zero, the tree is acyclic and has no dead
+branch); and a module's reach is limited by the vault itself, which only lets the take's registered module call `exit` for that take while
+`check()` is true. The worst a mis-parameterized approved module can do is exit its own take early, which the operator may do anyway.
+`npm run rules -- hashes --factory <addr> --verify` checks a deployed factory and its reference module against the forge artifacts before the owner
+approves anything. Hedera: the address of the reference module made in the factory's constructor is a **[verify]** item (always read
+`implementation()`); `factory.predict` gives the address of each take's module.
+
+### Self-scheduling through HSS (S4, PROPOSAL 6.9)
+
+`RuleSchedule` (inherited by `RuleModule`) books the module's own `poke()` with `scheduleCall(to = address(this), expirySecond, gasLimit, 0, poke())`
+at `0x16b` (HIP-1215, consensus node 0.68; interface and sources in `src/interfaces/IHederaScheduleService.sol`).
+- **One schedule per module, never stacked.** A new one is booked only after the booked second (`nextPokeAt`) has been reached; an early `poke()` or
+  `arm()` by anyone books nothing more.
+- **Periodic while open.** `poke()` re-arms `POKE_INTERVAL` (900 s) ahead when the take is open on the vault and `check()` was false; a stale or
+  unusable price round is "not triggered", so it re-arms. A triggered poke exits (`vault.exit`) and does not re-arm. If the exit leaves the
+  take open (a route failed and can be retried), nothing is scheduled any more: the off-chain keeper (`src/rules/schedule.ts`) pokes again.
+- **One exact exit.** When a `TimeAfter` deadline falls before the next periodic second, that deadline (not the interval) is booked, so the time exit
+  runs at the deadline.
+- **Capacity.** `hasScheduleCapacity(second, gas)` is checked first; a full second is shifted forward with HIP-1215's back-off (`wanted + 2^i + jitter`,
+  jitter from `prevrandao`, at most `MAX_PROBES = 8` further probes), never earlier. With no capacity at all it emits `ScheduleFailed(SCHEDULE_EXPIRY_IS_BUSY)`
+  and books nothing (`poke()` never reverts because of the schedule, so an exit can never be blocked by it). `PokeScheduled`, `PokeRescheduled`
+  (the shifted case), `ScheduleFailed`, `ScheduleDeleted`, `Funded` and `Reclaimed` are the events.
+- **Frame.** `scheduleCall` is issued from the module's own frame: the module is a full contract (see above), and the Foundry and Halmos tests assert
+  that the booking's payer and target are the module and its calldata is exactly `poke()`. The mock cannot reproduce the live bug itself.
+- **Who funds it.** The payer is the module, so the module needs HBAR (tinybars, `receive()`): the gas of the scheduled `poke()` (up to
+  `POKE_GAS_LIMIT` = 4,000,000, enough for `vault.exit` through its routes; **[verify]** that Hedera charges only gas used) and HSS fees. It refuses to book
+  below `MIN_RESERVE` (2 HBAR, **[verify]**). The owner or operator sends the reserve to the module's address (a plain HBAR transfer; the vault's own
+  small HBAR reserve can be moved there with `withdraw`/transfer by the owner). Once the take is no longer open anyone may call `reclaim()`:
+  it deletes the pending schedule (best effort) and sends the module's balance to the vault, its only outflow besides network fees.
+- **Throttling (PROPOSAL open question 4).** HSS limits the scheduled work per second (`hasScheduleCapacity`). One schedule per module means N open takes
+  cost N schedules every 15 minutes; the jittered back-off spreads takes that want the same second. If takes ever exceed the budget, the alternative
+  is one **keeper module** that stores the rule modules to check and pokes a bounded batch per wake-up (one schedule for all takes); it trades the
+  isolation of one failing poke for throughput. It is not built: the per-module design is the one the proposal specifies and the off-chain keeper
+  already re-arms any module whose schedule did not fire.
 
 Tests:
 
 | Command | Covers |
 |---|---|
 | `npm run contracts:test -- --match-path test/RuleModule.t.sol` | every primitive and edge (strict compare, exact max age, future `updatedAt`, zero/negative answer, incomplete round, reverting and malformed feeds, secondary deviation at the bound), combinators, the initializer's rejections, the factory (same code hash for every composition, predicted address, idempotent create), fuzz against a reference model, and the **vault integration**: an approved module registers, the price crosses, `poke` exits through the committed V1 route; an unapproved code hash, another factory's clone and a revoked approval are rejected; take A's module cannot exit take B; a stale answer never exits; pause does not block the exit |
-| `npm run contracts:halmos -- --contract RuleModuleHalmos` | `check()` is exact for every input of every primitive (about 70 s): round data, block time, staleness bound, level and direction, secondary deviation (answers < 2**64), pool account data, vault entry and current value, combinator children; `poke` makes at most one call to the vault, `exit(ownTake, reason)`, only when `check()` is true; `initialize` only by the factory, once |
-| `npm run contracts:strength` | template strength: `contracts/test/halmos/broken` holds nine modules with one defect each (always triggered, flipped comparison, ignores staleness, exits immediately, accepts a future `updatedAt`, ignores the round check, accepts a zero answer, makes an extra vault call, exits another take). `scripts/dev/strength-check.mjs` runs the same properties against each (`--function ^checkBroken_`) and fails unless every one produces a counterexample; two controls (the real module, and the broken-module reader with no defect) must pass. About 3 minutes |
-| `npx vitest run src/rules` | the TypeScript side, including `rules.fork.test.ts`: a local anvil chain (no network) with the real vault, feeds and clones driven by the TS installer end to end |
+| `npm run contracts:test -- --match-path test/RuleSchedule.t.sol` | S4 on the mock HSS etched at `0x16b` (`test/mocks/MockScheduleService.sol`): the booking is made by the module, targets itself with `poke()`, no value; periodic and exact-deadline wake-ups; a busy second shifts forward (fuzz: never earlier, bounded); no stacking; re-arm while open and not triggered, none after an exit or a close, a stale round re-arms; a missed schedule is recovered by any poke; an underfunded module, an HSS failure code and a network without `0x16b` never block a poke or an exit; `reclaim`; and the same on the real `TakeVault` (register, arm, scheduled poke re-arms, price cross exits, reserve returns) |
+| `npm run contracts:halmos -- --contract RuleModuleHalmos` | `check()` is exact for every input of every primitive (about 70 s): round data, block time, staleness bound, level and direction, secondary deviation (answers < 2**64), pool account data, vault entry and current value, combinator children; `poke` makes at most one call to the vault, `exit(ownTake, reason)`, only when `check()` is true; `initialize` only by the factory, once; **S4**: for every take status, block time, deadline and drawdown figures, after `poke()` the module has booked a schedule iff the take is open and `check()` was false, the booking's payer and target are the module, its calldata is exactly `poke()` and carries no value, a second poke books nothing more, and the module never exits unless `check()` is true (about 40 s) |
+| `npm run contracts:strength` | template strength: `contracts/test/halmos/broken` holds thirteen modules with one defect each (always triggered, flipped comparison, ignores staleness, exits immediately, accepts a future `updatedAt`, ignores the round check, accepts a zero answer, makes an extra vault call, exits another take, **S4:** re-arms after its exit, schedules for a closed take, never re-arms, books the vault instead of itself). `scripts/dev/strength-check.mjs` runs the same properties against each (`--function ^checkBroken_`) and fails unless every one produces a counterexample; two controls (the real module, and the broken-module reader with no defect) must pass. About 6 minutes |
+| `npx vitest run src/rules` | the TypeScript side, including `rules.fork.test.ts`: a local anvil chain (no network) with the real vault, feeds and modules driven by the TS installer end to end, and an S4 scenario with the mock HSS (`anvil_setCode` at `0x16b`): arm, scheduled re-arm, exit on the price cross, reclaim; `schedule.test.ts` covers the keeper |
 
 ExitMath was proved by S1 (`ExitMathHalmos`); nothing was left open there.
 
