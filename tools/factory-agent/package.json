@@ -1,0 +1,15 @@
+{
+  "name": "factory-agent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Claude Agent SDK wrapper of the contract factory (isolated: the SDK peer-requires zod 4, the root package stays on zod 3). Invoked as a subprocess by src/factory/agent.ts with a JSON job on stdin.",
+  "main": "run.mjs",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.337",
+    "zod": "^4.6.7"
+  }
+}
