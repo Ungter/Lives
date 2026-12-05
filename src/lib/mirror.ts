@@ -319,3 +319,30 @@ function safeJson(text: string): unknown {
 export function mirrorClientFor(env: Env, network: Network = env.NETWORK, options: MirrorClientOptions = {}): MirrorClient {
   return createMirrorClient(resolveNetwork(env, network).mirrorUrl, options);
 }
+
+/** GET /api/v1/schedules/{id} (N7 approvals). `executed_timestamp` is set once the scheduled transaction ran; `deleted` after ScheduleDelete. */
+export const MirrorScheduleSchema = z
+  .object({
+    schedule_id: z.string(),
+    creator_account_id: z.string().optional(),
+    payer_account_id: z.string().optional(),
+    memo: z.string().optional(),
+    executed_timestamp: z.string().nullable().optional(),
+    deleted: z.boolean().optional(),
+    expiration_time: z.string().nullable().optional(),
+    wait_for_expiry: z.boolean().optional(),
+    transaction_body: z.string().optional(),
+    signatures: z.array(z.object({ public_key_prefix: z.string().optional(), type: z.string().optional() }).passthrough()).optional(),
+  })
+  .passthrough();
+export type MirrorSchedule = z.infer<typeof MirrorScheduleSchema>;
+
+/** The schedule, or undefined while the mirror node does not know it yet (404). */
+export async function getMirrorSchedule(baseUrl: string, scheduleId: string, options: MirrorClientOptions = {}): Promise<MirrorSchedule | undefined> {
+  try {
+    return await fetchJson<MirrorSchedule>(`${baseUrl.replace(/\/+$/, "")}/api/v1/schedules/${encodeURIComponent(scheduleId)}`, { ...options, schema: MirrorScheduleSchema });
+  } catch (err) {
+    if (err instanceof HttpError && err.status === 404) return undefined;
+    throw err;
+  }
+}
