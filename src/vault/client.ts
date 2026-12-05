@@ -5,6 +5,7 @@ import type { Env } from "../config/env.js";
 import { createRpcClient, toEvmAddress, type HederaPublicClient } from "../lib/rpc.js";
 import type { Network } from "../shared/schemas.js";
 import { takeVaultAbi } from "./abis.js";
+import type { VaultDeleverageRoute } from "./encode.js";
 
 export class VaultNotConfiguredError extends Error {
   constructor(network: Network) {
@@ -70,6 +71,14 @@ export interface VaultClient {
   nav(): Promise<{ value: bigint; complete: boolean }>;
   /** What exit would demand as minOut right now; rejects with PriceUnavailable when a feed fails the checks. */
   previewMinOut(tokenIn: string, tokenOut: string, amountIn: bigint, slippageBps: number): Promise<bigint>;
+    /** S7: the FlashExecutor the owner approved (undefined when flash deleverage is off). */
+    flashExecutor(): Promise<Address | undefined>;
+    /** S7: whether the owner approved this rule-module code hash to call `deleverage`. */
+    deleverageTemplateApproved(codehash: Hex): Promise<boolean>;
+    /** S7: the flash deleverage committed for a take, or undefined before `setDeleverageRoute`. */
+    deleverageRoute(takeId: string): Promise<VaultDeleverageRoute | undefined>;
+    /** S7: what `deleverage` would repay, sell and require right now; rejects like the real call (no route, no price, no debt). */
+    previewDeleverage(takeId: string): Promise<{ repay: bigint; sold: bigint; minOut: bigint }>;
 }
 
 export interface VaultClientOptions {
@@ -152,5 +161,18 @@ export function createVaultClient(options: VaultClientOptions): VaultClient {
     },
     previewMinOut: (tokenIn, tokenOut, amountIn, slippageBps) =>
       read<bigint>("previewMinOut", [getAddress(tokenIn), getAddress(tokenOut), amountIn, slippageBps]),
+      async flashExecutor() {
+      const a = await read<Address>("flashExecutor");
+      return zero.test(a) ? undefined : a;
+      },
+      deleverageTemplateApproved: (codehash) => read<boolean>("deleverageTemplateApproved", [codehash]),
+      async deleverageRoute(takeId) {
+      const [set, route] = await read<readonly [boolean, VaultDeleverageRoute]>("deleverageOf", [takeId as Hex]);
+      return set ? { ...route } : undefined;
+      },
+      async previewDeleverage(takeId) {
+      const [repay, sold, minOut] = await read<readonly [bigint, bigint, bigint]>("previewDeleverage", [takeId as Hex]);
+      return { repay, sold, minOut };
+      },
   };
 }

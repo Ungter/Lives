@@ -81,6 +81,41 @@ export const encodeRegisterRule = (takeId: Hex, module: string): Hex =>
   encodeFunctionData({ abi: takeVaultAbi, functionName: "registerRule", args: [takeId, addr(module)] });
 export const encodeExit = (takeId: Hex, reason: number): Hex => encodeFunctionData({ abi: takeVaultAbi, functionName: "exit", args: [takeId, reason] });
 
+/** Mirrors `DeleverageRoute` of ITakeVault.sol (S7). */
+export interface VaultDeleverageRoute {
+  /** The Bonzo debt repaid with the flash loan (e.g. USDC). */
+  debtAsset: Address;
+  /** The supplied asset sold to repay it (e.g. WHBAR). */
+  collateralAsset: Address;
+  /** Cap on the flash amount, in `debtAsset` base units; the vault repays min(maxRepay, its variable debt). */
+  maxRepay: bigint;
+  /** WAD; at least 1e18. The flash executor reverts the deleverage unless the health factor ends at or above it (or the debt is closed). */
+  targetHealthFactor: bigint;
+  /** The sale's minOut is the Chainlink fair value of the collateral sold less this slippage. */
+  maxSlippageBps: number;
+  /** Optional hop token of the swap path (zero address = direct). */
+  via: Address;
+}
+
+/** `deleverage(takeId, reason)` reason a deleverage-capable rule module passes (RuleReasons.DELEVERAGE). */
+export const VAULT_DELEVERAGE_REASON = 20;
+
+const routeArg = (r: VaultDeleverageRoute) => ({
+  debtAsset: addr(r.debtAsset),
+  collateralAsset: addr(r.collateralAsset),
+  maxRepay: r.maxRepay,
+  targetHealthFactor: r.targetHealthFactor,
+  maxSlippageBps: r.maxSlippageBps,
+  via: addr(r.via),
+});
+export const encodeSetFlashExecutor = (executor: string): Hex => encodeFunctionData({ abi: takeVaultAbi, functionName: "setFlashExecutor", args: [addr(executor)] });
+export const encodeApproveDeleverageTemplate = (codehash: Hex, allowed: boolean): Hex =>
+  encodeFunctionData({ abi: takeVaultAbi, functionName: "approveDeleverageTemplate", args: [codehash, allowed] });
+export const encodeSetDeleverageRoute = (takeId: Hex, route: VaultDeleverageRoute): Hex =>
+  encodeFunctionData({ abi: takeVaultAbi, functionName: "setDeleverageRoute", args: [takeId, routeArg(route)] });
+export const encodeDeleverage = (takeId: Hex, reason: number = VAULT_DELEVERAGE_REASON): Hex =>
+  encodeFunctionData({ abi: takeVaultAbi, functionName: "deleverage", args: [takeId, reason] });
+
 // ---------------------------------------------------------------------------------------------
 // Adapters (the `data` argument of `execute`)
 // ---------------------------------------------------------------------------------------------

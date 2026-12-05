@@ -5,8 +5,13 @@ import { parseAbi } from "viem";
 /** `ExitRoute { adapter, path, maxSlippageBps }` is shared by openTake and the route reader. */
 const EXIT_ROUTE = "struct ExitRoute { address adapter; bytes path; uint16 maxSlippageBps; }";
 
+/** `DeleverageRoute` (S7): the flash deleverage committed for one take. */
+const DELEVERAGE_ROUTE =
+  "struct DeleverageRoute { address debtAsset; address collateralAsset; uint256 maxRepay; uint256 targetHealthFactor; uint16 maxSlippageBps; address via; }";
+
 export const takeVaultAbi = parseAbi([
   EXIT_ROUTE,
+  DELEVERAGE_ROUTE,
   // owner
   "function owner() view returns (address)",
   "function pendingOwner() view returns (address)",
@@ -30,6 +35,33 @@ export const takeVaultAbi = parseAbi([
   "function associate(address token)",
   // owner, operator or the take's rule module
   "function exit(bytes32 takeId, uint8 reason)",
+  // S7 flash deleverage: owner approves the executor and the deleverage-capable rule template, the operator commits the route once per take,
+  // the owner, the operator or the take's approved HealthFactorBelow module triggers it
+  "function setFlashExecutor(address executor)",
+  "function approveDeleverageTemplate(bytes32 codehash, bool allowed)",
+  "function setDeleverageRoute(bytes32 takeId, DeleverageRoute route)",
+  "function deleverage(bytes32 takeId, uint8 reason)",
+  // self-call only (the vault wraps it in try/catch); listed so a demo or a debugger can replay it with `from: vault`
+  "function runDeleverage(bytes32 takeId) returns (uint256 repay, uint256 sold, uint256 minOut)",
+  "function flashExecutor() view returns (address)",
+  "function deleverageTemplateApproved(bytes32 codehash) view returns (bool)",
+  "function deleverageOf(bytes32 takeId) view returns (bool set, DeleverageRoute route)",
+  "function previewDeleverage(bytes32 takeId) view returns (uint256 repay, uint256 sold, uint256 minOut)",
+  "event FlashExecutorSet(address indexed executor)",
+  "event DeleverageTemplateSet(bytes32 indexed codehash, bool allowed)",
+  "event DeleverageRouteSet(bytes32 indexed takeId, address debtAsset, address collateralAsset, uint256 maxRepay, uint256 targetHealthFactor, uint16 maxSlippageBps, address via)",
+  "event Deleveraged(bytes32 indexed takeId, uint8 reason, address indexed caller, uint256 repaid, uint256 collateralSold, uint256 minOut)",
+  "event DeleverageFailed(bytes32 indexed takeId, bytes4 reason)",
+  "error FlashExecutorMismatch(address executor, address executorVault)",
+  "error NoFlashExecutor()",
+  "error NoDeleverageRoute(bytes32 takeId)",
+  "error DeleverageRouteExists(bytes32 takeId)",
+  "error BadDeleverageRoute()",
+  "error DeleverageTemplateNotApproved(bytes32 codehash)",
+  "error NotHealthTrigger(uint8 reason)",
+  "error NothingToRepay()",
+  "error SaleBelowRepayment(uint256 minOut, uint256 owed)",
+  "error NotEnoughGas(uint256 remaining)",
   // views
   "function adapterAllowed(address adapter) view returns (bool)",
   "function ruleTemplateApproved(bytes32 codehash) view returns (bool)",

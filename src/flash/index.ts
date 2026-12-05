@@ -6,5 +6,6 @@ export type { BonzoAddresses, BonzoMarket, BonzoReserve, UserAccountData } from 
 export { planFlash, FlashPlanError, resolveOperator } from "./plan.js";
 export type { FlashPlanRequest } from "./plan.js";
 export { executeFlash } from "./execute.js";
+export * as deleverage from "./deleverage.js";
 export { flashExecutorAbi } from "./abis.js";
 export * as flashMath from "./math.js";
