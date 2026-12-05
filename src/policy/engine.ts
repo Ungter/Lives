@@ -393,11 +393,13 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
     const mutating = descriptor ? !descriptor.readOnly : true;
     let decoded: DecodedCall | undefined;
     if (stage === "postCore" && ctx.tx) {
-      decoded = decodeCalldata(ctx.tx.target, ctx.tx.calldata as `0x${string}`);
+      // Target-specific decoders first (each answers only for its own contract): the built-in table knows `execute(bytes32,address,bytes)`
+      // by selector alone, which would hide what a TakeVault call actually spends.
       for (const decode of deps.decoders ?? []) {
-        if (decoded) break;
         decoded = decode(ctx.tx.target, ctx.tx.calldata as `0x${string}`);
+        if (decoded) break;
       }
+      decoded ??= decodeCalldata(ctx.tx.target, ctx.tx.calldata as `0x${string}`);
       if (!decoded) {
         approve(v, "unknown_selector", `calldata ${ctx.tx.calldata.slice(0, 10)} is not a known function; approval required`);
       }

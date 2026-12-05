@@ -6,6 +6,8 @@ import { toEvmAddress } from "../lib/rpc.js";
 import type { DecodedCall } from "../policy/abis.js";
 import { positionManagerAbi } from "../venues/saucerswap/abis.js";
 import { STADER_MAINNET } from "../venues/stader/abi.js";
+import { bonzoAdapterAbi, saucerSwapV1AdapterAbi, staderAdapterAbi, takeVaultAbi } from "../vault/abis.js";
+import { decodeAdapterPrefix, pathEnds } from "../vault/encode.js";
 
 export type CalldataDecoder = (target: string, calldata: `0x${string}`) => DecodedCall | undefined;
 
@@ -90,6 +92,95 @@ export function createSaucerSwapPositionDecoder(positionManager: string): Callda
 }
 
 type Tuple = Record<string, unknown>;
+
+const takeVaultCallAbi = takeVaultAbi;
+/** Adapter calls that reduce risk: repay, withdraw, unstake and claim (exempt from caps and approval, never from the allowlists). */
+const RISK_REDUCING_ADAPTER_CALLS: ReadonlySet<string> = new Set(["repay", "withdraw", "unstake", "claim", "exit"]);
+const ADAPTER_CALL_ABI = [...saucerSwapV1AdapterAbi, ...staderAdapterAbi, ...bonzoAdapterAbi];
+
+/**
+ * TakeVault calls (PROPOSAL 6.7). `execute` is decoded down to the adapter, the amount that leaves the vault and the tokens involved, so
+ * the engine can price the spend, check the token and contract allowlists and (for swaps) the minOut; the adapter always returns its
+ * output to the vault, so there is no recipient. `openTake` names the committed exit routes (adapters and tokens), `exit` reduces risk.
+ * Owner-only admin calls (limits, adapters, withdraw, ...) stay undecoded: an agent that tries them needs approval.
+ * `nativeToken` is the WHBAR address: native HBAR spent from the vault is priced as WHBAR (both 8 decimals).
+ */
+export function createTakeVaultDecoder(vault: string, nativeToken?: string): CalldataDecoder {
+  const address = toEvmAddress(vault).toLowerCase();
+  const native = nativeToken ? toEvmAddress(nativeToken).toLowerCase() : undefined;
+  const zero = "0x0000000000000000000000000000000000000000";
+  return (target, calldata) => {
+    if (target.toLowerCase() !== address) return undefined;
+    let decoded: { functionName: string; args?: readonly unknown[] };
+    try {
+      decoded = decodeFunctionData({ abi: takeVaultCallAbi, data: calldata }) as typeof decoded;
+    } catch {
+      return undefined;
+    }
+    const args = decoded.args ?? [];
+    const call = base(decoded.functionName, calldata.slice(0, 10).toLowerCase() as Hex);
+    switch (decoded.functionName) {
+      case "execute": {
+        const data = args[2] as Hex;
+        const prefix = decodeAdapterPrefix(data);
+        if (!prefix) return undefined;
+        call.contracts.push(lower(args[1]));
+        let inner: { functionName: string; args?: readonly unknown[] } | undefined;
+        try {
+          inner = decodeFunctionData({ abi: ADAPTER_CALL_ABI, data }) as typeof inner;
+        } catch {
+          return undefined; // an adapter call the engine does not know
+        }
+        if (!inner) return undefined;
+        const fn = inner.functionName;
+        const innerArgs = inner.args ?? [];
+        call.riskReducing = RISK_REDUCING_ADAPTER_CALLS.has(fn);
+
+        const tokenIn = lower(prefix.tokenIn);
+        const tokenOut = lower(prefix.tokenOut);
+        // Lending adapters name an aToken as one end; the allowlist is about the underlying asset, which is another argument.
+        const lendingAsset: Record<string, number> = { deposit: 0, withdraw: 2, repay: 0, borrow: 2 };
+        if (fn in lendingAsset) {
+          call.tokens.push(lower(innerArgs[lendingAsset[fn]!]));
+        } else {
+          call.tokens.push(...[tokenIn, tokenOut].map((t) => (t === zero ? native : t)).filter((t): t is string => t !== undefined));
+        }
+        // Native HBAR spent from the vault is priced as WHBAR. Without a WHBAR address it cannot be priced: needs approval.
+        const spendToken = tokenIn === zero ? native : tokenIn;
+        if (prefix.amountIn > 0n) {
+          if (!spendToken) return undefined;
+          // An aToken spend (a Bonzo withdraw) is not priced; it reduces risk and is exempt from the caps.
+          if (fn !== "withdraw") call.amountsIn.push({ token: spendToken, amount: prefix.amountIn });
+        }
+        if (fn === "swapExactIn") call.minOut = big(innerArgs[3]);
+        return call;
+      }
+      case "openTake": {
+        for (const route of args[1] as readonly Tuple[]) {
+          call.contracts.push(lower(route.adapter));
+          try {
+            const { tokenIn, tokenOut } = pathEnds(route.path as Hex);
+            call.tokens.push(lower(tokenIn), lower(tokenOut));
+          } catch {
+            return undefined;
+          }
+        }
+        return call;
+      }
+      case "exit":
+        call.riskReducing = true;
+        return call;
+      case "registerRule":
+        call.contracts.push(lower(args[1]));
+        return call;
+      case "associate":
+        call.tokens.push(lower(args[0]));
+        return call;
+      default:
+        return undefined;
+    }
+  };
+}
 
 /**
  * FlashExecutor strategies. `leverageLoop` takes the operator's seed (the flash-borrowed rest is repaid inside the tx); `deleverage` and

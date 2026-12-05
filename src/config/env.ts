@@ -109,6 +109,9 @@ export const EnvSchema = z.object({
     // Should/Nice-to-have (S1-S7, N1-N12): all optional.
     TAKE_VAULT_TESTNET: optional(contractRef),
     TAKE_VAULT_MAINNET: optional(contractRef),
+    /** `venue=address,...` vault adapter contracts (src/vault/routing.ts parses it). */
+    TAKE_VAULT_ADAPTERS_TESTNET: optional(z.string().min(1)),
+    TAKE_VAULT_ADAPTERS_MAINNET: optional(z.string().min(1)),
     RULE_POKE_INTERVAL_SEC: withDefault(z.coerce.number().int().min(1), 3600),
     FACTORY_AUDIT: flag,
     FACTORY_MAX_FIX_ITERATIONS: withDefault(z.coerce.number().int().min(0).max(20), 3),
