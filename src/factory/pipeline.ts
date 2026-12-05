@@ -372,6 +372,8 @@ export function createFactory(deps: FactoryDeps): Factory {
       delete skipped.slither;
       const slitherJson = join(dirs.reports, "slither.raw.json");
       const slither = await deps.tools.slither([".", "--filter-paths", "lib/|test/", "--exclude-dependencies", "--fail-none", "--json", slitherJson], project, { timeoutMs: timeouts.slither });
+      // slither rebuilds with `forge clean` and `--skip ./test/**`, which removes the test artifacts the fork simulation deploys from
+      await deps.tools.forge(["build"], project, { timeoutMs: timeouts.build });
       let findings: SlitherFinding[] = [];
       try {
         findings = parseSlither(readFileSync(slitherJson, "utf8"));
