@@ -244,3 +244,24 @@ because esbuild ships platform binaries as optional packages.
 prepends `%USERPROFILE%\.foundry\bin` and `~/.local/bin` to PATH because new PATH entries only reach new terminals), `web:build`
 (`npm --prefix web run build`), `dev` (`tsx src/services/dev.ts`, created by integrate), `report:git`, `check`, plus `setup:hcs` and `doctor`.
 For live read tests on Windows cmd: `set LIVE_READ=1&& npx vitest run src/lib`.
+
+## Should/Nice-to-have lane plan (S1-S7, N1-N12)
+
+Three lanes build PROPOSAL section 12 tiers S and N in the same working tree.
+
+| Lane | Owns | Migrations |
+| --- | --- | --- |
+| V | `contracts/`, `src/vault`, `src/rules`, `src/factory` | `010`-`019` |
+| M | `src/memory` consolidation, `src/agent/skeptic`, `src/skills`, `src/x402`, `src/leaderboard` | `020`-`029` |
+| X | `src/xbot`, `src/approvals`, `src/identity`, `src/polymarket`, `src/multisig`, `src/venues/bridges`, conditional takes, stock legs | `030`-`039` |
+
+- Shared files take small additive edits only (append exports, fields, cases; never reorder or reformat): `src/shared/schemas.ts`, `src/shared/ports.ts`,
+  `src/config/env.ts`, `env.example`, `src/config/networks.ts`, `src/services/runtime.ts`, `src/services/dev.ts`, `src/services/cron.ts`, `src/router/*`,
+  `src/policy/engine.ts`, `src/lib/mirror.ts`, `src/catalog/*`, `package.json`, `README.md`, this file. Existing migrations are never edited.
+- Scheduled work goes through `src/services/cron.ts`: `createCron({clock?, logger?, tickMs?})` returns a scheduler with `registerJob({name, everyMs? | dailyAtUtcHour?, run})`
+  (exactly one trigger), `start()` and `stop()`. A run that is still going when its next slot arrives is skipped; thrown errors are logged. `dev.ts`
+  starts it for `--only=cron` and the all-in-one mode; register jobs where the cron is created. Tests inject `createManualClock` and call `tick()`.
+- New optional env vars (all unset or off by default) are listed under "Should/Nice-to-have" in `env.example`; new HCS types are in section 3.2.
+- Packages added: `@hashgraphonline/standards-sdk` (HCS-14 UAID), `@x402/core|fetch|hono|hedera`, `@polymarket/clob-client-v2`. `@anthropic-ai/claude-agent-sdk`
+  is not installed: it needs `zod@^4` and the repo is on zod 3.25 (the factory lane must either call the Messages API through `src/llm` or migrate zod first).
+- Tools: `slither` (via `uv tool install slither-analyzer`), vendored `.claude/skills/solidity-auditor` (MIT, from pashov/skills). Never run a paid audit in tests.
