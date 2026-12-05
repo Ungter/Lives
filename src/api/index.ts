@@ -49,6 +49,7 @@ import { registerPendingRoutes, type PendingDecisionsApi } from "./pending-route
 import { createSkills, type SkillsApi } from "../skills/index.js";
 import { registerSkillsRoutes } from "./skills-routes.js";
 import { createApprovalService, createOwnerResolver, createPgApprovalStore, registerApprovalRoutes, type ApprovalService } from "../approvals/index.js";
+import { createIdentityService, createPgIdentityStore, createPgOutcomeSource, registerIdentityRoutes, type IdentityService } from "../identity/index.js";
 
 export interface ApiDeps {
   env: Env;
@@ -96,6 +97,8 @@ export interface ApiDeps {
   skills?: SkillsApi;
   /** Scheduled-transaction approval inbox behind /approvals (N7). Default: built over db, mirror and hcs (no saga resume without the runtime's). */
   approvals?: ApprovalService;
+  /** ERC-8004 identity + reputation behind /identity and /.well-known/agent-registration.json (N5). Default: built over db, mirror and hcs (dry-run sends only). */
+  identity?: IdentityService;
 }
 
 export interface ApiServer extends Stoppable {
@@ -391,6 +394,22 @@ export function createApi(deps: ApiDeps): Hono {
         return false;
       }
     },
+  });
+
+  // --- ERC-8004 identity + reputation (N5) ------------------------------------------------------------------------------------
+  registerIdentityRoutes(app, {
+    identity:
+      deps.identity ??
+      createIdentityService({
+        env: deps.env,
+        network,
+        store: createPgIdentityStore(deps.db),
+        hcs: deps.hcs,
+        mirror: deps.mirror,
+        outcomes: createPgOutcomeSource(deps.db),
+        ...(deps.clock ? { clock: deps.clock } : {}),
+        logger,
+      }),
   });
 
   // --- macro skills (N9) ------------------------------------------------------------------------------------------------

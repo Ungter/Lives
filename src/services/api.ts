@@ -9,6 +9,7 @@ import type { ExecutorPort } from "../shared/ports.js";
 import type { CompileThesisInput } from "../shared/schemas.js";
 import { startApi, type ApiDeps, type ApiServer } from "../api/index.js";
 import type { Runtime } from "./runtime.js";
+import { buildIdentity } from "./identity.js";
 import { buildSkeptic } from "./skeptic.js";
 import { buildSkills } from "./skills.js";
 
@@ -29,8 +30,11 @@ export async function memoriesFor(rt: Pick<Runtime, "db" | "embeddings" | "userI
  * The planner gets the policy engine, so a leg the engine would deny is noted and dropped at proposal time, not at execution time.
  */
 export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort; agent?: ApiDeps["agent"]; skeptic?: ApiDeps["skeptic"] } = {}): ApiDeps {
-  const skeptic = overrides.skeptic ?? buildSkeptic(rt);
+  const identity = buildIdentity(rt);
+  // The Skeptic's paper fades are attributed to its ERC-8004 identity once registered (else SKEPTIC_IDENTITY).
+  const skeptic = overrides.skeptic ?? buildSkeptic(rt, { identity: () => identity.skepticIdentity() });
   return {
+    identity,
     ...(skeptic ? { skeptic } : {}),
     skills: buildSkills(rt, { executor: overrides.executor }),
     ...(overrides.agent ? { agent: overrides.agent } : {}),

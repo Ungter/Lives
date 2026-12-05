@@ -11,6 +11,7 @@ import { migrate } from "../db/migrate.js";
 import { startApiService } from "./api.js";
 import { createEvidenceAgent, withEvidenceSeeding } from "./agent.js";
 import { createCron, registerConsolidationJob } from "./cron.js";
+import { buildIdentity } from "./identity.js";
 import { createRuntime } from "./runtime.js";
 import { startWatcherServices } from "./watcher.js";
 import { startXbotService, xbotConfigured } from "./xbot.js";
@@ -68,6 +69,9 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     registerConsolidationJob(cron, rt);
     cron.registerJob({ name: "pending-decision-expiry", everyMs: 60_000, run: async () => void (await agent.expirePending()) });
     cron.registerJob({ name: "approvals-sync", everyMs: 30_000, run: async () => void (await rt.approvals.sync()) });
+    // ERC-8004 reputation (N5): one outcome record per closed take (dry run unless LIVE_TX=1; policy-gated).
+    const identity = buildIdentity(rt);
+    cron.registerJob({ name: "reputation-sweep", everyMs: 120_000, run: async () => void (await identity.sweep()) });
     cron.start();
     stops.push(() => cron.stop());
     log.info("cron up", { jobs: cron.jobs() });
