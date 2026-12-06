@@ -23,7 +23,6 @@ export const VENUE_MIN_DIAL: Record<VenueId, number> = {
   sodax: 0,
   stader: 1,
   bonzo: 2,
-  polymarket: 2,
   hliquity: 3,
   // Bridges move funds off Hedera: not for spot-only profiles (dial 0), where SODAX bridge-in covers funding.
   layerzero: 1,

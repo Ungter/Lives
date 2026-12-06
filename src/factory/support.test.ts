@@ -57,9 +57,9 @@ describe("halmos / forge / slither output parsers", () => {
   });
 
   it("tools run with a scrubbed environment: no credential-looking variable", () => {
-    const env = scrubbedEnv({ PATH: "/bin", HOME: "/h", HEDERA_PRIVATE_KEY: "0x1", ANTHROPIC_API_KEY: "sk", DATABASE_URL: "x", FOO_TOKEN: "t", POLY_SEED: "s", LANG: "C" });
+    const env = scrubbedEnv({ PATH: "/bin", HOME: "/h", HEDERA_PRIVATE_KEY: "0x1", ANTHROPIC_API_KEY: "sk", DATABASE_URL: "x", FOO_TOKEN: "t", WALLET_SEED: "s", LANG: "C" });
     expect(Object.keys(env)).toEqual(expect.arrayContaining(["HOME", "LANG"]));
-    for (const k of ["HEDERA_PRIVATE_KEY", "ANTHROPIC_API_KEY", "DATABASE_URL", "FOO_TOKEN", "POLY_SEED"]) expect(env[k]).toBeUndefined();
+    for (const k of ["HEDERA_PRIVATE_KEY", "ANTHROPIC_API_KEY", "DATABASE_URL", "FOO_TOKEN", "WALLET_SEED"]) expect(env[k]).toBeUndefined();
   });
 });
 

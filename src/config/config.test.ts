@@ -102,7 +102,7 @@ describe("networks", () => {
     expect(NETWORKS.testnet.capabilities.oracles.pythOnchain).toBe(false);
     expect(NETWORKS.mainnet.capabilities.oracles.supra).toBe(false);
     expect(venuesOn("testnet")).toContain("saucerswap_v2");
-    expect(venuesOn("testnet")).not.toContain("polymarket");
+    expect(venuesOn("testnet")).not.toContain("sodax");
   });
 
   it("resolves endpoints from env without trailing slashes", () => {
@@ -134,42 +134,35 @@ describe("Should/Nice-to-have variables", () => {
     expect(env.STOCKS_ENABLED).toBe(false);
     expect(env.FUNDING_ASSET).toBe("HBAR");
     expect(parseEnv({ FUNDING_ASSET: "USDC" }).FUNDING_ASSET).toBe("USDC");
-    expect(env.POLYMARKET_ENABLED).toBe(false);
-    expect(env.POLY_FLOAT_FLOOR_USD).toBe(10);
-    expect(env.POLY_FLOAT_CEILING_USD).toBe(25);
-    expect(env.POLY_MIN_EDGE).toBe(0.05);
-    expect(env.POLY_KELLY_K).toBe(0.25);
-    expect(env.POLY_TAKE_BUDGET_USD).toBe(10);
-    expect(env.POLY_DAILY_BUDGET_USD).toBe(20);
   });
 
   it("treats blank, 0.0. and 0x placeholders as unset", () => {
     const env = parseEnv({
       TAKE_VAULT_TESTNET: "0x",
       SKEPTIC_HCS_TOPIC_ID: "0.0.",
-      POLYMARKET_DEPOSIT_WALLET: "0x",
+      STOCKS_OWNER_ADDRESS: "0x",
       X_BEARER_TOKEN: "",
       SKEPTIC_ENABLED: "",
-      POLY_KELLY_K: "",
+      X402_MAX_PER_REQUEST_USD: "",
     });
     expect(env.TAKE_VAULT_TESTNET).toBeUndefined();
     expect(env.SKEPTIC_HCS_TOPIC_ID).toBeUndefined();
-    expect(env.POLYMARKET_DEPOSIT_WALLET).toBeUndefined();
+    expect(env.STOCKS_OWNER_ADDRESS).toBeUndefined();
     expect(env.X_BEARER_TOKEN).toBeUndefined();
     expect(env.SKEPTIC_ENABLED).toBe(true);
-    expect(env.POLY_KELLY_K).toBe(0.25);
+    expect(env.X402_MAX_PER_REQUEST_USD).toBe(0.05);
   });
 
-  it("accepts overrides, rejects Kelly above 0.25, reports secrets as booleans", () => {
-    const env = parseEnv({ SKEPTIC_ENABLED: "0", TAKE_VAULT_TESTNET: "0.0.1234", POLY_KELLY_K: "0.1", X_CLIENT_SECRET: "x-secret", POLYMARKET_SESSION_KEY: "pm-secret" });
+  it("accepts overrides, rejects invalid values, reports secrets as booleans", () => {
+    const env = parseEnv({ SKEPTIC_ENABLED: "0", TAKE_VAULT_TESTNET: "0.0.1234", X402_MAX_PER_REQUEST_USD: "0.1", X_CLIENT_SECRET: "x-secret" });
     expect(env.SKEPTIC_ENABLED).toBe(false);
     expect(env.TAKE_VAULT_TESTNET).toBe("0.0.1234");
-    expect(env.POLY_KELLY_K).toBe(0.1);
-    expect(() => parseEnv({ POLY_KELLY_K: "0.5" })).toThrow(EnvError);
+    expect(env.X402_MAX_PER_REQUEST_USD).toBe(0.1);
+    expect(() => parseEnv({ STOCK_FAILURE_MODE: "hold" })).toThrow(EnvError);
     const presence = envPresence(env);
     expect(presence.X_CLIENT_SECRET).toBe(true);
     expect(presence.X_BEARER_TOKEN).toBeFalsy();
-    expect(JSON.stringify(presence)).not.toContain("pm-secret");
+    expect(JSON.stringify(presence)).not.toContain("x-secret");
   });
 });
 

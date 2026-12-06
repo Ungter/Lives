@@ -22,7 +22,6 @@ import {
   ThesisSchema,
   type ActionDecision,
   type ExecutionReport,
-  type ExitSource,
   type FindingSourceType,
   type GraphOp,
   type Network,
@@ -67,8 +66,6 @@ export interface EvidenceAgentDeps {
   guard?: Partial<TrimGuardConfig>;
   /** How long a parked decision waits for the owner (default 24 h). */
   pendingTtlMs?: number;
-  /** Called after every conviction update with the take's new conviction and tauExit (N12: Polymarket exits and order moves). Errors are logged, never thrown. */
-  onConviction?: (info: { takeId: string; conviction: number; tauExit: number }) => Promise<void> | void;
   /** Runs one monitoring pass as a recorded agent run (its steps reach the take page: event bus + activity store). Default: unrecorded. */
   recordRun?: <T>(takeId: string, run: () => Promise<T>) => Promise<T>;
 }
@@ -449,9 +446,6 @@ export function createEvidenceAgent(deps: EvidenceAgentDeps): EvidenceAgent {
       { positionUsd: Number(take.amount_usd), autonomyLevel: take.autonomy_level ?? "threshold" },
     );
     await rearmIfRecovered(takeId, result.conviction, profile.tauTrim);
-    if (deps.onConviction) {
-      await Promise.resolve(deps.onConviction({ takeId, conviction: result.conviction, tauExit: profile.tauExit })).catch((err: unknown) => logger.warn("conviction hook failed", { takeId, err: String(err) }));
-    }
 
     const base = {
       takeId,
@@ -581,18 +575,6 @@ export function withEvidenceSeeding<T extends ExecutorPort>(executor: T, agent: 
       if (report.status === "open" || report.status === "partial") {
         await agent.seedTake(takeId).catch((err: unknown) => logger.warn("graph seeding failed", { takeId, err: String(err) }));
       }
-      return report;
-    },
-  };
-}
-
-/** Executor whose exitTake also cancels the take's Polymarket orders and sells its positions (N12; best effort, never blocks the exit). */
-export function withPolymarketExit<T extends ExecutorPort>(executor: T, polymarket: { exitTake(takeId: string, reason: string): Promise<unknown> }, logger: Logger = createLogger("agent")): T {
-  return {
-    ...executor,
-    exitTake: async (takeId: string, reason: string, source: ExitSource, ...rest: unknown[]) => {
-      const report = await (executor.exitTake as (...a: unknown[]) => Promise<ExecutionReport>)(takeId, reason, source, ...rest);
-      await polymarket.exitTake(takeId, reason).catch((err: unknown) => logger.warn("polymarket exit failed", { takeId, err: String(err) }));
       return report;
     },
   };

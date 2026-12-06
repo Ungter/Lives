@@ -123,7 +123,7 @@ export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort; 
     planBasket: async (input) =>
       planBasket(
         { ...input, fundingAsset: rt.fundingAsset, stocksEligible: await stockGateFromEnv(rt.env, rt.db).eligible(input.profile.userId) },
-        { llm: rt.llm, catalog: rt.catalog, venues: rt.venues, policy: rt.policy, stocks: { enabled: rt.env.STOCKS_ENABLED && rt.network === "mainnet", failureMode: rt.env.STOCK_FAILURE_MODE }, polymarket: { enabled: rt.polymarket.enabled, budgetUsd: rt.env.POLY_TAKE_BUDGET_USD } },
+        { llm: rt.llm, catalog: rt.catalog, venues: rt.venues, policy: rt.policy, stocks: { enabled: rt.env.STOCKS_ENABLED && rt.network === "mainnet", failureMode: rt.env.STOCK_FAILURE_MODE } },
       ),
     ...(rt.env.WEB_ORIGIN ? { webOrigins: rt.env.WEB_ORIGIN.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
   };

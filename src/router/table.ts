@@ -63,11 +63,6 @@ export const TOOL_NAMES = {
   ccipBridge: "ccip_bridge_tool",
   axelarBridge: "axelar_bridge_tool",
   bridgeStatus: "bridge_status_tool",
-  polymarketSearch: "polymarket_search_tool",
-  polymarketOrders: "polymarket_orders_tool",
-  polymarketTrade: "polymarket_trade_tool",
-  polymarketMoveOrder: "polymarket_move_order_tool",
-  polymarketCancelOrder: "polymarket_cancel_order_tool",
 } as const;
 
 const C = CORE_TOOL_NAMES;
@@ -116,12 +111,6 @@ const SPECS: readonly ToolSpec[] = [
   { name: T.ccipBridge, description: "Bridge a token out of Hedera with Chainlink CCIP to an address we own on the destination chain.", phases: ["execute"], readOnly: WRITE, venue: "ccip" },
   { name: T.axelarBridge, description: "Bridge a token out of Hedera with Axelar ITS to an address we own on the destination chain.", phases: ["execute"], readOnly: WRITE, venue: "axelar" },
   { name: T.bridgeStatus, description: "Status of a LayerZero, CCIP or Axelar bridge message by transaction hash or message ID.", phases: ["plan", "execute", "monitor"], readOnly: READ },
-  // Polymarket (N12, mainnet): market search is read-only; the plan step runs the policy-gated trade module; order moves and cancels are monitor-phase
-  { name: T.polymarketSearch, description: "Search Polymarket for markets matching an event (liquidity, spread and resolution filters applied; no prices).", phases: ["plan", "monitor"], readOnly: READ, venue: "polymarket" },
-  { name: T.polymarketOrders, description: "Open Polymarket orders and positions of a take.", phases: ["monitor"], readOnly: READ, venue: "polymarket" },
-  { name: T.polymarketTrade, description: "Forecast an event market independently and place a limit order only where the edge beats the price.", phases: ["execute"], readOnly: WRITE, venue: "polymarket" },
-  { name: T.polymarketMoveOrder, description: "Move a resting Polymarket limit order to a new price (cancel and replace).", phases: ["monitor"], readOnly: WRITE, venue: "polymarket" },
-  { name: T.polymarketCancelOrder, description: "Cancel a resting Polymarket limit order (risk-reducing).", phases: ["monitor"], readOnly: WRITE, venue: "polymarket" },
   // factory
   { name: T.factoryGenerateRule, description: "Generate a rule module from a kill condition.", phases: ["factory"], readOnly: WRITE },
   { name: T.factoryVerifyRule, description: "Run Halmos and static analysis on a generated rule module.", phases: ["factory"], readOnly: READ },

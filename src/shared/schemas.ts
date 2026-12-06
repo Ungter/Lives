@@ -44,7 +44,7 @@ export type PricePair = z.infer<typeof PricePairSchema>;
 export const MarketIdSchema = z.string().min(1).max(64);
 export type MarketId = z.infer<typeof MarketIdSchema>;
 
-/** 0 spot only, 1 + staking/LP, 2 + lending yield (+ Polymarket), 3 + borrowing (6.3). */
+/** 0 spot only, 1 + staking/LP, 2 + lending yield, 3 + borrowing (6.3). */
 export const RiskDialSchema = z.number().int().min(0).max(3);
 export type RiskDial = z.infer<typeof RiskDialSchema>;
 
@@ -62,7 +62,6 @@ export const VenueIdSchema = z.enum([
   "stader",
   "sodax",
   "bonzo",
-  "polymarket",
   "hliquity",
   "vault",
   // Additional bridges (N10): explicit bridge in/out only; SODAX stays the default bridge.
@@ -182,7 +181,8 @@ export const ProfileSchema = z.object({
   riskDial: RiskDialSchema.default(1),
   maxLeverage: z.number().min(1).max(10).default(1),
   bannedAssets: z.array(AssetIdSchema).default([]),
-  preferredVenues: z.array(VenueIdSchema).default([]),
+  /** Unknown venue ids are dropped, so a profile saved with a since-removed venue still loads. */
+  preferredVenues: z.preprocess((v) => (Array.isArray(v) ? v.filter((id) => VenueIdSchema.safeParse(id).success) : v), z.array(VenueIdSchema).default([])),
   /** Conviction below tauTrim trims; below tauExit fully exits (6.10). tauExit < tauTrim. */
   tauTrim: z.number().min(0).max(1).default(0.4),
   tauExit: z.number().min(0).max(1).default(0.2),
@@ -500,10 +500,6 @@ export const HcsMessageTypeSchema = z.enum([
   "X402_PAYMENT",
   "BRIDGE_OUT",
   "BRIDGE_IN",
-  "POLY_ORDER",
-  "POLY_CANCEL",
-  "POLY_FILL",
-  "POLY_REDEEM",
   "SKEPTIC_REVIEW",
   "APPROVAL_REQUESTED",
   "APPROVAL_RESOLVED",

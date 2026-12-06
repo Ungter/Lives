@@ -114,7 +114,7 @@ describe("path and environment helpers", () => {
       HEDERA_PRIVATE_KEY: "0xabc",
       DATABASE_URL: "postgres://u:p@h/db",
       X_BEARER_TOKEN: "t",
-      POLY_SESSION_KEY: "k",
+      SODAX_API_KEY: "k",
       RANDOM_THING: "1",
     });
     expect(env).toEqual({ PATH: "/bin", HOME: "/home/x", ANTHROPIC_API_KEY: "sk-ant-model" });

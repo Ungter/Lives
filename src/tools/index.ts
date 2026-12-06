@@ -9,9 +9,7 @@ import { FlashStrategyTool, VaultExitTool, VaultTrimTool } from "./special-tools
 import type { ToolDeps } from "./types.js";
 import { isBridgeAdapter } from "../venues/bridges/index.js";
 import { ListMacrosTool, RunMacroTool } from "./macro-tools.js";
-import { PolymarketCancelOrderTool, PolymarketMoveOrderTool, PolymarketOrdersTool, PolymarketSearchTool } from "./polymarket-tools.js";
 
-export { PolymarketCancelOrderTool, PolymarketMoveOrderTool, PolymarketOrdersTool, PolymarketSearchTool, type PolymarketToolPort } from "./polymarket-tools.js";
 export type { ToolDeps, FlashPort, MacroPort } from "./types.js";
 export { ListMacrosTool, RunMacroTool } from "./macro-tools.js";
 export { VenueActionTool, ACTION_SPECS, createActionTools } from "./action-tools.js";
@@ -35,10 +33,6 @@ export function createTools(deps: ToolDeps): Tool[] {
     new FlashStrategyTool(deps),
     new ListMacrosTool(deps),
     new RunMacroTool(deps),
-      new PolymarketSearchTool(deps),
-    new PolymarketOrdersTool(deps),
-    new PolymarketMoveOrderTool(deps),
-    new PolymarketCancelOrderTool(deps),
   ];
   return tools.filter((t) => {
     if (!toolAvailable(t.method, deps.network)) return false;
@@ -48,7 +42,6 @@ export function createTools(deps: ToolDeps): Tool[] {
     if (t.method === TOOL_NAMES.bridgeStatus && !deps.venues.some(isBridgeAdapter)) return false;
     if (t.method === TOOL_NAMES.vaultTrim && !deps.executor.trimTake) return false;
     if ((t.method === TOOL_NAMES.listMacros || t.method === TOOL_NAMES.runMacro) && !deps.macros) return false;
-    if ([TOOL_NAMES.polymarketSearch, TOOL_NAMES.polymarketOrders, TOOL_NAMES.polymarketMoveOrder, TOOL_NAMES.polymarketCancelOrder].includes(t.method as never) && !deps.polymarket) return false;
     if (t instanceof VenueActionTool) {
       const spec = ACTION_SPECS.find((s) => s.method === t.method);
       return !!spec && spec.venues.some((v) => deps.venues.some((a) => a.id === v && a.networks.includes(deps.network) && a.actions.includes(spec.action)));

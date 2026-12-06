@@ -32,18 +32,14 @@ const monitorCommon = [
   C.contractInfo, T.saucerswapRemoveLiquidity, T.vaultTrim, T.vaultExit, T.bridgeStatus,
 ];
 const factory = [T.factoryGenerateRule, T.factoryVerifyRule, T.factoryDeployRule];
-// Polymarket (N12) is mainnet only: search while planning and monitoring, the trade step at execution, order moves and cancels while monitoring.
-const polyPlan = [T.polymarketSearch];
-const polyExecute = [T.polymarketTrade];
-const polyMonitor = [T.polymarketSearch, T.polymarketOrders, T.polymarketMoveOrder, T.polymarketCancelOrder];
 
 const EXPECTED: Record<ToolPhase, Record<Network, string[]>> = {
   intake: { testnet: intake, mainnet: intake },
-  plan: { testnet: plan, mainnet: [...plan, ...polyPlan] },
-  execute: { testnet: [...executeCommon, ...bonzoTools], mainnet: [...executeCommon, ...mainnetTools, ...polyExecute] },
+  plan: { testnet: plan, mainnet: plan },
+  execute: { testnet: [...executeCommon, ...bonzoTools], mainnet: [...executeCommon, ...mainnetTools] },
   monitor: {
     testnet: [...monitorCommon, T.bonzoWithdraw, T.bonzoRepay],
-    mainnet: [...monitorCommon, T.staderUnstake, ...polyMonitor],
+    mainnet: [...monitorCommon, T.staderUnstake],
   },
   factory: { testnet: factory, mainnet: factory },
 };

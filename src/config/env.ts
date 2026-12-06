@@ -185,43 +185,10 @@ export const EnvSchema = z.object({
     STOCK_FAILURE_MODE: withDefault(z.enum(["reroute", "cash"]), "reroute"),
     /** Owner EVM address; when set, the stock jurisdiction attestation must be an EIP-191 signature by it. */
     STOCKS_OWNER_ADDRESS: optional(EvmAddressSchema),
-    POLYMARKET_ENABLED: flag,
-    POLYMARKET_SESSION_KEY: optional(z.string().min(1)),
-    POLYMARKET_DEPOSIT_WALLET: optional(EvmAddressSchema),
-    POLY_FLOAT_FLOOR_USD: withDefault(z.coerce.number().nonnegative(), 10),
-    POLY_FLOAT_CEILING_USD: withDefault(z.coerce.number().nonnegative(), 25),
-    POLY_MIN_EDGE: withDefault(z.coerce.number().min(0).max(1), 0.05),
-    /** Kelly fraction; hard-capped at quarter Kelly. */
-    POLY_KELLY_K: withDefault(z.coerce.number().positive().max(0.25), 0.25),
-    POLY_TAKE_BUDGET_USD: withDefault(z.coerce.number().nonnegative(), 10),
-    POLY_DAILY_BUDGET_USD: withDefault(z.coerce.number().nonnegative(), 20),
     /** Bridges (N10): JSON `{"ethereum":["0x.."],"*":["0x.."]}` of destination-chain addresses we own; `*` applies to every EVM chain. Default: the operator's EVM address everywhere. */
     BRIDGE_DEST_ADDRESSES: optional(z.string().min(2)),
     /** Largest USD value one bridge transaction may move (LayerZero / CCIP / Axelar). */
     BRIDGE_MAX_PER_TX_USD: withDefault(z.coerce.number().nonnegative(), 100),
-    /** Polymarket (N12) endpoints. */
-    POLYMARKET_GAMMA_URL: withDefault(url, "https://gamma-api.polymarket.com"),
-    POLYMARKET_CLOB_URL: withDefault(url, "https://clob.polymarket.com"),
-    POLYMARKET_BRIDGE_URL: withDefault(url, "https://bridge.polymarket.com"),
-    POLYMARKET_WS_URL: withDefault(z.string().regex(/^wss?:\/\//), "wss://ws-subscriptions-clob.polymarket.com/ws/user"),
-    POLYMARKET_GEOBLOCK_URL: withDefault(url, "https://polymarket.com/api/geoblock"),
-    /** Polygon JSON-RPC used for the own-address hop and redemptions (live only). */
-    POLYGON_RPC_URL: withDefault(url, "https://polygon-rpc.com"),
-    /** Market filters: minimum liquidity (USD), widest spread, soonest and latest resolution (days). */
-    POLY_MIN_LIQUIDITY_USD: withDefault(z.coerce.number().nonnegative(), 5_000),
-    POLY_MAX_SPREAD: withDefault(z.coerce.number().min(0).max(1), 0.05),
-    POLY_MIN_DAYS: withDefault(z.coerce.number().nonnegative(), 0.5),
-    POLY_MAX_DAYS: withDefault(z.coerce.number().positive(), 90),
-    /** Fee assumption for edge: fee per share = rate * p * (1 - p). */
-    POLY_FEE_RATE: withDefault(z.coerce.number().min(0).max(0.25), 0.02),
-    /** SODAX recipient [verify]: "direct" delivers USDC straight to the Polymarket deposit address, "via_own" to our own Polygon address first (then one transfer). */
-    POLY_SODAX_ROUTE: withDefault(z.enum(["direct", "via_own"]), "via_own"),
-    /** Own Polygon address for the via_own route and sweeps; default the operator's EVM alias. */
-    POLY_POLYGON_ADDRESS: optional(EvmAddressSchema),
-    /** UTC hour of the daily float sweep. */
-    POLY_SWEEP_HOUR_UTC: withDefault(z.coerce.number().int().min(0).max(23), 3),
-    /** Smallest refill or sweep (USD), the bridge minimum. */
-    POLY_MIN_TRANSFER_USD: withDefault(z.coerce.number().positive(), 5),
 });
 
 export type Env = z.infer<typeof EnvSchema>;
@@ -280,7 +247,6 @@ export function loadEnv(): Env {
     cached.X_CLIENT_SECRET,
     cached.X_USER_ACCESS_TOKEN,
     cached.X_USER_REFRESH_TOKEN,
-    cached.POLYMARKET_SESSION_KEY,
   ]);
   return cached;
 }

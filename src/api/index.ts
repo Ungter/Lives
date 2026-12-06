@@ -229,7 +229,6 @@ export function createApi(deps: ApiDeps): Hono {
               venues: getVenueAdapters(network, { env: deps.env, mirror: deps.mirror }),
               clock: deps.clock,
               stocks: { enabled: stockGate.enabled && network === "mainnet", failureMode: deps.env.STOCK_FAILURE_MODE },
-              polymarket: { enabled: deps.env.POLYMARKET_ENABLED && network === "mainnet", budgetUsd: deps.env.POLY_TAKE_BUDGET_USD },
             },
           ),
         )),
