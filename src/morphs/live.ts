@@ -132,9 +132,10 @@ export async function resolveLive(deps: LiveDeps, input: LiveInput): Promise<Liv
     WITH_POSITIONS.includes(take.status) && deps.executor ? safe("status", () => deps.executor!.status(take.id) as Promise<TakeStatusReport>) : Promise.resolve(undefined),
     deps.rules ? safe("module", () => deps.rules!.moduleOf(take.id)) : Promise.resolve(undefined),
     deps.rules ? safe("schedule", () => deps.rules!.scheduleRows()) : Promise.resolve(undefined),
-    deps.activity
-      ? safe("activity", () => deps.activity!.list(take.id, 200))
-      : Promise.resolve(deps.events?.replay ? (deps.events.replay(take.id) ?? []).flatMap((e) => (e.kind === "agent_step" ? [e.step] : [])) : undefined),
+    // the activity store when there is one (and it answers), else the steps still on the take's event bus
+    (deps.activity ? safe("activity", () => deps.activity!.list(take.id, 200)) : Promise.resolve(undefined)).then(
+      (stored) => stored ?? (deps.events?.replay ? (deps.events.replay(take.id) ?? []).flatMap((e) => (e.kind === "agent_step" ? [e.step] : [])) : undefined),
+    ),
     readPrices(deps.prices, take.legs.map((l) => l.asset), deps.priceTimeoutMs),
   ]);
   if (priced.failed.length) missing.push("prices");

@@ -417,6 +417,7 @@ export function createApi(deps: ApiDeps): Hono {
     ...(deps.morphs ? { morphs: deps.morphs } : {}),
     userOf,
     takeIdOf: async (c) => (await service.loadTake(await userOf(c), takeIdParam(c))).id,
+    exit: (userId, takeId, reason) => service.exit(userId, takeId, reason),
   });
 
   // --- profile ----------------------------------------------------------------------------------------------------------
