@@ -2,14 +2,18 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { MorphView } from "@/components/morph/MorphView";
+import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import { api, type GraphNode, type HcsResponse, type TakeView } from "@/lib/api";
 import { formatPct, formatShortTime, formatTime, formatUsd, shortHash, shortId } from "@/lib/format";
 import type { GraphState } from "@/lib/graphState";
 import { useTakeLive, type Connection } from "@/lib/useTakeLive";
+import { AgentFeed } from "./AgentFeed";
 import { EvidenceGraph } from "./EvidenceGraph";
 import { ruleHeadline } from "./ProposalReview";
+import { StatusPill } from "./StatusPill";
 import s from "./take.module.css";
-import { Badge, Card, ErrorBanner, Notice, Spinner, StatusBadge } from "./ui";
+import { Badge, Card, ErrorBanner, Notice, Spinner } from "./ui";
 
 const CONNECTION: Record<Connection, string> = {
   connecting: "connecting",
@@ -22,7 +26,7 @@ const CONNECTION: Record<Connection, string> = {
 const DAY = 86_400_000;
 
 export function TakeDetail({ id }: { id: string }) {
-  const { take, graph, thresholds, hcs, connection, error, reload } = useTakeLive(id);
+  const { take, graph, thresholds, hcs, steps, stepsLoaded, connection, error, reload } = useTakeLive(id);
   const [busy, setBusy] = useState<"exit" | "approve" | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   // read the clock once per visit; days-left does not need to tick
@@ -79,7 +83,7 @@ export function TakeDetail({ id }: { id: string }) {
 
       <div className={s.head}>
         <div>
-          <StatusBadge status={take.displayStatus} />
+          <StatusPill status={take.displayStatus} />
           <h1 className={s.title}>{take.text}</h1>
           <p className={s.meta}>
             #{shortId(take.id)} · opened {formatTime(take.createdAt)}
@@ -133,10 +137,29 @@ export function TakeDetail({ id }: { id: string }) {
         </div>
       </div>
 
+      {/* the take's morph: its live panel, built by the agent (renders nothing until it exists) */}
+      <div className="empty:hidden">
+        <MorphView takeId={take.id} variant="full" />
+      </div>
+
       <div className={s.grid}>
         <div className={s.col}>
           <Card title="Conviction">
             <Conviction graph={graph} tauTrim={thresholds.tauTrim} tauExit={thresholds.tauExit} />
+          </Card>
+          <Card
+            title="Agent activity"
+            aside={
+              <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-muted-foreground">
+                {steps.filter((x) => x.kind !== "phase").length} steps · {new Set(steps.map((x) => x.runId)).size} runs
+              </span>
+            }
+          >
+            {stepsLoaded || steps.length ? (
+              <AgentFeed steps={steps} live={steps.some((x) => x.status === "running")} emptyText="The agent has not run on this hunch yet." />
+            ) : (
+              <Spinner label="Loading activity…" />
+            )}
           </Card>
           <Evidence graph={graph} />
         </div>
@@ -215,14 +238,16 @@ function Evidence({ graph }: { graph: GraphState }) {
   const hyps = nodes.filter((n) => n.type === "hypothesis");
   return (
     <Card title="Evidence" aside={<span className="muted small">{findings.length} findings</span>}>
-      <div className={s.tabs} role="tablist">
-        <button role="tab" aria-selected={tab === "findings"} onClick={() => setTab("findings")}>
-          Findings
-        </button>
-        <button role="tab" aria-selected={tab === "graph"} onClick={() => setTab("graph")}>
-          Graph
-        </button>
-      </div>
+      <Tabs value={tab} onValueChange={(v) => setTab(v as "findings" | "graph")} variant="underline" className="mb-3">
+        <TabsList aria-label="Evidence view" className="border-b border-line">
+          <TabsTrigger value="findings" indicatorClassName="bg-brand" className="font-mono text-[12px] uppercase tracking-[0.06em]">
+            Findings
+          </TabsTrigger>
+          <TabsTrigger value="graph" indicatorClassName="bg-brand" className="font-mono text-[12px] uppercase tracking-[0.06em]">
+            Graph
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
       {tab === "graph" ? (
         <EvidenceGraph graph={graph} />
       ) : (
