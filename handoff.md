@@ -31,7 +31,7 @@
 - Flash executor (leverage loop, deleverage, collateral swap, liquidation + monitor) is a must-have (M11), on Bonzo testnet.
 - Halmos verifies the vault, rule primitives, generated rule modules and flash executor; fast-check covers off-chain logic. Bend2 is not used.
 - No on-chain Pyth on Hedera (unsupported since Aug 26, 2026): Chainlink + Supra on-chain, Pyth off-chain via Hermes.
-- Polymarket via SODAX is a nice-to-have (N12); Predera is not integrated.
+- Predera is not integrated.
 - Models: agent `claude-sonnet-5-5` at medium effort; mention/summary agent `claude-haiku-5-5` at high effort.
 - Embeddings: Gemini Embedding 2 via OpenRouter at 1,536 dimensions.
 - Mainnet is funded last, with roughly $25–40, only when the SODAX legs are built.
@@ -252,11 +252,6 @@ Pyth 403 fixed: Chainlink on Hedera now covers the pairs the Pyth key can't read
 - Decisions: bridge tokens outside the planner catalog (USDT0, FRNT, xGold, CCIP-BnM, axlUSDC) are added only to the policy/executor/tool catalog (`withBridgeAssets`); no migration. Bridge-out is an EVM step, bridge-in an `asyncIntent` the user's wallet signs on the source chain. CCIP has no bridge-in (needs per-chain routers). Fees are attached exactly (OApp and CCIP require it). The recipient rule defaults to the operator's EVM address on every EVM chain (ECDSA key).
 - Open / BLOCKERS (manual): mainnet HBAR and a token balance; destination-chain wallets (`remoteSigner`) and `BRIDGE_DEST_ADDRESSES`; the first live send per protocol (Axelar fee scaling 10^10 **[verify]**, HTS allowances, CCIP extraArgs V2). Nothing was sent; the CLI and tests only read.
 
-## N12 Polymarket legs (lane X)
-- Added `src/polymarket/*` (gamma, forecast, edge, policy, eligibility, clob, stream, envelopes, redeem, bridge, float, service, adapter, step, config, cli, testkit, tests), `src/services/polymarket.ts`, `src/tools/polymarket-tools.ts`, migration `035_polymarket.sql`, env `POLYMARKET_*_URL` / `POLY_MIN_LIQUIDITY_USD` / `POLY_MAX_SPREAD` / `POLY_MIN_DAYS` / `POLY_MAX_DAYS` / `POLY_FEE_RATE` / `POLY_SODAX_ROUTE` / `POLY_POLYGON_ADDRESS` / `POLY_SWEEP_HOUR_UTC` / `POLY_MIN_TRANSFER_USD`, `PolicyEngineDeps.polymarket`, `PlannerDeps.polymarket`, `Runtime.polymarket`, `EvidenceAgentDeps.onConviction`, router tools (`polymarket_search/orders/trade/move_order/cancel_order`), `npm run poly`. Details in docs/modules.md "Polymarket legs (N12)".
-- Decisions: the plan step is a weight-0 async intent that never fails the plan (a failed step would make the executor unwind the other legs); orders are funded from the float, not the take's notional; spend is recorded under kind `trade` with asset `poly.USDC` (the DB check constraint allows no new kind), so Polymarket spend also counts against the profile's trade caps; sizes are whole cents of shares and a Kelly size below the market minimum order (5 shares) is skipped (a $25 float at quarter Kelly only trades with a large edge); fills come only from the user stream (an immediate match is delivered there too) so nothing is counted twice; a move only adds its extra cost to the budgets; cancelled orders keep their recorded spend (conservative); `view` of the float is the ledger, reconciled to the CLOB collateral balance in live mode.
-- Open / BLOCKERS (manual): mainnet funding (about $25-40), the owner's Polymarket Deposit Wallet and Session Key (signature type POLY_1271 **[verify]**), the owner signing pUSD withdrawals and redemptions (the Session Key cannot withdraw: sweeps park as `awaiting_owner`), an eligible account (this machine's geoblock check says blocked: US/VA; open question 12), a wallet-bound SODAX gateway and the third-party recipient (open question 11; `POLY_SODAX_ROUTE`), a Polygon signer for the sweep's SODAX deposit. Nothing was sent or traded: tests use mocks; the CLI and `LIVE_READ=1` tests only read Gamma, the public book, the geoblock endpoint and the Bridge asset list.
-
 ## S1 TakeVault (lane V)
 - Added `contracts/src/TakeVault.sol`, `interfaces/ITakeVault.sol`, `libraries/ExitMath.sol`, `adapters/{AdapterBase,SaucerSwapV1Adapter,SaucerSwapV2Adapter,StaderAdapter,BonzoAdapter}.sol`, `script/DeployTakeVault.s.sol` (never executed), Foundry tests (`TakeVault.t.sol`, `Adapters.t.sol`, `ExitMath.t.sol`, `TakeVault.invariant.t.sol`), Halmos (`test/halmos/TakeVault.halmos.t.sol`, `TakeVaultHalmosMocks.sol`), `src/vault/*`, the executor's vault routing, `createTakeVaultDecoder`, `npm run demo:vault`. Details: docs/modules.md "TakeVault (S1, lane V)" and contracts/README.md.
 - Decisions: the vault checks its own balances after every adapter call (the adapter is never trusted); `exit` is exempt from limits and pause and each route is independent (a failed route leaves the take open for a retry); `minOut` comes only from owner-set feeds (no feed or a stale or non-positive or incomplete answer fails the route); day window = UTC day (`timestamp / 1 days`), not rolling; `_consume`, `_measure` and `_exitMinOut` are `virtual` only so the Halmos suite can build broken vaults and prove its properties catch them.
@@ -268,7 +263,7 @@ Pyth 403 fixed: Chainlink on Hedera now covers the pairs the Pyth key can't read
 - Open / BLOCKERS (manual): the key holders (public keys, a funded payer, `LIVE_TX=1`, each holder signing in their wallet), a deployed vault and the current owner's own `transferOwnership(<threshold address>)` transaction. Nothing was created or sent: tests use mocked mirror responses and in-memory or test-schema Postgres stores.
 
 ## Fixups to lanes M and X (review items)
-- Done: Skeptic into the X bot + `confirm [take]` command + typed `skepticHold` on conditional arm; `installMultisig` in `dev.ts`; nightly consolidation without embeddings (`deferMemoryWrites`); macro runs record legs with exit routes (`src/skills/legs.ts`); owner-approved conviction decisions go to N7 (`DecisionMeta.ownerApproved`, approval `source: "decision"`, resumer re-runs the unwind); policy judges a take against its owner's profile (`profileFor`); chained Polymarket test. Details: docs/modules.md "Fixups to lanes M and X".
+- Done: Skeptic into the X bot + `confirm [take]` command + typed `skepticHold` on conditional arm; `installMultisig` in `dev.ts`; nightly consolidation without embeddings (`deferMemoryWrites`); macro runs record legs with exit routes (`src/skills/legs.ts`); owner-approved conviction decisions go to N7 (`DecisionMeta.ownerApproved`, approval `source: "decision"`, resumer re-runs the unwind); policy judges a take against its owner's profile (`profileFor`). Details: docs/modules.md "Fixups to lanes M and X".
 - Decisions: the X reply for a Skeptic hold quotes objection kinds only; the approved-decision approval reuses the step approval machinery (the executor schedules the unwind step, the saga re-runs it) instead of a new tx builder; macro legs are only opening steps whose result is not cash or consumed by a later step.
 - Open: spend caps are still global across users; a resumed conviction exit has no conviction meta in its envelope; X `confirm` has no per-take Skeptic history beyond the stored review; nothing was sent live.
 
@@ -313,8 +308,8 @@ Pyth 403 fixed: Chainlink on Hedera now covers the pairs the Pyth key can't read
 
 ### Next steps
 1. BLOCKERS (manual), in this order (details in `docs/blockers.md`): fund the testnet operator and set `HCS_AGENT_TOPIC_ID`; deploy `TakeVault`, the rule factory, `FlashExecutor` and the deleverage factory (funded key, `LIVE_TX=1`, `--broadcast`) and do the owner setup (limits, feeds, adapters, `approveRuleTemplate` / `approveDeleverageTemplate`, `setFlashExecutor`, HBAR to each module); run the pashov audit; ask Bonzo to fix the testnet oracle and incentives controller.
-2. Credentials: `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY` + budget, X app and OAuth tokens, x402 facilitator and news endpoint, `AGENT_PUBLIC_URL`, Polymarket Deposit Wallet and Session Key, a wallet-bound SODAX gateway.
-3. Humans: a HashPack `ScheduleSign` and `signMessages` check, threshold key holders' public keys, `ownerSig` verification, stock attestation and legal review, an eligible Polymarket account.
+2. Credentials: `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY` + budget, X app and OAuth tokens, x402 facilitator and news endpoint, `AGENT_PUBLIC_URL`, a wallet-bound SODAX gateway.
+3. Humans: a HashPack `ScheduleSign` and `signMessages` check, threshold key holders' public keys, `ownerSig` verification, stock attestation and legal review.
 4. Then one supervised live testnet run with `LIVE_TX=1`: S4 schedule execution from a module frame, S1/S7 on a vault-owned Bonzo position, N5 registration.
 5. Code follow-ups: web UI for S/N features, real auth in `resolveUser`, per-user spend caps, the `reclaim` policy-gate leftover.
 
@@ -356,7 +351,7 @@ Pyth 403 fixed: Chainlink on Hedera now covers the pairs the Pyth key can't read
 ### Next steps
 - Add the five `*_TESTNET` lines from `docs/blockers.md` (with the NEW rule factories) to `.env`; until then the API runs from a scratch env file.
 - Port 8787 is shared with Empryo's phone-service bridge on 127.0.0.1: browsers reach the API over ::1, but a client resolving localhost to 127.0.0.1 gets the bridge. Consider `API_PORT` + `NEXT_PUBLIC_API_URL` on another port.
-- Polymarket forecasting could use the research tools; the evidence agent's actions (trims/exits) do not record executor steps yet.
+- The evidence agent's actions (trims/exits) do not record executor steps yet.
 
 ## 2026-12-06 10:46 EST (in progress)
 
@@ -370,3 +365,9 @@ Pyth 403 fixed: Chainlink on Hedera now covers the pairs the Pyth key can't read
   - x402: find a real facilitator and endpoint that support Hedera; wire them; no mainnet spend.
   - SODAX open questions (research): intents from a contract, third-party recipients, limit-order status hash, solver minimum, stock issuer and eligibility.
 - Next, once these land: a tiny live mainnet take through the mainnet vault, docs and `.env` lines for the mainnet addresses.
+
+## 2026-12-06 11:38 EST
+
+### Done
+- Polymarket (N12) was dropped from the project: module, venue, planner legs, policy rules, tools, env vars, npm script, client dependency, thesis `events` and web references removed; migration `039_drop_polymarket.sql` drops its tables (`035` stays as history).
+- `docs/blockers.md` rechecked against the code and git log: finished mainnet, SODAX, x402, funding, identity, stock-attestation and public-API items removed, optional items dropped.
