@@ -16,7 +16,7 @@ import { toEvmAddress, type HederaPublicClient } from "../lib/rpc.js";
 import type { HcsPublisher, PolicyEngine } from "../shared/ports.js";
 import type { KillCondition, Network, TxRequest } from "../shared/schemas.js";
 import { createVaultClient, type VaultClient, type VaultTake } from "../vault/client.js";
-import { encodeDeleverage, encodeExit, encodeSetDeleverageRoute, type VaultDeleverageRoute } from "../vault/encode.js";
+import { encodeDeleverage, encodeExit, encodeSetDeleverageRoute, pathEnds, type VaultDeleverageRoute } from "../vault/encode.js";
 import { publishDeleverageExecuted, readDeleverageOutcome, type DeleverageOutcome } from "../flash/deleverage.js";
 import { lendingPoolAbi } from "../flash/abis.js";
 import { CHAINLINK_FEEDS } from "../watcher/chainlink.js";
@@ -272,6 +272,32 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
     }
   }
 
+  /**
+   * False when a token on one of the take's committed exit routes has no feed on the vault. `navValue` skips unpriced tokens, so buying
+   * one looks like a loss of the HBAR spent and an on-chain drawdown would fire on the first poke (testnet: SAUCE has no Chainlink feed).
+   * A read error keeps the old answer (true): the vault's own `entryComplete` still applies.
+   */
+  async function routesPriced(takeId: string): Promise<boolean> {
+    try {
+      const tokens = new Set<string>();
+      for (const route of await vault.routes(takeId)) {
+        const { tokenIn, tokenOut } = pathEnds(route.path);
+        tokens.add(tokenIn.toLowerCase());
+        tokens.add(tokenOut.toLowerCase());
+      }
+      for (const token of tokens) {
+        if (!(await vault.feed(token))) {
+          logger.info("drawdown kept off-chain: the vault has no feed for a route token", { takeId, token });
+          return false;
+        }
+      }
+      return true;
+    } catch (err) {
+      logger.warn("vault route feeds unreadable", { takeId, error: String(err) });
+      return true;
+    }
+  }
+
   /** Policy gate for one call. Returns an error message when the engine does not allow it. */
   async function gate(takeId: string, action: string, tx: TxRequest, exit = false): Promise<string | undefined> {
     if (!deps.policy) return undefined;
@@ -329,8 +355,9 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
       ...(deps.compile?.maxStalenessSec !== undefined ? { maxStalenessSec: deps.compile.maxStalenessSec } : {}),
       feedDecimals: (feed, pair) => decimals.get(feed) ?? deps.compile?.feedDecimals?.(feed, pair) ?? (pair.toUpperCase().endsWith("/USD") ? 8 : undefined),
       ...(bonzoPool ? { bonzoPool } : {}),
-      // a vault that could not price its holdings at open would make an on-chain drawdown fail closed forever
-      drawdownOnchain: onVault ? onVault.entryComplete : true,
+      // a vault that could not price its holdings at open would make an on-chain drawdown fail closed forever, and one that cannot price a
+      // token the take holds would count buying it as a loss
+      drawdownOnchain: onVault ? onVault.entryComplete && (await routesPriced(takeId)) : true,
     };
     const compiled = compileKillConditions(conditions, ctx);
     const result: RuleInstallResult = { ...base, onchain: compiled.onchain, offchain: compiled.offchain, placements: compiled.placements };

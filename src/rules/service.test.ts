@@ -35,7 +35,7 @@ const DRAWDOWN: KillCondition = { kind: "drawdownBelow", bps: 2000 };
 type VaultState = "none" | "open" | "exited";
 
 /** A tiny chain: the vault's view of the take, the factory, and the modules the sender "deploys". */
-function fakeChain(options: { state?: VaultState; entryComplete?: boolean; approved?: boolean; triggered?: boolean } = {}) {
+function fakeChain(options: { state?: VaultState; entryComplete?: boolean; approved?: boolean; triggered?: boolean; unpricedRouteToken?: Address } = {}) {
   const chain = {
     state: options.state ?? ("open" as VaultState),
     rule: undefined as Address | undefined,
@@ -62,6 +62,11 @@ function fakeChain(options: { state?: VaultState; entryComplete?: boolean; appro
           return [status, chain.rule ?? addr(0), 1_800_000_000n, 1000n * 10n ** 18n, chain.entryComplete, 0, 1n];
         }
         if (request.functionName === "ruleTemplateApproved") return chain.approved.has(String(request.args?.[0]).toLowerCase());
+        if (options.unpricedRouteToken && request.functionName === "routeOf") return [addr(0xad), `${options.unpricedRouteToken}${addr(0x1549).slice(2)}`.toLowerCase(), 200];
+        if (options.unpricedRouteToken && request.functionName === "feedOf") {
+          const token = String(request.args?.[0]).toLowerCase();
+          return [token === options.unpricedRouteToken.toLowerCase() ? addr(0) : addr(0xfeed), 3600, 8, 6];
+        }
       }
       if (target === FACTORY.toLowerCase()) {
         if (request.functionName === "moduleCodehash") return MODULE_CODEHASH;
@@ -273,6 +278,14 @@ describe("RuleService.install", () => {
     expect(r.onchain.map((s) => s.kind)).toEqual(["timeAfter"]);
     expect(r.offchain).toEqual([DRAWDOWN]);
     expect(r.placements[0]?.reason).toContain("could not value");
+  });
+
+  it("a drawdown stays off-chain when a token on the take's exit routes has no feed on the vault (it would count as a loss)", async () => {
+    const t = setup({ live: true, conditions: [DRAWDOWN, TIME], chain: { unpricedRouteToken: addr(0x120f46) } });
+    const r = await t.service.install(TAKE);
+    expect(r.onchain.map((s) => s.kind)).toEqual(["timeAfter"]);
+    expect(r.offchain).toEqual([DRAWDOWN]);
+    expect(t.chain.reads).toContain(`${VAULT.toLowerCase()}:feedOf`);
   });
 
   it("the policy engine gates every call: a factory off the allowlist is denied before anything is sent", async () => {
