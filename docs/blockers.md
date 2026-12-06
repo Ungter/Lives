@@ -19,10 +19,9 @@ Owner and operator of every contract below: the testnet operator `0.0.11706336` 
 
 | Action | Unlocks | Gates |
 | --- | --- | --- |
-| Fund the mainnet operator with a small float only (`0.0.10976106` has 0 HBAR; the testnet operator and borrower are funded) | any mainnet live send | all mainnet |
 | Keep the testnet operator funded (about 695 HBAR left on 2026-12-06): the installer and the factory now send each new rule module its reserve from it (8 HBAR minimum: the 4M gas limit held up front plus about 2.6 HBAR per check over the take's horizon, capped by `RULE_RESERVE_MAX_HBAR`, default 25). Modules installed before that (`0x7Db6…872B`, `0xe226…E70A`) need a manual top-up to keep checking themselves | HSS self-booked `poke()` | S4, S7 |
-| Mainnet HBAR for LayerZero/CCIP/Axelar messaging fees (about 6-170 HBAR per send) plus the token balance to bridge; testnet CCIP-BnM for CCIP | `npm run bridges` sends | N10 |
-| About $25-40 on mainnet: HBAR for gas and Hedera USDC `0.0.456858`; the Polymarket pUSD float lives in the Deposit Wallet | Polymarket orders, float refill | N12 |
+| The token balance to bridge on mainnet (the operator `0.0.10976106` holds about 640 HBAR for messaging fees of about 6-170 HBAR per send, no tokens yet); testnet CCIP-BnM for CCIP | `npm run bridges` sends | N10 |
+| Hedera USDC `0.0.456858` on the mainnet operator for the Polymarket float (swap part of its HBAR); the pUSD float lives in the Deposit Wallet | Polymarket orders, float refill | N12 |
 | x402: HBAR, or testnet USDC `0.0.429274` with association, on the operator | paid news purchases | N4 |
 | Funded payer for the threshold account creation (initial HBAR for holders' fees) | `npm run multisig -- create` live | N8 |
 | Second funded non-owner account (the testnet borrower can stand in) | ERC-8004 `giveFeedback` from a non-owner | N5 |
