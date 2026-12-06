@@ -14,6 +14,7 @@ import {
   type DecisionResult,
   type FindingInput, evaluateTrimGuard, shouldRearm, DEFAULT_TRIM_GUARD, TrimGuardConfig, TrimRecord } from "../agent/evidence/index.js";
 import type { Db } from "../db/client.js";
+import { activityPhase } from "../agent/activity.js";
 import { systemClock } from "../lib/clock.js";
 import { createLogger, type Logger } from "../lib/log.js";
 import type { Clock, ExecutorPort, GraphEvents, HcsPublisher, LlmClient, PriceSource, Stoppable, PolicyEngine } from "../shared/ports.js";
@@ -68,6 +69,8 @@ export interface EvidenceAgentDeps {
   pendingTtlMs?: number;
   /** Called after every conviction update with the take's new conviction and tauExit (N12: Polymarket exits and order moves). Errors are logged, never thrown. */
   onConviction?: (info: { takeId: string; conviction: number; tauExit: number }) => Promise<void> | void;
+  /** Runs one monitoring pass as a recorded agent run (its steps reach the take page: event bus + activity store). Default: unrecorded. */
+  recordRun?: <T>(takeId: string, run: () => Promise<T>) => Promise<T>;
 }
 
 export type AgentAction = "none" | "exit" | "trim" | "awaiting_approval";
@@ -397,6 +400,15 @@ export function createEvidenceAgent(deps: EvidenceAgentDeps): EvidenceAgent {
   }
 
   async function ingest(takeId: string, items: readonly RawEvidence[]): Promise<AgentOutcome | undefined> {
+    const record = deps.recordRun ?? (<T>(_takeId: string, run: () => Promise<T>) => run());
+    return record(takeId, () =>
+      activityPhase("monitor", `Reading ${items.length} new piece${items.length === 1 ? "" : "s"} of evidence`, () => ingestPass(takeId, items), (outcome) =>
+        outcome ? `Conviction ${outcome.previous.toFixed(2)} -> ${outcome.conviction.toFixed(2)}; ${outcome.acted === "none" ? "holding" : outcome.acted}` : "Nothing usable for this take",
+      ),
+    );
+  }
+
+  async function ingestPass(takeId: string, items: readonly RawEvidence[]): Promise<AgentOutcome | undefined> {
     const take = await loadTake(takeId);
     if (!take || (take.status !== "open" && take.status !== "partial")) {
       logger.debug("evidence ignored: take is not open", { takeId, status: take?.status });

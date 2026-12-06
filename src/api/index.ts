@@ -19,7 +19,7 @@ import { createLogger, type Logger } from "../lib/log.js";
 import type { MirrorClient } from "../lib/mirror.js";
 import { getProfile, saveProfile } from "../memory/index.js";
 import { getVenueAdapters } from "../venues/index.js";
-import type { Clock, Embeddings, ExecutorPort, GraphEvents, HcsPublisher, LlmClient, Stoppable } from "../shared/ports.js";
+import type { AgentTool, Clock, Embeddings, ExecutorPort, GraphEvents, HcsPublisher, LlmClient, Stoppable } from "../shared/ports.js";
 import {
   ProfileSchema,
   TakeIdSchema,
@@ -58,6 +58,8 @@ import { registerStocksRoutes, createStocksApi, type StocksApi } from "./stocks-
 import { stockGateFromEnv } from "../stocks/index.js";
 import type { MorphService } from "../morphs/port.js";
 import { registerMorphRoutes } from "./morph-routes.js";
+import { createMemoryActivityStore, createPgActivityStore, type ActivityStore } from "../agent/activity-store.js";
+import { recordedRun, registerStreamRoutes } from "./stream-routes.js";
 
 export interface ApiDeps {
   env: Env;
@@ -115,6 +117,12 @@ export interface ApiDeps {
   leaderboard?: LeaderboardApi;
   /** Morph framework (src/morphs): builds each take's live panel after its basket and serves it behind /takes/:id/morph. */
   morphs?: MorphService;
+  /** Research tools for the default thesis compiler (src/agent/tools). */
+  tools?: AgentTool[];
+  /** Where agent steps are kept for GET /takes/:id/activity (default: pg, or memory with an injected repo; null: not kept). */
+  activity?: ActivityStore | null;
+  /** Cost of one scheduled on-chain check at today's gas price, shown under /meta `checks` (the web's check-interval picker). */
+  checkCost?: () => Promise<{ hbarPerCheck: number; reserveHbar: number; usdPerHbar?: number }>;
 }
 
 export interface ApiServer extends Stoppable {
@@ -180,6 +188,8 @@ export function createApi(deps: ApiDeps): Hono {
     });
 
   const stockGate = stockGateFromEnv(deps.env, deps.db);
+  // Agent steps of every run (GET /takes/:id/activity). Injected repos (tests) get the memory store, like the conditional store.
+  const activityStore = deps.activity === null ? undefined : (deps.activity ?? (deps.repo ? createMemoryActivityStore() : createPgActivityStore(deps.db)));
   const service = createTakeService({
     repo,
     executor: deps.executor,
@@ -188,7 +198,7 @@ export function createApi(deps: ApiDeps): Hono {
     network,
     liveTx: deps.env.LIVE_TX,
     compileThesis:
-      deps.compileThesis ?? ((input) => compileThesis(input, { llm: deps.llm, catalog: getCatalog(network), clock: deps.clock })),
+      deps.compileThesis ?? ((input) => compileThesis(input, { llm: deps.llm, catalog: getCatalog(network), clock: deps.clock, ...(deps.tools ? { tools: deps.tools } : {}) })),
     planBasket:
       deps.planBasket ??
       ((input) =>
@@ -229,12 +239,51 @@ export function createApi(deps: ApiDeps): Hono {
   app.notFound((c) => c.json({ error: { code: "not_found", message: `no route ${c.req.method} ${c.req.path}` } }, 404));
 
   app.get("/health", (c) => c.json({ ok: true }));
-  app.get("/meta", (c) => c.json({ network, liveTx: deps.env.LIVE_TX, dryRun: !deps.env.LIVE_TX }));
+  // The check cost moves with the gas price and HBAR/USD: computed at most once a minute.
+  let checks: { at: number; value?: { hbarPerCheck: number; reserveHbar: number; usdPerHbar?: number } } | undefined;
+  const checkCost = async () => {
+    const now = Date.now();
+    if (!deps.checkCost || (checks && now - checks.at < 60_000)) return checks?.value;
+    const value = await deps.checkCost().catch((err: unknown) => {
+      logger.warn("check cost unavailable", { err: String(err) });
+      return undefined;
+    });
+    checks = { at: now, ...(value ? { value } : {}) };
+    return value;
+  };
+  app.get("/meta", async (c) => {
+    const cost = await checkCost();
+    return c.json({ network, liveTx: deps.env.LIVE_TX, dryRun: !deps.env.LIVE_TX, ...(cost ? { checks: cost } : {}) });
+  });
 
   // --- takes ------------------------------------------------------------------------------------------------------------
+  // Agent runs are recorded (every step on the take's event bus and in the activity store); the /stream variants also stream them.
+  const runDeps = { events: deps.events, ...(activityStore ? { activity: activityStore } : {}), logger, heartbeatMs: deps.heartbeatMs ?? 15_000 };
+  registerStreamRoutes(app, {
+    ...runDeps,
+    compose: async (c) => {
+      const body = await parseBody(c, ComposeBodySchema);
+      const userId = await userOf(c);
+      return () => service.compose(userId, body);
+    },
+    clarify: async (c) => {
+      const { answer } = await parseBody(c, ClarifyBodySchema);
+      const userId = await userOf(c);
+      const takeId = (await service.loadTake(userId, takeIdParam(c))).id;
+      return { takeId, run: () => service.clarify(userId, takeId, answer) };
+    },
+    confirm: async (c) => {
+      const { acknowledgeSkeptic } = await parseBody(c, ConfirmBodySchema, { allowEmpty: true });
+      const userId = await userOf(c);
+      const takeId = (await service.loadTake(userId, takeIdParam(c))).id;
+      return { takeId, run: () => service.confirm(userId, takeId, { acknowledgeSkeptic }) };
+    },
+    takeIdOf: async (c) => (await service.loadTake(await userOf(c), takeIdParam(c))).id,
+  });
   app.post("/takes", async (c) => {
     const body = await parseBody(c, ComposeBodySchema);
-    return c.json(await service.compose(await userOf(c), body), 201);
+    const userId = await userOf(c);
+    return c.json(await recordedRun(runDeps, undefined, () => service.compose(userId, body)), 201);
   });
   // Conditional takes ("buy X when its price crosses Y"): arm, list, cancel. Registered before /takes/:id.
   app.post("/takes/conditional", async (c) => {
@@ -263,11 +312,15 @@ export function createApi(deps: ApiDeps): Hono {
   app.get("/takes/:id", async (c) => c.json({ take: await service.get(await userOf(c), takeIdParam(c)) }));
   app.post("/takes/:id/clarify", async (c) => {
     const { answer } = await parseBody(c, ClarifyBodySchema);
-    return c.json(await service.clarify(await userOf(c), takeIdParam(c), answer));
+    const userId = await userOf(c);
+    const takeId = takeIdParam(c);
+    return c.json(await recordedRun(runDeps, takeId, () => service.clarify(userId, takeId, answer)));
   });
   app.post("/takes/:id/confirm", async (c) => {
     const { acknowledgeSkeptic } = await parseBody(c, ConfirmBodySchema, { allowEmpty: true });
-    return c.json(await service.confirm(await userOf(c), takeIdParam(c), { acknowledgeSkeptic }));
+    const userId = await userOf(c);
+    const takeId = takeIdParam(c);
+    return c.json(await recordedRun(runDeps, takeId, () => service.confirm(userId, takeId, { acknowledgeSkeptic })));
   });
   app.get("/takes/:id/skeptic", async (c) => c.json({ skeptic: (await service.get(await userOf(c), takeIdParam(c))).skeptic ?? null }));
   app.post("/takes/:id/approve", async (c) => c.json(await service.approve(await userOf(c), takeIdParam(c))));

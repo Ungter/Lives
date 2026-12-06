@@ -113,6 +113,7 @@ export async function labelFinding(llm: LlmClient, input: LabelFindingInput): Pr
     schemaName: "FindingLabel",
     tier: input.tier ?? "agent",
     temperature: 0,
+    activity: `Weighing evidence from ${input.sourceType}`,
     system:
       "You label ONE piece of evidence for an open DeFi position. Output polarity: +1 if it supports the thesis, -1 if it undermines it; " +
       "strength in [0,1] for how decisive it is (0 = irrelevant or noise, 1 = conclusive); bearsOn: ids of the hypotheses it bears on. " +

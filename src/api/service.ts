@@ -22,7 +22,7 @@ import type {
 import { objectionMemories, skepticReviewEnvelope, unavailableReview, type Proposal, type ReviseFn, type SkepticPort, type SkepticReview, type SkepticRun, type SkepticState } from "../agent/skeptic/index.js";
 import type { ConditionalHooks } from "../conditional/controller.js";
 import { CANCELLED_REASON } from "../conditional/spec.js";
-import { activityPhase } from "../agent/activity.js";
+import { activityPhase, currentActivity } from "../agent/activity.js";
 import type { MorphService } from "../morphs/port.js";
 import { ApiError, conflict, notFound } from "./errors.js";
 import { hashscanTopicUrl, hashscanTxUrl } from "./links.js";
@@ -99,6 +99,15 @@ const WITH_EXECUTIONS: readonly TakeStatus[] = ["open", "partial", "closed"];
 
 const skepticView = (state: SkepticState): SkepticView => ({ ...state.review, ...(state.confirmedAt ? { confirmedAt: state.confirmedAt } : {}), ...(state.fadeId ? { fadeId: state.fadeId } : {}) });
 
+/** One line for the thesis phase: direction, exposures and horizon, or why it stopped. */
+function thesisSummary(result: ThesisResult): string {
+  if (result.ok) {
+    const t = result.thesis;
+    return `${t.direction} ${t.exposures.map((e) => `${e.sign > 0 ? "+" : "-"}${e.factor}`).join(", ")}, ${t.horizonDays} days, ${t.killConditions.length} exit rule${t.killConditions.length === 1 ? "" : "s"}`;
+  }
+  return "needsClarification" in result ? `Needs ${result.needsClarification.questions.length} answer(s) from you` : `Rejected: ${result.rejected.reason}`;
+}
+
 export function createTakeService(deps: ServiceDeps) {
   const { repo, executor, events, hcs } = deps;
   const clock = deps.clock ?? systemClock;
@@ -166,26 +175,38 @@ export function createTakeService(deps: ServiceDeps) {
     const profile = await deps.getProfile(userId);
     const riskDial = take.riskDialOverride ?? profile.riskDial;
     const compile = (memories: string[]): Promise<ThesisResult> =>
-        deps.compileThesis({
-          text: take.text,
-          profile,
-          riskDial,
-          network: take.network,
-          clarification: take.intake.clarifications.length > 0 ? take.intake.clarifications.join("\n") : undefined,
-          memories,
-        });
-      const planFor = async (thesis: Thesis): Promise<BasketPlan> => {
-        const planned = await deps.planBasket({
-          takeId: take.id as PlanBasketInput["takeId"],
-          thesis,
-          profile,
-          riskDial,
-          network: take.network,
-          amountUsd: take.amountUsd,
-        });
-        if (planned.plan.takeId !== take.id) throw new Error("planner returned a plan for a different take");
-        return planned;
-      };
+        activityPhase(
+          "thesis",
+          memories.length > 0 ? "Revising the thesis" : "Reading your hunch",
+          () =>
+            deps.compileThesis({
+              text: take.text,
+              profile,
+              riskDial,
+              network: take.network,
+              clarification: take.intake.clarifications.length > 0 ? take.intake.clarifications.join("\n") : undefined,
+              memories,
+            }),
+          thesisSummary,
+        );
+      const planFor = (thesis: Thesis): Promise<BasketPlan> =>
+        activityPhase(
+          "plan",
+          "Building the basket",
+          async () => {
+            const planned = await deps.planBasket({
+              takeId: take.id as PlanBasketInput["takeId"],
+              thesis,
+              profile,
+              riskDial,
+              network: take.network,
+              amountUsd: take.amountUsd,
+            });
+            if (planned.plan.takeId !== take.id) throw new Error("planner returned a plan for a different take");
+            return planned;
+          },
+          (b) => (b.legs.length === 0 ? "No leg passed the checks" : `${b.legs.length} leg${b.legs.length > 1 ? "s" : ""}: ${b.legs.map((l) => `${Math.round(l.weight * 100)}% ${l.asset} on ${l.venue}`).join(", ")}`),
+        );
       let result: ThesisResult;
       let basket: BasketPlan | undefined;
       try {
@@ -228,7 +249,17 @@ export function createTakeService(deps: ServiceDeps) {
         }
       };
       try {
-        reviewed = await deps.skeptic.review({ take: reviewedTake, ...proposal, profile }, revise);
+        const skepticPort = deps.skeptic;
+        reviewed = await activityPhase(
+          "skeptic",
+          "Skeptic review",
+          () => skepticPort.review({ take: reviewedTake, ...proposal, profile }, revise),
+          (run) => {
+            const n = run.review.rounds.at(-1)?.objections.length ?? 0;
+            const verdict = run.review.status === "clear" ? "no blocking objections" : run.review.status === "blocked" ? "blocked: the proposal has to change" : "needs your confirmation";
+            return `${n} objection${n === 1 ? "" : "s"}, ${verdict}${run.review.revised ? " (after one revision)" : ""}`;
+          },
+        );
         proposal = reviewed.proposal;
         skeptic = { review: reviewed.review };
       } catch (err) {
@@ -305,6 +336,7 @@ export function createTakeService(deps: ServiceDeps) {
     if (text.length < 3) throw new ApiError("validation_error", "take text is empty after sanitizing");
     // An X take's id is derived from its post, so a retried mention maps to the same take (insertTake then fails on the duplicate).
     const id = makeTakeId(meta.postId ? takeSeedForPost(meta.postId) : undefined);
+    currentActivity()?.setTake(id);
     await repo.insertTake({
       id,
       userId,
@@ -364,7 +396,13 @@ export function createTakeService(deps: ServiceDeps) {
     await repo.setIntake(take.id, { ...take.intake, approval: take.intake.approval === "awaiting_approval" ? "approved" : take.intake.approval });
     let report: ExecutionReport;
     try {
-      report = await executor.executePlan(take.id, take.plan, { dryRun: !deps.liveTx });
+      const plan = take.plan;
+      report = await activityPhase(
+        "execute",
+        deps.liveTx ? "Executing the basket" : "Simulating the basket (dry run)",
+        () => executor.executePlan(take.id, plan, { dryRun: !deps.liveTx }),
+        (r) => `${r.steps.filter((x) => x.status === "settled" || x.status === "simulated").length} of ${r.steps.length} steps ${r.dryRun ? "simulated" : "settled"}; take ${r.status}`,
+      );
     } catch (err) {
       logger.error("execution failed", { takeId: take.id, err });
       throw new ApiError("upstream_error", `execution failed: ${err instanceof Error ? err.message : String(err)}`, { takeId: take.id });

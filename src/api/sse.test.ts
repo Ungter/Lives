@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { GraphEvent } from "../shared/schemas.js";
 import { createTestApi } from "./testing.js";
+import { makeTakeId } from "../shared/ids.js";
 
 interface SseFrame {
   id?: string;
@@ -47,13 +48,12 @@ function sseReader(res: Response) {
 
 const ts = "2026-01-01T00:00:00.000Z";
 
+/** A stored take with no agent run (a compose run would put its agent_step events on the bus before the test's own). */
 async function newTake(t: ReturnType<typeof createTestApi>): Promise<string> {
-  const res = await t.app.request("/takes", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text: "HBAR outperforms", amountUsd: 10 }),
-  });
-  return ((await res.json()) as { take: { id: string } }).take.id;
+  const id = makeTakeId();
+  await t.repo.ensureUser("default");
+  await t.repo.insertTake({ id, userId: "default", text: "HBAR outperforms", network: "testnet", amountUsd: 10, intake: { questions: [], clarifications: [], approval: "none" } });
+  return id;
 }
 
 describe("GET /takes/:id/events (SSE)", () => {

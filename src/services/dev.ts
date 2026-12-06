@@ -19,6 +19,8 @@ import { installMultisig } from "./multisig.js";
 import { createRuntime } from "./runtime.js";
 import { startWatcherServices } from "./watcher.js";
 import { startXbotService, xbotConfigured } from "./xbot.js";
+import { createPgActivityStore } from "../agent/activity-store.js";
+import { recordedRun } from "../api/stream-routes.js";
 
 export type DevPart = "api" | "watcher" | "cron" | "xbot" | "all";
 
@@ -54,6 +56,8 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
       minRemainingFraction: env.AGENT_MIN_POSITION_PCT / 100,
     },
     pendingTtlMs: env.AGENT_PENDING_TTL_MIN * 60_000,
+    // Monitoring passes are recorded agent runs: the take page shows what the agent read and decided.
+    recordRun: (takeId, run) => recordedRun({ events: rt.events, activity: createPgActivityStore(rt.db), logger: log.child("activity"), heartbeatMs: 0 }, takeId, run),
   });
   const stops: (() => Promise<void>)[] = [];
 
