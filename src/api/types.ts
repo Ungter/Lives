@@ -71,6 +71,8 @@ export interface Intake {
   rejectedReason?: string;
   /** Skeptic review of the current proposal and the owner's confirmation of it (N6). Absent when the Skeptic is off. */
   skeptic?: SkepticState;
+  /** The take's rule-module check interval (seconds) when the owner chose one at compose; otherwise the profile's checkIntervalSec. */
+  checkIntervalSec?: number;
 }
 
 export const emptyIntake = (): Intake => ({ questions: [], clarifications: [], approval: "none" });

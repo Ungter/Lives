@@ -26,6 +26,7 @@ const IntakeSchema = z.object({
   approval: z.enum(["none", "awaiting_approval", "approved"]).default("none"),
   rejectedReason: z.string().optional(),
   skeptic: SkepticStateSchema.optional(),
+  checkIntervalSec: z.number().int().positive().optional(),
 });
 
 const intakeKey = (takeId: string) => `api:intake:${takeId}`;

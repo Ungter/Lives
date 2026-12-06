@@ -312,7 +312,7 @@ export function createTakeService(deps: ServiceDeps) {
       network: deps.network,
       amountUsd: body.amountUsd,
       riskDialOverride: body.riskDial,
-      intake: { questions: [], clarifications: [], approval: "none", condition: body.condition },
+      intake: { questions: [], clarifications: [], approval: "none", condition: body.condition, ...(body.checkIntervalSec ? { checkIntervalSec: body.checkIntervalSec } : {}) },
         ...(meta.source ? { source: meta.source } : {}),
       ...(meta.postId ? { postId: meta.postId } : {}),
     });
