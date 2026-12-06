@@ -24,6 +24,7 @@ import type { Catalog, Network, Profile } from "../shared/schemas.js";
 import type { FlashPort, PolymarketToolPort } from "../tools/index.js";
 import { createBonzoAdapter } from "../tools/index.js";
 import { createSodaxStockQuoter, stockFeedIds, stockGateFromEnv, withStockPrices } from "../stocks/index.js";
+import { withDexPrices } from "./dex-prices.js";
 import { endpointOrigins, parseEndpoints } from "../x402/news.js";
 import { bridgeContracts, bridgeOptionsFromEnv, bridgePolicyFromEnv, createBridgeDecoders, withBridgeAssets } from "../venues/bridges/index.js";
 import { polymarketBaseFromEnv, createPolymarketAdapter, type PolymarketBase, type PolymarketService } from "../polymarket/index.js";
@@ -143,7 +144,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
       ],
       { logger: createLogger("prices") },
     );
-  const prices: PriceSource =
+  const stockPrices: PriceSource =
     options.prices || !stocksOn
       ? basePrices
       : withStockPrices(basePrices, {
@@ -152,6 +153,11 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
           clock: options.clock,
           logger: createLogger("stock-prices"),
         });
+  // Mainnet SAUCE, HBARX, ... have no Pyth or Chainlink feed: mark them with SaucerSwap quotes so drawdownBelow stays decidable.
+  const prices: PriceSource =
+    options.prices || network !== "mainnet"
+      ? stockPrices
+      : withDexPrices(stockPrices, { catalog: getCatalog(network), venues: () => venues, ...(options.clock ? { clock: options.clock } : {}), logger: createLogger("dex-prices") });
   const hcs = options.hcs ?? createHcsPublisherFromEnv(env, { network, db, logger: createLogger("hcs") });
   const catalog = getCatalog(network);
 

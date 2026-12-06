@@ -4,7 +4,7 @@
 import { assetEvmAddress } from "../catalog/index.js";
 import { createLogger, type Logger } from "../lib/log.js";
 import type { Clock, PriceSource, VenueAdapter } from "../shared/ports.js";
-import type { Catalog, PricePair, PriceTick } from "../shared/schemas.js";
+import type { Catalog, PricePair, PriceSourceName, PriceTick } from "../shared/schemas.js";
 
 /** Pyth pair -> Hermes feed id for the catalog's stock assets (feed ids come from `npm run stocks:refresh -- --pyth`). */
 export function stockFeedIds(catalog: Catalog): Record<string, string> {
@@ -57,6 +57,8 @@ export interface StockPriceDeps {
   deniedTtlMs?: number;
   /** Poll cadence for subscribed stock pairs served by SODAX. Default 30 s. */
   pollMs?: number;
+  /** Source label of the quoted ticks. Default "sodax" (also used with "saucerswap" for HTS tokens without an oracle feed). */
+  source?: PriceSourceName;
 }
 
 const NOT_ENTITLED = /not entitled/i;
@@ -88,7 +90,7 @@ export function withStockPrices(base: PriceSource, deps: StockPriceDeps): PriceS
       }
     }
     const price = await deps.quote(id);
-    return { pair, price, confidence: 0, publishTime: Math.floor(now() / 1000), source: "sodax" };
+    return { pair, price, confidence: 0, publishTime: Math.floor(now() / 1000), source: deps.source ?? "sodax" };
   }
 
   return {
