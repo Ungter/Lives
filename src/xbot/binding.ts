@@ -3,7 +3,6 @@
 //   2. proved they control a Hedera account (an ECDSA/ED25519 signature of a challenge, verified against the account's public key from the mirror node).
 // Both steps write the `users` row (x_user_id, hedera_account). One challenge row (bind_challenges) carries PKCE state and the message to sign.
 import { createHash, randomBytes } from "node:crypto";
-import { PublicKey } from "@hiero-ledger/sdk";
 import { withTransaction, type Db } from "../db/client.js";
 import type { Env } from "../config/env.js";
 import { ApiError, conflict, invalid, notFound } from "../api/errors.js";
@@ -11,9 +10,12 @@ import { systemClock } from "../lib/clock.js";
 import type { MirrorClient } from "../lib/mirror.js";
 import type { Clock } from "../shared/ports.js";
 import { XApiError, X_AUTHORIZE_URL, exchangeAuthorizationCode, fetchAuthenticatedUser, type OAuthApp } from "./client.js";
+import { UnsupportedAccountKeyError, verifyHederaSignature, type AccountKey } from "../lib/hedera-signature.js";
+
+// the signature helpers moved to src/lib/hedera-signature.ts (shared with the stock attestation); re-exported for existing callers
+export { signatureCandidates, type AccountKey } from "../lib/hedera-signature.js";
 
 export const CHALLENGE_TTL_MS = 15 * 60_000;
-const HEDERA_PREFIX = "\x19Hedera Signed Message:\n";
 const SCOPES = "tweet.read users.read";
 
 export interface BindingDeps {
@@ -64,83 +66,14 @@ export function challengeMessage(input: { userId: string; nonce: string; expires
   return `Hunch: link this Hedera account to my X account\nuser: ${input.userId}\nnonce: ${input.nonce}\nexpires: ${input.expiresAt}`;
 }
 
-/** Reads the protobuf-encoded `SignatureMap` wallets return (sigPair field 1; ed25519 = field 3, ECDSA secp256k1 = field 6). */
-function signaturesFromMap(buf: Uint8Array): Uint8Array[] {
-  const out: Uint8Array[] = [];
-  const readVarint = (b: Uint8Array, pos: number): [number, number] => {
-    let result = 0;
-    let shift = 0;
-    for (; pos < b.length; pos++) {
-      const byte = b[pos] as number;
-      result += (byte & 0x7f) * 2 ** shift;
-      shift += 7;
-      if ((byte & 0x80) === 0) return [result, pos + 1];
-    }
-    throw new Error("truncated varint");
-  };
-  const fields = (b: Uint8Array): { field: number; data: Uint8Array }[] => {
-    const list: { field: number; data: Uint8Array }[] = [];
-    let pos = 0;
-    while (pos < b.length) {
-      let tag: number;
-      [tag, pos] = readVarint(b, pos);
-      const wire = tag & 7;
-      if (wire !== 2) throw new Error("unsupported wire type");
-      let len: number;
-      [len, pos] = readVarint(b, pos);
-      if (pos + len > b.length) throw new Error("truncated field");
-      list.push({ field: tag >> 3, data: b.subarray(pos, pos + len) });
-      pos += len;
-    }
-    return list;
-  };
-  try {
-    for (const pair of fields(buf).filter((f) => f.field === 1)) {
-      for (const f of fields(pair.data)) if (f.field === 3 || f.field === 6) out.push(f.data);
-    }
-  } catch {
-    return [];
-  }
-  return out;
-}
-
-/** Candidate raw signatures in a client-supplied string: hex or base64 of the raw signature, or of a SignatureMap. */
-export function signatureCandidates(input: string): Uint8Array[] {
-  const text = input.trim().replace(/^0x/i, "");
-  const out: Uint8Array[] = [];
-  if (/^[0-9a-f]+$/i.test(text) && text.length % 2 === 0) {
-    const bytes = Buffer.from(text, "hex");
-    out.push(bytes, ...(bytes.length > 66 ? signaturesFromMap(bytes) : []));
-  } else if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(text)) {
-    const bytes = Buffer.from(text, "base64");
-    out.push(bytes, ...(bytes.length > 66 ? signaturesFromMap(bytes) : []));
-  }
-  return out.filter((s) => s.length === 64);
-}
-
-export interface AccountKey {
-  _type: string;
-  key: string;
-}
-
 /** True when `signature` signs `message` (plain or with Hedera's wallet prefix) under the account key. Throws for key types it cannot check. */
 export function verifyWalletSignature(message: string, signature: string, key: AccountKey): boolean {
-  let pub: PublicKey;
-  if (key._type === "ECDSA_SECP256K1") pub = PublicKey.fromStringECDSA(key.key);
-  else if (key._type === "ED25519") pub = PublicKey.fromStringED25519(key.key);
-  else throw new ApiError("validation_error", `account key type ${key._type} cannot be verified yet (single ECDSA or ED25519 keys only)`);
-  const raw = Buffer.from(message, "utf8");
-  const prefixed = Buffer.concat([Buffer.from(`${HEDERA_PREFIX}${raw.length}`, "utf8"), raw]);
-  for (const sig of signatureCandidates(signature)) {
-    for (const msg of [raw, prefixed]) {
-      try {
-        if (pub.verify(msg, sig)) return true;
-      } catch {
-        // malformed signature for this key type: try the next candidate
-      }
-    }
+  try {
+    return verifyHederaSignature(message, signature, key);
+  } catch (err) {
+    if (err instanceof UnsupportedAccountKeyError) throw new ApiError("validation_error", err.message);
+    throw err;
   }
-  return false;
 }
 
 // --- service -------------------------------------------------------------------------------------------------------------------------

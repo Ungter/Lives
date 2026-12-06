@@ -483,7 +483,7 @@ export function createApi(deps: ApiDeps): Hono {
   });
 
   // --- tokenized-stock eligibility (N2) ---------------------------------------------------------------------------------------
-  registerStocksRoutes(app, { stocks: deps.stocks ?? createStocksApi({ env: deps.env, db: deps.db, ...(deps.clock ? { clock: deps.clock } : {}) }), userOf });
+  registerStocksRoutes(app, { stocks: deps.stocks ?? createStocksApi({ env: deps.env, db: deps.db, mirror: deps.mirror, ...(deps.clock ? { clock: deps.clock } : {}) }), userOf });
 
   // --- ERC-8004 identity + reputation (N5) ------------------------------------------------------------------------------------
   registerIdentityRoutes(app, {

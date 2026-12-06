@@ -1,3 +1,4 @@
+import { PrivateKey } from "@hiero-ledger/sdk";
 import { Hono } from "hono";
 import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
@@ -6,12 +7,15 @@ import { createStocksApi, registerStocksRoutes } from "../api/stocks-routes.js";
 import { ApiError, errorResponse } from "../api/errors.js";
 import { getCatalog } from "../catalog/index.js";
 import { createManualClock } from "../lib/clock.js";
+import { hederaPrefixedMessage, type AccountKey } from "../lib/hedera-signature.js";
+import type { MirrorAccount } from "../lib/mirror.js";
 import { createPolicyEngine } from "../policy/index.js";
 import { FIXTURE_ROUTER, fakePrices, fixtureCatalog, testProfile } from "../policy/fixtures.js";
 import type { PriceSource, VenueAdapter } from "../shared/ports.js";
 import type { Catalog, PriceTick } from "../shared/schemas.js";
 import {
   BLOCKED_STOCK_JURISDICTIONS,
+  STOCK_JURISDICTION_BLOCK_REASONS,
   STOCK_MIN_RISK_DIAL,
   StockEligibilityError,
   applyStockMinimum,
@@ -70,48 +74,98 @@ describe("evaluateStockAccess", () => {
   });
 });
 
-// --- eligibility + owner-signed attestation -------------------------------------------------------------------------------------------
+// --- eligibility + signed attestation -------------------------------------------------------------------------------------------------
+const WALLET = "0.0.11706354";
+const walletPriv = PrivateKey.generateECDSA();
+const walletKey: AccountKey = { _type: "ECDSA_SECP256K1", key: walletPriv.publicKey.toStringRaw() };
+/** SignatureMap { sigPair: [ { pubKeyPrefix, <field> sig } ] } as hedera_signMessage returns it. */
+function signatureMap(sig: Uint8Array, field: 3 | 6): Buffer {
+  const pair = Buffer.concat([Buffer.from([0x0a, 0x02, 0xab, 0xcd]), Buffer.from([(field << 3) | 2, sig.length]), sig]);
+  return Buffer.concat([Buffer.from([0x0a, pair.length]), pair]);
+}
+/** What HashPack returns for hedera_signMessage over the attestation text (base64 SignatureMap). */
+const walletSign = (userId: string, jurisdiction: string, key: PrivateKey = walletPriv, encoding: "base64" | "hex" = "base64") =>
+  signatureMap(key.sign(hederaPrefixedMessage(attestationText(userId, jurisdiction))), key.type === "ED25519" ? 3 : 6).toString(encoding);
+const linkedTo = (key: AccountKey | undefined = walletKey) => async (): Promise<{ accountId: string; key: AccountKey | undefined }> => ({ accountId: WALLET, key });
+
 describe("stock eligibility attestation", () => {
   const sign = (userId: string, jurisdiction: string, who = owner) => who.signMessage({ message: attestationText(userId, jurisdiction) });
 
-  it("needs ownerSig (missing, blank) and STOCKS_ENABLED", async () => {
+  it("refuses with STOCKS_ENABLED=0, with nothing to verify against (no wallet, no owner key), and without a signature", async () => {
     const store = createMemoryEligibilityStore();
-    await expect(attestStocksEligibility({ store, enabled: true, clock }, { userId: "u", jurisdiction: "CH", ownerSig: undefined })).rejects.toMatchObject({ code: "owner_signature_required" });
-    await expect(attestStocksEligibility({ store, enabled: true, clock }, { userId: "u", jurisdiction: "CH", ownerSig: "  " })).rejects.toMatchObject({ code: "owner_signature_required" });
-    await expect(attestStocksEligibility({ store, enabled: false, clock }, { userId: "u", jurisdiction: "CH", ownerSig: "0x1" })).rejects.toMatchObject({ code: "stocks_disabled" });
+    await expect(attestStocksEligibility({ store, enabled: false, clock, linkedWallet: linkedTo() }, { userId: "u", jurisdiction: "DE", ownerSig: walletSign("u", "DE") })).rejects.toMatchObject({ code: "stocks_disabled" });
+    // presence-only is gone: any non-empty ownerSig without a wallet or an owner address is refused
+    await expect(attestStocksEligibility({ store, enabled: true, clock }, { userId: "u", jurisdiction: "DE", ownerSig: "0x1" })).rejects.toMatchObject({ code: "wallet_not_linked" });
+    await expect(attestStocksEligibility({ store, enabled: true, clock, linkedWallet: async () => undefined }, { userId: "u", jurisdiction: "DE", ownerSig: walletSign("u", "DE") })).rejects.toMatchObject({ code: "wallet_not_linked" });
+    for (const ownerSig of [undefined, "  "])
+      await expect(attestStocksEligibility({ store, enabled: true, clock, linkedWallet: linkedTo() }, { userId: "u", jurisdiction: "DE", ownerSig })).rejects.toMatchObject({ code: "owner_signature_required" });
     expect(await isStocksEligible({ store, enabled: true }, "u")).toBe(false);
   });
 
-  it("verifies the EIP-191 signature against the owner address", async () => {
+  it("accepts a hedera_signMessage SignatureMap by the linked wallet (base64, hex; ECDSA and ED25519)", async () => {
     const store = createMemoryEligibilityStore();
-    const deps = { store, enabled: true, clock, ownerAddress: owner.address };
-    await expect(attestStocksEligibility(deps, { userId: "u", jurisdiction: "CH", ownerSig: await sign("u", "CH", stranger) })).rejects.toBeInstanceOf(StockEligibilityError);
-    await expect(attestStocksEligibility(deps, { userId: "u", jurisdiction: "CH", ownerSig: "0xdeadbeef" })).rejects.toMatchObject({ code: "owner_signature_invalid" });
-    // a signature over another jurisdiction's text does not carry over
-    await expect(attestStocksEligibility(deps, { userId: "u", jurisdiction: "CH", ownerSig: await sign("u", "DE") })).rejects.toMatchObject({ code: "owner_signature_invalid" });
-    const rec = await attestStocksEligibility(deps, { userId: "u", jurisdiction: "ch", ownerSig: await sign("u", "CH") });
-    expect(rec).toMatchObject({ eligible: true, jurisdiction: "CH" });
+    const rec = await attestStocksEligibility({ store, enabled: true, clock, linkedWallet: linkedTo() }, { userId: "u", jurisdiction: "de", ownerSig: walletSign("u", "DE") });
+    expect(rec).toMatchObject({ eligible: true, jurisdiction: "DE", signer: { kind: "wallet", accountId: WALLET } });
     expect(rec.attestationHash).toMatch(/^sha256:/);
     expect(await isStocksEligible({ store, enabled: true }, "u")).toBe(true);
     expect(await isStocksEligible({ store, enabled: false }, "u")).toBe(false); // the global switch wins
+    await expect(attestStocksEligibility({ store, enabled: true, linkedWallet: linkedTo() }, { userId: "u", jurisdiction: "FR", ownerSig: walletSign("u", "FR", walletPriv, "hex") })).resolves.toMatchObject({ eligible: true });
+    const ed = PrivateKey.generateED25519();
+    const edKey = { _type: "ED25519", key: ed.publicKey.toStringRaw() };
+    await expect(attestStocksEligibility({ store, enabled: true, linkedWallet: linkedTo(edKey) }, { userId: "u", jurisdiction: "FR", ownerSig: walletSign("u", "FR", ed) })).resolves.toMatchObject({ eligible: true });
   });
 
-  it("rejects malformed jurisdictions and stores blocked ones as ineligible", async () => {
+  it("rejects a signature by another key, over another jurisdiction or user, and an account key it cannot check", async () => {
     const store = createMemoryEligibilityStore();
-    for (const j of ["", "C", "CHE", "1A", "U S"]) await expect(attestStocksEligibility({ store, enabled: true }, { userId: "u", jurisdiction: j, ownerSig: "0x1" })).rejects.toMatchObject({ code: "invalid_jurisdiction" });
+    const deps = { store, enabled: true, clock, linkedWallet: linkedTo() };
+    const attempt = (ownerSig: string, d = deps) => attestStocksEligibility(d, { userId: "u", jurisdiction: "DE", ownerSig });
+    await expect(attempt(walletSign("u", "DE", PrivateKey.generateECDSA()))).rejects.toMatchObject({ code: "owner_signature_invalid" });
+    await expect(attempt(walletSign("u", "FR"))).rejects.toMatchObject({ code: "owner_signature_invalid" });
+    await expect(attempt(walletSign("someone-else", "DE"))).rejects.toMatchObject({ code: "owner_signature_invalid" });
+    await expect(attempt("0xdeadbeef")).rejects.toMatchObject({ code: "owner_signature_invalid" });
+    await expect(attempt(await sign("u", "DE"))).rejects.toMatchObject({ code: "owner_signature_invalid" }); // EIP-191 without STOCKS_OWNER_ADDRESS
+    await expect(attempt(walletSign("u", "DE"), { ...deps, linkedWallet: async () => ({ accountId: WALLET, key: undefined }) })).rejects.toMatchObject({ code: "owner_signature_invalid" });
+    await expect(attempt(walletSign("u", "DE"), { ...deps, linkedWallet: linkedTo({ _type: "ProtobufEncoded", key: "0a00" }) })).rejects.toMatchObject({ code: "owner_signature_invalid", message: expect.stringContaining("ProtobufEncoded") });
+    expect(await store.get("u")).toBeUndefined();
+  });
+
+  it("verifies the EIP-191 signature against STOCKS_OWNER_ADDRESS (scripts / the operator), alongside the linked wallet", async () => {
+    const store = createMemoryEligibilityStore();
+    const deps = { store, enabled: true, clock, ownerAddress: owner.address };
+    await expect(attestStocksEligibility(deps, { userId: "u", jurisdiction: "DE", ownerSig: await sign("u", "DE", stranger) })).rejects.toBeInstanceOf(StockEligibilityError);
+    await expect(attestStocksEligibility(deps, { userId: "u", jurisdiction: "DE", ownerSig: undefined })).rejects.toMatchObject({ code: "owner_signature_required" });
+    await expect(attestStocksEligibility(deps, { userId: "u", jurisdiction: "DE", ownerSig: "0xdeadbeef" })).rejects.toMatchObject({ code: "owner_signature_invalid" });
+    // a signature over another jurisdiction's text does not carry over
+    await expect(attestStocksEligibility(deps, { userId: "u", jurisdiction: "DE", ownerSig: await sign("u", "FR") })).rejects.toMatchObject({ code: "owner_signature_invalid" });
+    const rec = await attestStocksEligibility(deps, { userId: "u", jurisdiction: "de", ownerSig: await sign("u", "DE") });
+    expect(rec).toMatchObject({ eligible: true, jurisdiction: "DE", signer: { kind: "owner", address: owner.address } });
+    // both keys configured: either signature passes
+    const both = { ...deps, linkedWallet: linkedTo() };
+    await expect(attestStocksEligibility(both, { userId: "u", jurisdiction: "FR", ownerSig: await sign("u", "FR") })).resolves.toMatchObject({ signer: { kind: "owner" } });
+    await expect(attestStocksEligibility(both, { userId: "u", jurisdiction: "FR", ownerSig: walletSign("u", "FR") })).resolves.toMatchObject({ signer: { kind: "wallet" } });
+  });
+
+  it("rejects malformed jurisdictions and stores signed blocked ones (incl. CA, GB, CH) as ineligible", async () => {
+    const store = createMemoryEligibilityStore();
+    const linkedWallet = linkedTo();
+    for (const j of ["", "C", "CHE", "1A", "U S"]) await expect(attestStocksEligibility({ store, enabled: true, linkedWallet }, { userId: "u", jurisdiction: j, ownerSig: "0x1" })).rejects.toMatchObject({ code: "invalid_jurisdiction" });
+    expect(BLOCKED_STOCK_JURISDICTIONS).toEqual(expect.arrayContaining(["US", "CA", "GB", "CH"]));
     for (const j of BLOCKED_STOCK_JURISDICTIONS) {
-      const r = await attestStocksEligibility({ store, enabled: true }, { userId: "u", jurisdiction: j, ownerSig: "0x1" });
+      expect(STOCK_JURISDICTION_BLOCK_REASONS[j]).toBeTruthy();
+      const r = await attestStocksEligibility({ store, enabled: true, linkedWallet }, { userId: "u", jurisdiction: j, ownerSig: walletSign("u", j) });
       expect(r.eligible).toBe(false);
+      expect((await store.get("u"))?.jurisdiction).toBe(j);
     }
   });
 
   it("a later blocked attestation or a revoke withdraws eligibility; a failing store means not eligible", async () => {
     const store = createMemoryEligibilityStore();
-    await attestStocksEligibility({ store, enabled: true }, { userId: "u", jurisdiction: "CH", ownerSig: "0x1" });
+    const deps = { store, enabled: true, linkedWallet: linkedTo() };
+    await attestStocksEligibility(deps, { userId: "u", jurisdiction: "DE", ownerSig: walletSign("u", "DE") });
     expect(await isStocksEligible({ store, enabled: true }, "u")).toBe(true);
-    await attestStocksEligibility({ store, enabled: true }, { userId: "u", jurisdiction: "US", ownerSig: "0x1" });
+    await attestStocksEligibility(deps, { userId: "u", jurisdiction: "US", ownerSig: walletSign("u", "US") });
     expect(await isStocksEligible({ store, enabled: true }, "u")).toBe(false);
-    await attestStocksEligibility({ store, enabled: true }, { userId: "u", jurisdiction: "CH", ownerSig: "0x1" });
+    await attestStocksEligibility(deps, { userId: "u", jurisdiction: "DE", ownerSig: walletSign("u", "DE") });
     await revokeStocksEligibility({ store }, "u");
     expect(await isStocksEligible({ store, enabled: true }, "u")).toBe(false);
     expect(await revokeStocksEligibility({ store }, "nobody")).toBeUndefined();
@@ -120,43 +174,75 @@ describe("stock eligibility attestation", () => {
   });
 });
 
-// --- POST /profile/stocks-eligibility -------------------------------------------------------------------------------------------------
+// --- /profile/stocks-eligibility ------------------------------------------------------------------------------------------------------
 describe("/profile/stocks-eligibility", () => {
-  function app(enabled = true, ownerAddress?: string) {
-    const stocks = createStocksApi({ env: { STOCKS_ENABLED: enabled, STOCKS_OWNER_ADDRESS: ownerAddress as never }, store: createMemoryEligibilityStore(), clock });
+  function app(options: { enabled?: boolean; ownerAddress?: string; account?: string; key?: AccountKey | null; mirrorFails?: boolean } = {}) {
+    const mirror = {
+      getAccount: async (id: string) => {
+        if (options.mirrorFails) throw new Error("mirror down");
+        return { account: id, key: options.key === null ? null : (options.key ?? walletKey) } as unknown as MirrorAccount;
+      },
+    };
+    const stocks = createStocksApi({
+      env: { STOCKS_ENABLED: options.enabled ?? true, STOCKS_OWNER_ADDRESS: options.ownerAddress as never },
+      store: createMemoryEligibilityStore(),
+      clock,
+      mirror,
+      linkedAccount: async () => options.account,
+    });
     const hono = new Hono();
     hono.onError((err, c) => errorResponse(c, err));
     registerStocksRoutes(hono, { stocks, userOf: async () => "u" });
-    const call = (method: string, body?: unknown) => hono.request("/profile/stocks-eligibility", { method, ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }) });
+    const call = (method: string, body?: unknown, path = "/profile/stocks-eligibility") =>
+      hono.request(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }) });
     return { call };
   }
+  type ErrBody = { error: { code: string; details?: { reason?: string } } };
 
-  it("refuses an attestation without ownerSig (403) and with a wrong signature", async () => {
-    const a = app(true, owner.address);
-    const r1 = await a.call("POST", { jurisdiction: "CH" });
-    expect(r1.status).toBe(403);
-    expect(((await r1.json()) as { error: { code: string } }).error.code).toBe("owner_signature_required");
-    const r2 = await a.call("POST", { jurisdiction: "CH", ownerSig: await stranger.signMessage({ message: attestationText("u", "CH") }) });
-    expect(r2.status).toBe(403);
-    expect(((await (await a.call("GET")).json()) as { stocksEligible: boolean }).stocksEligible).toBe(false);
+  it("403 wallet_not_linked without a linked wallet and without STOCKS_OWNER_ADDRESS", async () => {
+    const r = await app().call("POST", { jurisdiction: "DE", ownerSig: walletSign("u", "DE") });
+    expect(r.status).toBe(403);
+    expect(((await r.json()) as ErrBody).error).toMatchObject({ code: "owner_signature_required", details: { reason: "wallet_not_linked" } });
   });
 
-  it("accepts an owner-signed attestation, reports it, and DELETE withdraws it", async () => {
-    const a = app(true, owner.address);
-    const ok = await a.call("POST", { jurisdiction: "CH", ownerSig: await owner.signMessage({ message: attestationText("u", "CH") }) });
+  it("GET reports the linked account, the blocked list and serves the exact text to sign", async () => {
+    const a = app({ account: WALLET });
+    expect(await (await a.call("GET")).json()).toMatchObject({ enabled: true, stocksEligible: false, linkedAccount: WALLET, ownerKey: false, blocked: expect.arrayContaining([{ code: "GB", reason: expect.stringContaining("United Kingdom") }]) });
+    expect(await (await a.call("GET", undefined, "/profile/stocks-eligibility/attestation?jurisdiction=de")).json()).toEqual({ jurisdiction: "DE", text: attestationText("u", "DE"), blocked: false });
+    expect(await (await a.call("GET", undefined, "/profile/stocks-eligibility/attestation?jurisdiction=US")).json()).toMatchObject({ blocked: true, reason: expect.stringContaining("US persons") });
+    expect((await a.call("GET", undefined, "/profile/stocks-eligibility/attestation?jurisdiction=USA")).status).toBe(400);
+  });
+
+  it("accepts the linked wallet's SignatureMap, refuses another key (403), and DELETE withdraws", async () => {
+    const a = app({ account: WALLET });
+    const wrong = await a.call("POST", { jurisdiction: "DE", ownerSig: walletSign("u", "DE", PrivateKey.generateECDSA()) });
+    expect(wrong.status).toBe(403);
+    expect(((await wrong.json()) as ErrBody).error.details?.reason).toBe("owner_signature_invalid");
+    expect((await a.call("POST", { jurisdiction: "DE" })).status).toBe(403);
+    const ok = await a.call("POST", { jurisdiction: "DE", ownerSig: walletSign("u", "DE") });
     expect(ok.status).toBe(201);
-    expect(await ok.json()).toMatchObject({ enabled: true, stocksEligible: true, record: { jurisdiction: "CH", eligible: true } });
-    const del = await a.call("DELETE");
-    expect(await del.json()).toMatchObject({ stocksEligible: false });
+    expect(await ok.json()).toMatchObject({ enabled: true, stocksEligible: true, signer: { kind: "wallet", accountId: WALLET }, record: { jurisdiction: "DE", eligible: true } });
+    expect(await (await a.call("DELETE")).json()).toMatchObject({ stocksEligible: false });
   });
 
-  it("a blocked jurisdiction answers 201 but not eligible; bad bodies are 400; the feature off is 409", async () => {
-    const a = app(true);
-    const blocked = await a.call("POST", { jurisdiction: "US", ownerSig: "0xabc" });
-    expect(await blocked.json()).toMatchObject({ stocksEligible: false, reason: expect.stringContaining("US") });
+  it("accepts an EIP-191 attestation by STOCKS_OWNER_ADDRESS and refuses a stranger's", async () => {
+    const a = app({ ownerAddress: owner.address });
+    expect((await a.call("POST", { jurisdiction: "DE", ownerSig: await stranger.signMessage({ message: attestationText("u", "DE") }) })).status).toBe(403);
+    const ok = await a.call("POST", { jurisdiction: "DE", ownerSig: await owner.signMessage({ message: attestationText("u", "DE") }) });
+    expect(ok.status).toBe(201);
+    expect(await ok.json()).toMatchObject({ stocksEligible: true, ownerKey: true, signer: { kind: "owner" } });
+  });
+
+  it("a signed blocked jurisdiction answers 201 but not eligible; bad bodies 400; feature off 409; mirror down 502", async () => {
+    const a = app({ account: WALLET });
+    const blocked = await a.call("POST", { jurisdiction: "CH", ownerSig: walletSign("u", "CH") });
+    expect(blocked.status).toBe(201);
+    expect(await blocked.json()).toMatchObject({ stocksEligible: false, record: { eligible: false, jurisdiction: "CH" }, reason: expect.stringContaining("Switzerland") });
     expect((await a.call("POST", { jurisdiction: "CHE", ownerSig: "0x1" })).status).toBe(400);
-    expect((await a.call("POST", { jurisdiction: "CH", extra: 1 })).status).toBe(400);
-    expect((await app(false).call("POST", { jurisdiction: "CH", ownerSig: "0x1" })).status).toBe(409);
+    expect((await a.call("POST", { jurisdiction: "DE", extra: 1 })).status).toBe(400);
+    expect((await app({ enabled: false, account: WALLET }).call("POST", { jurisdiction: "DE", ownerSig: walletSign("u", "DE") })).status).toBe(409);
+    expect((await app({ account: WALLET, mirrorFails: true }).call("POST", { jurisdiction: "DE", ownerSig: walletSign("u", "DE") })).status).toBe(502);
+    expect((await app({ account: WALLET, key: null }).call("POST", { jurisdiction: "DE", ownerSig: walletSign("u", "DE") })).status).toBe(403);
     expect(ApiError).toBeDefined();
   });
 });

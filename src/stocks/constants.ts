@@ -18,10 +18,26 @@ export type StockFailureMode = "reroute" | "cash";
 export const DEFAULT_STOCK_FAILURE_MODE: StockFailureMode = "reroute";
 
 /**
- * Jurisdictions (ISO 3166-1 alpha-2) from which a stock attestation is refused outright. Tokenized equities are securities in many places;
- * this list is a conservative default (US persons are excluded from most tokenized-stock offerings) and needs legal review before mainnet use.
+ * Why each blocked jurisdiction (ISO 3166-1 alpha-2) is refused. The stocks SODAX lists on Hedera are Robinhood Stock Tokens issued by
+ * Robinhood Assets (Jersey) Ltd; Robinhood does not offer them to US persons and restricts them in Canada, the United Kingdom and Switzerland
+ * (Robinhood stock-token terms / EU launch notes, 2025). The comprehensively sanctioned countries are blocked too. Conservative default:
+ * needs legal review before mainnet use. A blocked attestation is still stored, as `eligible: false`.
  */
-export const BLOCKED_STOCK_JURISDICTIONS: readonly string[] = ["US", "CU", "IR", "KP", "SY", "RU", "BY"];
+export const STOCK_JURISDICTION_BLOCK_REASONS: Readonly<Record<string, string>> = {
+  US: "Robinhood Stock Tokens are not offered to US persons",
+  CA: "Robinhood restricts its stock tokens in Canada",
+  GB: "Robinhood restricts its stock tokens in the United Kingdom",
+  CH: "Robinhood restricts its stock tokens in Switzerland",
+  CU: "Sanctioned jurisdiction",
+  IR: "Sanctioned jurisdiction",
+  KP: "Sanctioned jurisdiction",
+  SY: "Sanctioned jurisdiction",
+  RU: "Sanctioned jurisdiction",
+  BY: "Sanctioned jurisdiction",
+};
+
+/** Jurisdictions from which a stock attestation never makes the user eligible (the keys of STOCK_JURISDICTION_BLOCK_REASONS). */
+export const BLOCKED_STOCK_JURISDICTIONS: readonly string[] = ["US", "CA", "GB", "CH", "CU", "IR", "KP", "SY", "RU", "BY"];
 
 /** Curated search tags for well-known tickers; every stock also gets the generic equity tags. */
 export const STOCK_TAGS: Readonly<Record<string, string[]>> = {

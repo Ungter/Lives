@@ -14,7 +14,9 @@ export {
   createPgEligibilityStore,
   isStocksEligible,
   revokeStocksEligibility,
+  type AttestationSigner,
   type EligibilityStore,
+  type LinkedWallet,
   type StockEligibilityRecord,
 } from "./eligibility.js";
 export { evaluateStockAccess, type StockGate, type StockVerdict } from "./gate.js";
