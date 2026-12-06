@@ -27,11 +27,13 @@ describe.skipIf(!db)("schema (local Postgres)", () => {
     const names = new Set(rows.map((r) => r.table_name));
     for (const table of [
       "users", "profiles", "vaults", "takes", "theses", "kill_conditions", "legs", "executions", "rule_modules",
-      "flash_runs", "bonzo_positions", "poly_orders", "bridge_transfers", "graph_nodes", "graph_ops", "history_turns",
+      "flash_runs", "bonzo_positions", "graph_nodes", "graph_ops", "history_turns",
       "memories", "memory_diffs", "skills", "mentions", "x402_payments", "hcs_messages", "schema_migrations",
     ]) {
       expect(names.has(table), table).toBe(true);
     }
+    // Polymarket (dropped, 039_drop_polymarket.sql)
+    for (const table of ["poly_orders", "poly_fills", "poly_positions", "poly_float_ledger", "bridge_transfers"]) expect(names.has(table), table).toBe(false);
   });
 
   it("is idempotent", async () => {
