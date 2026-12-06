@@ -30,7 +30,7 @@ const TINYBAR_TO_WEI = 10_000_000_000n;
 
 type VaultState = "none" | "open" | "exited";
 
-function fakeWorld(options: { state?: VaultState; rule?: Address | null; nextPokeAt?: number; count?: number; balance?: bigint; triggered?: boolean } = {}) {
+function fakeWorld(options: { state?: VaultState; rule?: Address | null; nextPokeAt?: number; count?: number; balance?: bigint; triggered?: boolean; gasPriceWei?: bigint } = {}) {
   const clock = createManualClock(T0 * 1000);
   const chain = {
     state: options.state ?? ("open" as VaultState),
@@ -49,6 +49,7 @@ function fakeWorld(options: { state?: VaultState; rule?: Address | null; nextPok
   };
   const nowSec = () => Math.floor(clock.now() / 1000);
   const rpc = {
+    ...(options.gasPriceWei !== undefined ? { getGasPrice: async () => options.gasPriceWei! } : {}),
     async getBalance({ address }: { address: Address }) {
       return address.toLowerCase() === MODULE.toLowerCase() ? chain.balance * TINYBAR_TO_WEI : 0n;
     },
@@ -72,6 +73,8 @@ function fakeWorld(options: { state?: VaultState; rule?: Address | null; nextPok
             return chain.count;
           case "MIN_RESERVE":
             return MIN_RESERVE;
+          case "POKE_GAS_LIMIT":
+            return 4_000_000n;
         }
       }
       throw new Error(`unexpected read ${target}:${request.functionName}`);
@@ -216,6 +219,16 @@ describe("rule schedule keeper: recovering a schedule that never fired", () => {
     expect(pass.failed).toEqual([{ takeId: TAKE, error: expect.stringContaining("send HBAR") }]);
     expect(pass.discrepancies.map((d) => d.kind)).toContain("module_underfunded");
     expect(t.chain.sent).toEqual([]);
+  });
+
+  it("a reserve above MIN_RESERVE that cannot pay the scheduled poke's gas limit up front is flagged", async () => {
+    // 4.96 HBAR, 1810 gwei: 4M gas costs 7.24 HBAR (the testnet schedule failed with INSUFFICIENT_PAYER_BALANCE)
+    const t = setup({ balance: 496_360_480n, gasPriceWei: 1_810_000_000_000n, nextPokeAt: T0 + 500, count: 1 });
+    const pass = await t.keeper.pass();
+    const flagged = pass.discrepancies.find((d) => d.kind === "module_underfunded");
+    expect(flagged?.detail).toMatch(/needs 724000000 up front.*INSUFFICIENT_PAYER_BALANCE/);
+    const funded = setup({ balance: 800_000_000n, gasPriceWei: 1_810_000_000_000n, nextPokeAt: T0 + 500, count: 1 });
+    expect((await funded.keeper.pass()).discrepancies.map((d) => d.kind)).not.toContain("module_underfunded");
   });
 
   it("a call that books nothing (HSS full, take exited meanwhile) is a failure, not a success", async () => {

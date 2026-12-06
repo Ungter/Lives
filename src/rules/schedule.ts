@@ -79,7 +79,8 @@ export interface ScheduleKeeperDeps {
   network: Network;
   /** The TakeVault the takes live on. */
   vault: Address;
-  rpc: Pick<HederaPublicClient, "readContract" | "getBalance">;
+  /** `getGasPrice`, when present, prices the scheduled poke's gas limit against the module's reserve (module_underfunded). */
+  rpc: Pick<HederaPublicClient, "readContract" | "getBalance"> & Partial<Pick<HederaPublicClient, "getGasPrice">>;
   store: RuleStore;
   clock?: Clock;
   /** Used only when LIVE_TX=1 and the call is not a dry run. */
@@ -114,6 +115,8 @@ interface ModuleState {
   count: number;
   balanceTinybar: bigint;
   minReserve: bigint;
+  /** POKE_GAS_LIMIT at today's gas price (tinybars): what the module must hold for its scheduled poke to run. Unset without getGasPrice. */
+  executionReserve?: bigint;
 }
 
 export function createScheduleKeeper(deps: ScheduleKeeperDeps): ScheduleKeeper {
@@ -136,7 +139,16 @@ export function createScheduleKeeper(deps: ScheduleKeeperDeps): ScheduleKeeper {
       read<bigint>("MIN_RESERVE"),
       deps.rpc.getBalance({ address: module }),
     ]);
-    return { nextPokeAt: Number(nextPokeAt), schedule: getAddress(schedule), count: Number(count), minReserve, balanceTinybar: weibarToTinybar(balanceWei, { exact: false }) };
+    const state: ModuleState = { nextPokeAt: Number(nextPokeAt), schedule: getAddress(schedule), count: Number(count), minReserve, balanceTinybar: weibarToTinybar(balanceWei, { exact: false }) };
+    if (deps.rpc.getGasPrice) {
+      try {
+        const [gasLimit, gasPriceWei] = await Promise.all([read<bigint>("POKE_GAS_LIMIT"), deps.rpc.getGasPrice()]);
+        state.executionReserve = BigInt(gasLimit) * weibarToTinybar(gasPriceWei, { exact: false });
+      } catch (err) {
+        logger.debug("gas price unavailable: the reserve check uses MIN_RESERVE only", { module, error: String(err) });
+      }
+    }
+    return state;
   }
 
   /** The module's effect when its poke runs is `vault.exit`: gate that (risk reducing), like the keeper's pokes. */
@@ -347,6 +359,11 @@ export function createScheduleKeeper(deps: ScheduleKeeperDeps): ScheduleKeeper {
       }
     }
     if (mirror === "pending" && missed) flag("schedule_not_executed", `schedule ${state.schedule} was due at ${new Date(state.nextPokeAt * 1000).toISOString()} and the mirror node shows it unexecuted`);
+    // testnet: a module holding 4.96 HBAR booked its poke (MIN_RESERVE is 2 HBAR) and HSS ran it at the booked second, but the payer must
+    // cover the whole gas limit up front (4M gas at 181 tinybars = 7.24 HBAR): the scheduled call failed with INSUFFICIENT_PAYER_BALANCE.
+    if (state.balanceTinybar >= state.minReserve && state.executionReserve !== undefined && state.balanceTinybar < state.executionReserve) {
+      flag("module_underfunded", `the module holds ${state.balanceTinybar} tinybars; its scheduled poke needs ${state.executionReserve} up front (POKE_GAS_LIMIT at today's gas price) or it fails with INSUFFICIENT_PAYER_BALANCE: send HBAR to ${module}`);
+    }
     if (state.balanceTinybar < state.minReserve) flag("module_underfunded", `the module holds ${state.balanceTinybar} tinybars (reserve ${state.minReserve}): its next wake-up cannot be booked until it is funded`);
 
     // 4. recover a schedule that was never booked or did not fire
