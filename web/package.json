@@ -12,6 +12,8 @@
     "test": "node --import tsx --test src/lib/graph.test.ts"
   },
   "dependencies": {
+    "@walletconnect/modal": "^2.7.0",
+    "@walletconnect/sign-client": "^2.26.1",
     "@xyflow/react": "^13.0.3",
     "motion": "^15.0.1",
     "next": "^16.5.0",
@@ -22,6 +24,7 @@
     "@types/node": "^22.10.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "@walletconnect/types": "^2.26.1",
     "eslint": "^9.0.0",
     "eslint-config-next": "^16.5.0",
     "tsx": "^4.23.15",

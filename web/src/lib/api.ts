@@ -224,6 +224,22 @@ export interface Meta {
   dryRun: boolean;
 }
 
+/** X handle and wallet binding (src/xbot/binding.ts): both set means posts on X can place hunches. */
+export interface BindStatus {
+  userId: string;
+  xUserId?: string;
+  hederaAccount?: string;
+  bound: boolean;
+}
+
+export interface BindStart {
+  state: string;
+  authorizeUrl: string;
+  /** The text the wallet signs. */
+  challenge: string;
+  expiresAt: string;
+}
+
 export interface ComposeInput {
   text: string;
   amountUsd: number;
@@ -321,4 +337,8 @@ export const api = {
   getProfile: () => request<{ profile: Profile }>("/profile").then((r) => r.profile),
   putProfile: (profile: ProfileUpdate) => request<{ profile: Profile }>("/profile", { method: "PUT", body: JSON.stringify(profile) }).then((r) => r.profile),
   eventsUrl: (id: string) => `${API_URL}/takes/${enc(id)}/events`,
+  bindStatus: () => request<BindStatus>("/bind/status"),
+  bindStart: (redirectUri: string) => post<BindStart>("/bind/x/start", { redirectUri }),
+  bindCompleteX: (state: string, code: string) => post<BindStatus & { xUsername?: string }>("/bind/x/complete", { state, code }),
+  bindWallet: (state: string, accountId: string, signature: string) => post<BindStatus>("/bind/wallet", { state, accountId, signature }),
 };

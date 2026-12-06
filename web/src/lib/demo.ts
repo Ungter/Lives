@@ -1,7 +1,7 @@
 // Demo data for when the API is not reachable (backend not running, or blocked: see docs/blockers.md).
 // It answers the same routes as src/api with sample hunches so every screen can be clicked through.
 // Nothing here is real: no model call, no quote, no transaction. The nav shows a "demo data" tag while it is in use.
-import type { GraphEdge, GraphNode, GraphResponse, HcsEntry, HcsResponse, KillConditionRecord, Leg, Meta, Profile, TakeOutcome, TakeSummary, TakeView, Thesis, TriggerCondition } from "./api";
+import type { BindStart, BindStatus, GraphEdge, GraphNode, GraphResponse, HcsEntry, HcsResponse, KillConditionRecord, Leg, Meta, Profile, TakeOutcome, TakeSummary, TakeView, Thesis, TriggerCondition } from "./api";
 
 type Theme = {
   match: RegExp;
@@ -287,6 +287,35 @@ function hcsFor(take: TakeView): HcsResponse {
 
 const summary = (t: TakeView): TakeSummary => ({ id: t.id, text: t.text, status: t.status, displayStatus: t.displayStatus, network: t.network, amountUsd: t.amountUsd, direction: t.thesis?.direction, legCount: t.legs.length, createdAt: t.createdAt, closedAt: t.closedAt });
 
+// ---- X and wallet binding ----------------------------------------------
+// kept in sessionStorage: signing in with X leaves the page and comes back, which resets module state
+
+const BIND_KEY = "hunch:demo-bind";
+const bindState = (): BindStatus => JSON.parse(sessionStorage.getItem(BIND_KEY) ?? "null") ?? { userId: "demo", bound: false };
+function saveBind(next: Omit<BindStatus, "bound">): BindStatus {
+  const s = { ...next, bound: Boolean(next.xUserId && next.hederaAccount) };
+  sessionStorage.setItem(BIND_KEY, JSON.stringify(s));
+  return s;
+}
+
+function demoBind(route: string, method: string, body: Record<string, unknown>): unknown {
+  if (route === "status" && method === "GET") return bindState();
+  if (route === "x/start") {
+    const state = `demo${Math.random().toString(36).slice(2, 12)}`;
+    const back = new URL(String(body.redirectUri ?? `${location.origin}/connect/x`));
+    back.search = new URLSearchParams({ state, code: "demo" }).toString();
+    const expiresAt = iso(Date.now() + 15 * 60000);
+    // the X consent screen is skipped: the "authorize" link returns straight to the app
+    return { state, authorizeUrl: back.toString(), challenge: `Hunch: bind this Hedera account to my X handle\nuser: demo\nnonce: ${state}\nexpires: ${expiresAt}`, expiresAt } satisfies BindStart;
+  }
+  if (route === "x/complete") return { ...saveBind({ ...bindState(), xUserId: "1600000000000000000" }), xUsername: "you" };
+  if (route === "wallet") {
+    if (!String(body.signature ?? "").trim()) throw Object.assign(new Error("signature does not match the account's public key"), { status: 400, code: "validation_error" });
+    return saveBind({ ...bindState(), hederaAccount: String(body.accountId) });
+  }
+  throw Object.assign(new Error("Not found."), { status: 404, code: "not_found" });
+}
+
 // ---- routes ------------------------------------------------------------
 
 function confirm(take: TakeView): TakeOutcome {
@@ -325,6 +354,7 @@ export async function demoRequest<T>(path: string, init: RequestInit = {}): Prom
     if (method === "PUT") db().profile = { ...db().profile, ...(body as Partial<Profile>), version: db().profile.version + 1 };
     return out({ profile: db().profile });
   }
+  if (parts[0] === "bind") return out(demoBind(parts.slice(1).join("/"), method, body));
   if (parts[0] !== "takes") throw Object.assign(new Error("Not found."), { status: 404, code: "not_found" });
 
   if (parts.length === 1 && method === "GET") return out({ takes: db().takes.map(summary) });

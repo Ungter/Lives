@@ -9,6 +9,7 @@ import { Badge } from "./ui";
 const LINKS = [
   { href: "/new", label: "New hunch" },
   { href: "/takes", label: "Hunches" },
+  { href: "/connect", label: "Connect X" },
   { href: "/profile", label: "Profile" },
 ];
 
