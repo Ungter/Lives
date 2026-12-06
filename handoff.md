@@ -317,3 +317,23 @@ Pyth 403 fixed: Chainlink on Hedera now covers the pairs the Pyth key can't read
 3. Humans: a HashPack `ScheduleSign` and `signMessages` check, threshold key holders' public keys, `ownerSig` verification, stock attestation and legal review, an eligible Polymarket account.
 4. Then one supervised live testnet run with `LIVE_TX=1`: S4 schedule execution from a module frame, S1/S7 on a vault-owned Bonzo position, N5 registration.
 5. Code follow-ups: web UI for S/N features, real auth in `resolveUser`, per-user spend caps, the `reclaim` policy-gate leftover.
+
+## 2026-12-06 09:13 EST
+
+### Done
+- First live testnet run (LIVE_TX=1 for supervised commands only; the operator key `0.0.11706336` is owner and operator). Deployed and Sourcify-verified: TakeVault `0x54c09549ED92Cc15919164Cd5C3d518Fe0DB8ff5`, SaucerSwap V1/V2 and Bonzo adapters, RuleModuleFactory `0xb213729d1766538fd3e4516ba8788AB7fb8a2c9B`, DeleverageRuleModuleFactory `0xde0A90743ca819B0fb26dCD8c5419c4c81CC4F5a`, FlashExecutor `0x5D3C047EE934D2092d52F82BF6370706cF48d56f` (`setup()`, `setVault`, `setFlashExecutor` done). Owner setup: both module code hashes approved (the deleverage one twice), HBAR/WHBAR/aWHBAR and USDC feeds, limits, associations, 200 HBAR funding. Full list and env names: top of `docs/blockers.md`.
+- Paid pashov audit of the vault surface through `tools/factory-agent` ($4.79, 0 high / 8 medium, mostly operator trust); report hash published as `POLICY_SET` (kind `vault`) on the agent topic `0.0.11722570`.
+- First live take `0x482ae854…` (SAUCE via saucerswap_v1 through the vault): `openTake` + `vault.execute` settled, rule module `0x7Db6Cf4DfF07Ceea5a1ccde892615C22aF68872B` installed and armed. First live factory ship on the leftover take `0xf433fcd9…` (module `0xe22670AE…`, Sourcify exact_match).
+- HSS (S4) on testnet: a module-frame schedule ran at its booked second; the first failed with `INSUFFICIENT_PAYER_BALANCE` (the module must hold POKE_GAS_LIMIT x gas price up front, 7.24 HBAR), the keeper's fallback poke re-armed it, the second (after a top-up) ran `poke()` and re-booked itself; 2.58 HBAR per scheduled poke.
+- Fixes found by the live run: `9617ebf` executor retries a dependent step's simulation while the mirror node catches up; `4afd68a` drawdown kept off-chain when a route token has no vault feed; `93044d4` FlashExecutor `setup()` split from its script + `DeployDeleverageRuleModuleFactory.s.sol`; `7ae369c` / `17f6b92` rule and schedule read-backs retry (relay reads trail consensus), a registered-but-unrecorded module is recorded on retry; `02094ca` factory verification on Sourcify's v2 metadata endpoint (server-verify.hashscan.io now redirects there) and actually sent on live runs; `3d2d2f4` keeper flags a reserve below the priced gas limit. Docs `cbdd960`.
+- Contracts for the next round (`b72d74f`, `654223a`): `AgentStep` schema and `src/agent/activity.ts` (run context over AsyncLocalStorage), `Profile.checkIntervalSec` + per-take override stored in the intake, `MorphService` port + placeholder `/takes/:id/morph`, web stream client (`streamCompose/Clarify/Confirm`, `getActivity`, `getMorph`), `MorphView` placeholder.
+
+### Decisions
+- Testnet scope: only WHBAR and USDC have Chainlink feeds, so a SAUCE exit route fails on-chain (`ExitRouteFailed`, the owner can `withdraw`); HBAR-funded long takes can only buy SAUCE and shorts need Bonzo (still broken).
+- The 15-minute self-poke at about 2.6 HBAR a check (about 250 HBAR/day per take) is too expensive as a fixed constant: the interval becomes a per-take choice (profile default, compose override) and the factory/installer fund and arm the module.
+- After every turn the API runs dry (LIVE_TX unset); the deployed addresses live in a scratch env file because `.env` cannot be edited from the agent: the owner adds the five lines from `docs/blockers.md`.
+
+### Next steps
+- In progress: agent harness (date/time in every prompt, fetch_page / web_search / market tools, tool loop, activity steps), streaming compose/clarify/confirm endpoints and `/takes/:id/activity`; background agents on the web rework (/new, /takes, /profile, dark mode, beui.dev components), the morph framework, and per-take check intervals in the contracts + factory funding/arming.
+- After the interval change lands: redeploy both rule factories on testnet and approve the new code hashes on the vault (the deployed ones keep the 900 s constant).
+- Leftover take `0xf433…` is `rejected` in the database but open on the vault with SAUCE (a manual debugging swap); module `0x7Db6…` will stop self-poking once its reserve drops under the gas-limit cost.
