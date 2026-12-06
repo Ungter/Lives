@@ -45,6 +45,8 @@ export interface ArmResult {
   txId?: string;
   /** The second (epoch s) the module has its next poke booked for, after the call. */
   nextPokeAt?: number;
+  /** The module's own check interval (seconds, `pokeInterval()`), when readable. */
+  pokeInterval?: number;
   detail?: string;
 }
 
@@ -117,6 +119,8 @@ interface ModuleState {
   minReserve: bigint;
   /** POKE_GAS_LIMIT at today's gas price (tinybars): what the module must hold for its scheduled poke to run. Unset without getGasPrice. */
   executionReserve?: bigint;
+  /** Seconds between the module's scheduled checks (per take since the interval became a module parameter); unset when unreadable. */
+  pokeInterval?: number;
 }
 
 export function createScheduleKeeper(deps: ScheduleKeeperDeps): ScheduleKeeper {
@@ -140,6 +144,11 @@ export function createScheduleKeeper(deps: ScheduleKeeperDeps): ScheduleKeeper {
       deps.rpc.getBalance({ address: module }),
     ]);
     const state: ModuleState = { nextPokeAt: Number(nextPokeAt), schedule: getAddress(schedule), count: Number(count), minReserve, balanceTinybar: weibarToTinybar(balanceWei, { exact: false }) };
+    try {
+      state.pokeInterval = Number(await read<number | bigint>("pokeInterval"));
+    } catch {
+      // a module built before the interval was a parameter (or a reader that does not know it)
+    }
     if (deps.rpc.getGasPrice) {
       try {
         const [gasLimit, gasPriceWei] = await Promise.all([read<bigint>("POKE_GAS_LIMIT"), deps.rpc.getGasPrice()]);
@@ -249,7 +258,7 @@ export function createScheduleKeeper(deps: ScheduleKeeperDeps): ScheduleKeeper {
   /** Sends `arm()` (never armed) or `poke()` (missed) to the module, then reads the new booking back. */
   async function armModule(row: { takeId: string; address: string }, state: ModuleState, action: "arm" | "poke", live: boolean, base: ArmResult): Promise<ArmResult> {
     const module = getAddress(row.address);
-    const result: ArmResult = { ...base, module, nextPokeAt: state.nextPokeAt };
+    const result: ArmResult = { ...base, module, nextPokeAt: state.nextPokeAt, ...(state.pokeInterval ? { pokeInterval: state.pokeInterval } : {}) };
     const nowSec = Math.floor(clock.now() / 1000);
     if (state.nextPokeAt > nowSec) return { ...result, status: "pending", detail: "a booked second is still ahead" };
     if (state.balanceTinybar < state.minReserve) {
@@ -359,8 +368,9 @@ export function createScheduleKeeper(deps: ScheduleKeeperDeps): ScheduleKeeper {
       }
     }
     if (mirror === "pending" && missed) flag("schedule_not_executed", `schedule ${state.schedule} was due at ${new Date(state.nextPokeAt * 1000).toISOString()} and the mirror node shows it unexecuted`);
-    // testnet: a module holding 4.96 HBAR booked its poke (MIN_RESERVE is 2 HBAR) and HSS ran it at the booked second, but the payer must
-    // cover the whole gas limit up front (4M gas at 181 tinybars = 7.24 HBAR): the scheduled call failed with INSUFFICIENT_PAYER_BALANCE.
+    // testnet: a module holding 4.96 HBAR booked its poke (MIN_RESERVE was 2 HBAR, now 8) and HSS ran it at the booked second, but the payer
+    // must cover the whole gas limit up front (4M gas at 181 tinybars = 7.24 HBAR): the scheduled call failed with INSUFFICIENT_PAYER_BALANCE.
+    // MIN_RESERVE covers that hold at the measured gas price; this check still catches a gas price above it.
     if (state.balanceTinybar >= state.minReserve && state.executionReserve !== undefined && state.balanceTinybar < state.executionReserve) {
       flag("module_underfunded", `the module holds ${state.balanceTinybar} tinybars; its scheduled poke needs ${state.executionReserve} up front (POKE_GAS_LIMIT at today's gas price) or it fails with INSUFFICIENT_PAYER_BALANCE: send HBAR to ${module}`);
     }

@@ -28,6 +28,7 @@ export interface SendResult {
 
 export type NativeAction =
   | { kind: "associate"; accountId: string; tokenIds: string[] }
+  /** `to`: a Hedera ID ("0.0.N") or an EVM address (e.g. a CREATE2 rule module funded with its HBAR reserve). */
   | { kind: "transferHbar"; to: string; tinybars: string }
   | { kind: "transferToken"; to: string; tokenId: string; amount: string }
   | { kind: "submitMessage"; topicId: string; message: string };

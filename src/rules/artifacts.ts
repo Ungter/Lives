@@ -6,6 +6,10 @@
 //   factory code         = artifact RuleModuleFactory deployedBytecode with its `implementation` immutable = the reference module's address
 //   module code hash     = keccak256(module code)   (what `extcodehash` returns on the vault, and `factory.moduleCodehash()`)
 //   module init code     = artifact RuleModule creation bytecode ++ abi.encode(factory)   (the CREATE2 init code)
+//   module address       = CREATE2(factory, salt = keccak256(abi.encode(vault, takeId, nodes, pokeInterval)), keccak256(init code))
+//
+// The per-take check interval (`pokeInterval`) is storage written by `initialize`, never code: it moves the module's address (salt) but
+// neither the module code hash nor the init code hash, so one approval still covers every composition and every interval.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAddress, keccak256, pad, type Address, type Hex } from "viem";

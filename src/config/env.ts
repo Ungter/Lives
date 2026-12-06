@@ -120,6 +120,8 @@ export const EnvSchema = z.object({
     RULE_SCHEDULE_CHECK_SEC: withDefault(z.coerce.number().int().min(1), 120),
     /** A module's booked HSS second counts as missed once this many seconds have passed without a re-arm (S4). */
     RULE_SCHEDULE_GRACE_SEC: withDefault(z.coerce.number().int().min(0), 180),
+    /** Cap (HBAR) on the reserve sent to a new rule module for its scheduled self-checks: up-front gas hold + checks over the take's horizon. */
+    RULE_RESERVE_MAX_HBAR: withDefault(z.coerce.number().positive(), 25),
     /** Deployed RuleModuleFactory (S2): its clones are the vault's approved rule modules. */
     RULE_FACTORY_TESTNET: optional(contractRef),
     RULE_FACTORY_MAINNET: optional(contractRef),

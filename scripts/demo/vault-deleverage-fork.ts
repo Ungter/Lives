@@ -213,8 +213,9 @@ async function main(): Promise<void> {
     const nodes = buildNodes(tree);
     if (validateNodes(nodes).length > 0) throw new Error(`invalid rule: ${validateNodes(nodes).join("; ")}`);
     const nodeArgs = nodes.map(nodeArg);
-    const module = getAddress((await client.readContract({ address: factory, abi: ruleModuleFactoryAbi, functionName: "predict", args: [vault, TAKE, nodeArgs] })) as string);
-    await sendAs(rpc, OPERATOR, { to: factory, data: encodeCreateModule(vault, TAKE, nodes) });
+    const CHECK_INTERVAL_SEC = 3_600; // the module's scheduled self-check interval (part of its identity)
+    const module = getAddress((await client.readContract({ address: factory, abi: ruleModuleFactoryAbi, functionName: "predict", args: [vault, TAKE, nodeArgs, CHECK_INTERVAL_SEC] })) as string);
+    await sendAs(rpc, OPERATOR, { to: factory, data: encodeCreateModule(vault, TAKE, nodes, CHECK_INTERVAL_SEC) });
     await asOperator(encodeRegisterRule(TAKE, module));
     const take = await vc.take(TAKE);
     line(`rule module ${module}: ${describeTree(tree)}`);

@@ -278,6 +278,8 @@ describe.skipIf(!ready)("rule modules on a local chain (real contracts, real enc
       sender,
       from: OPERATOR,
       scheduler: keeper,
+      // the take's check interval (its intake choice): the module books a wake-up every 15 minutes
+      checkIntervalFor: async () => 900,
       compile: { feeds: { "HBAR/USD": { address: world.hbarFeed } } },
       root: ROOT,
     });
@@ -309,7 +311,8 @@ describe.skipIf(!ready)("rule modules on a local chain (real contracts, real enc
     expect(Number(await client.readContract({ address: module, abi: ruleModuleAbi, functionName: "nextPokeAt" }))).toBe(Number(expirySecond));
     expect(hcs.ofType("SCHEDULE_ARMED")).toHaveLength(1);
 
-    // the wake-up arrives: the scheduled poke finds nothing crossed and books the next one by itself
+    // the wake-up arrives (the take's check interval, 900 s): the scheduled poke finds nothing crossed and books the next one by itself
+    expect(Number(await client.readContract({ address: module, abi: ruleModuleAbi, functionName: "pokeInterval" }))).toBe(900);
     await advance(901);
     clock.set(await chainNow());
     await tx(world.hbarFeed, encodeFunctionData({ abi: hbarFeedAbi, functionName: "push", args: [10_000_000n] }));

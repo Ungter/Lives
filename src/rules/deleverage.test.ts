@@ -158,8 +158,8 @@ function fakeChain(overrides: Partial<Chain> = {}) {
         if (target === factory.toLowerCase()) {
           if (request.functionName === "moduleCodehash") return hash;
           if (request.functionName === "predict") {
-            const [vault, takeId, nodes] = request.args as [Address, Hex, never];
-            return predictModuleAddress({ factory, initCodeHash: INIT_HASH, vault, takeId, nodes });
+            const [vault, takeId, nodes, pokeInterval] = request.args as unknown as [Address, Hex, never, number];
+            return predictModuleAddress({ factory, initCodeHash: INIT_HASH, vault, takeId, nodes, pokeInterval });
           }
         }
       }
@@ -196,10 +196,10 @@ function fakeChain(overrides: Partial<Chain> = {}) {
       const base = { txId: o.transactionId, balanceChanges: [] };
       const target = tx.target.toLowerCase();
       if (target === FACTORY.toLowerCase() || target === DFACTORY.toLowerCase()) {
-        const [vault, takeId, nodes] = decodeFunctionData({ abi: ruleModuleFactoryAbi, data: tx.calldata as Hex }).args as [Address, Hex, never];
+        const [vault, takeId, nodes, pokeInterval] = decodeFunctionData({ abi: ruleModuleFactoryAbi, data: tx.calldata as Hex }).args as unknown as [Address, Hex, never, number];
         const factory = target === FACTORY.toLowerCase() ? FACTORY : DFACTORY;
-        params.hash = ruleParamsHash(vault, takeId, nodes);
-        const module = predictModuleAddress({ factory, initCodeHash: INIT_HASH, vault, takeId, nodes }).toLowerCase();
+        params.hash = ruleParamsHash(vault, takeId, nodes, pokeInterval);
+        const module = predictModuleAddress({ factory, initCodeHash: INIT_HASH, vault, takeId, nodes, pokeInterval }).toLowerCase();
         chain.code.add(module);
         hashOf.set(module, factory === DFACTORY ? DELEVERAGE_CODEHASH : PLAIN_CODEHASH);
       } else if (target === VAULT.toLowerCase()) {
@@ -221,8 +221,9 @@ function fakeChain(overrides: Partial<Chain> = {}) {
       }
       return { ...base, success: true, status: "SUCCESS" };
     },
-    async sendNative() {
-      throw new Error("not used");
+    async sendNative(_action, o): Promise<SendResult> {
+      // the module's HBAR reserve (operator -> module)
+      return { txId: o.transactionId, success: true, status: "SUCCESS", balanceChanges: [] };
     },
     async lookup() {
       return undefined;
@@ -275,6 +276,7 @@ describe("RuleService.install: the deleverage variant", () => {
       ["createModule", "simulated"],
       ["setDeleverageRoute", "simulated"],
       ["registerRule", "simulated"],
+      ["fundReserve", "simulated"],
       ["armSchedule", "simulated"],
     ]);
     expect(r.steps[0]!.tx.target).toBe(DFACTORY);
@@ -286,7 +288,7 @@ describe("RuleService.install: the deleverage variant", () => {
     const t = setup({ live: true });
     const r = await t.service.install(TAKE);
     expect(r.status).toBe("installed");
-    expect(t.chain.sent.map((s) => s.target)).toEqual([DFACTORY, VAULT, VAULT]);
+    expect(t.chain.sent.map((s) => s.target)).toEqual([DFACTORY, VAULT, VAULT, r.module]); // + arm() after the reserve transfer
     expect(decodeFunctionData({ abi: takeVaultAbi, data: t.chain.sent[1]!.calldata as Hex })).toMatchObject({ functionName: "setDeleverageRoute", args: [TAKE, ROUTE] });
     expect(decodeFunctionData({ abi: takeVaultAbi, data: t.chain.sent[2]!.calldata as Hex }).functionName).toBe("registerRule");
     expect(t.chain.route).toEqual(ROUTE);
@@ -299,14 +301,14 @@ describe("RuleService.install: the deleverage variant", () => {
     const r = await t.service.install(TAKE);
     expect(r.status).toBe("installed");
     expect(r.steps.map((s) => s.status).slice(0, 3)).toEqual(["settled", "skipped", "settled"]);
-    expect(t.chain.sent.map((s) => s.target)).toEqual([DFACTORY, VAULT]);
+    expect(t.chain.sent.map((s) => s.target)).toEqual([DFACTORY, VAULT, r.module]);
   });
 
   it("a take that does not qualify, or has no health-factor rule on-chain, keeps the plain exit module", async () => {
     const none = await setup({ deleverage: { intent: async () => undefined } }).service.install(TAKE);
     expect(none.variant).toBe("exit");
     expect(none.route).toBeUndefined();
-    expect(none.steps.map((s) => s.name)).toEqual(["createModule", "registerRule", "armSchedule"]);
+    expect(none.steps.map((s) => s.name)).toEqual(["createModule", "registerRule", "fundReserve", "armSchedule"]);
     expect(none.steps[0]!.tx.target).toBe(FACTORY);
     const noHealth = await setup({ conditions: [TIME] }).service.install(TAKE);
     expect(noHealth.variant).toBe("exit");

@@ -5,6 +5,7 @@ import { createLogger } from "../lib/log.js";
 import { getProfile } from "../memory/index.js";
 import { deleverageFactoryFromEnv } from "../rules/config.js";
 import { createDeleverageConfig } from "../rules/deleverage.js";
+import { checkIntervalResolver, horizonDaysResolver } from "../rules/interval.js";
 import { getMirrorSchedule } from "../lib/mirror.js";
 import { createScheduleKeeper, type ScheduleKeeper } from "../rules/schedule.js";
 import { createRuleService, type RuleService } from "../rules/service.js";
@@ -42,17 +43,19 @@ export function buildRules(rt: Runtime, overrides: { store?: RuleStore } = {}): 
   });
   // S7: with a DeleverageRuleModuleFactory and a flash client (testnet Bonzo), a take with a Bonzo leg at risk dial 3 gets the deleverage variant.
   const deleverageFactory = deleverageFactoryFromEnv(rt.env, rt.network);
-  const repo = deleverageFactory && rt.flashDeps ? createPgTakeRepo(rt.db) : undefined;
+  const repo = createPgTakeRepo(rt.db);
+  const loadTake = (takeId: string) => repo.getTake(takeId);
+  const profileFor = (userId: string) => (userId === rt.userId ? rt.getProfile() : getProfile(rt.db, userId));
   const deleverage =
-    deleverageFactory && rt.flashDeps && repo
+    deleverageFactory && rt.flashDeps
       ? createDeleverageConfig({
           factory: deleverageFactory,
           vault: rt.vault.address,
           flash: rt.flashDeps,
           targetHealthFactor: rt.env.DELEVERAGE_TARGET_HF,
           slippageBps: rt.env.DELEVERAGE_SLIPPAGE_BPS,
-          loadTake: (takeId) => repo.getTake(takeId),
-          profileFor: (userId) => (userId === rt.userId ? rt.getProfile() : getProfile(rt.db, userId)),
+          loadTake,
+          profileFor,
         })
       : undefined;
   const service = createRuleService({
@@ -68,6 +71,10 @@ export function buildRules(rt: Runtime, overrides: { store?: RuleStore } = {}): 
     mirror: rt.mirror,
     policy: rt.policy,
     logger,
+    // the module's check interval: the take's intake choice, else the profile's, else 3600 s; the reserve covers the thesis horizon
+    checkIntervalFor: checkIntervalResolver({ loadTake, profileFor }),
+    horizonDaysFor: horizonDaysResolver(loadTake),
+    ...(rt.ruleModules ? { knownModules: rt.ruleModules } : {}),
     ...(rt.sender ? { sender: rt.sender } : {}),
     ...(rt.account ? { from: rt.account } : {}),
   });

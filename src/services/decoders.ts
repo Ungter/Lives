@@ -107,6 +107,14 @@ const ADAPTER_CALL_ABI = [...saucerSwapV1AdapterAbi, ...staderAdapterAbi, ...bon
 export function createRuleModuleDecoder(modules: ReadonlySet<string>): CalldataDecoder {
   return (target, calldata) => {
     if (!modules.has(target.toLowerCase())) return undefined;
+    // A plain HBAR transfer to the module (empty calldata): the reserve its scheduled checks are paid from. It can leave the module only
+    // through the network's schedule fees and `reclaim()` back to the vault; the engine prices the value as HBAR and applies the caps.
+    if (calldata === "0x") {
+      const fund = base("fundReserve", "0x" as Hex);
+      fund.usesNativeValue = true;
+      fund.targetVerified = true;
+      return fund;
+    }
     let decoded: { functionName: string };
     try {
       decoded = decodeFunctionData({ abi: ruleModuleAbi, data: calldata }) as typeof decoded;

@@ -109,7 +109,8 @@ export function createForkSender(options: ForkSenderOptions): ForkSender {
           // The HTS emulation does not enforce associations; record success so callers proceed as on testnet with auto-association.
           return { txId: o.transactionId, success: true, status: "SUCCESS", balanceChanges: [] };
         case "transferHbar":
-          return send(o.transactionId, { to: hederaIdToEvmAddress(action.to) as Address, value: BigInt(action.tinybars) });
+          // `to` is a Hedera ID or (a rule module funded by the installer) an EVM address
+          return send(o.transactionId, { to: toEvmAddress(action.to) as Address, value: BigInt(action.tinybars) });
         case "transferToken":
           return send(o.transactionId, {
             to: hederaIdToEvmAddress(action.tokenId) as Address,

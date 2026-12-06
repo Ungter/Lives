@@ -1,11 +1,11 @@
 import { decodeFunctionData, getAddress, keccak256, type Address, type Hex } from "viem";
 import { describe, expect, it, vi } from "vitest";
 import { parseEnv } from "../config/env.js";
-import type { SendResult, TxSender } from "../executor/types.js";
+import type { NativeAction, SendResult, TxSender } from "../executor/types.js";
 import { createManualClock } from "../lib/clock.js";
 import { createPolicyEngine } from "../policy/index.js";
 import { fakePrices, fixtureCatalog, testProfile } from "../policy/fixtures.js";
-import { createTakeVaultDecoder } from "../services/decoders.js";
+import { createRuleModuleDecoder, createTakeVaultDecoder } from "../services/decoders.js";
 import type { ExecutorPort } from "../shared/ports.js";
 import type { ExecutionReport, KillCondition, Plan, TxRequest } from "../shared/schemas.js";
 import { takeVaultAbi } from "../vault/abis.js";
@@ -50,6 +50,9 @@ function fakeChain(options: { state?: VaultState; entryComplete?: boolean; appro
     failNext: undefined as undefined | "revert" | "throw",
     /** takeInfo reads that still miss a settled registerRule (the mirror node trails consensus). */
     lag: 0,
+    /** Native transfers (the module's HBAR reserve). */
+    native: [] as NativeAction[],
+    createdInterval: undefined as number | undefined,
   };
   const rpc = {
     async getCode({ address }: { address: Address }) {
@@ -74,8 +77,8 @@ function fakeChain(options: { state?: VaultState; entryComplete?: boolean; appro
       if (target === FACTORY.toLowerCase()) {
         if (request.functionName === "moduleCodehash") return MODULE_CODEHASH;
         if (request.functionName === "predict") {
-          const [vault, takeId, nodes] = request.args as [Address, Hex, never];
-          return predictModuleAddress({ factory: FACTORY, initCodeHash: INIT_HASH, vault, takeId, nodes });
+          const [vault, takeId, nodes, pokeInterval] = request.args as unknown as [Address, Hex, never, number];
+          return predictModuleAddress({ factory: FACTORY, initCodeHash: INIT_HASH, vault, takeId, nodes, pokeInterval });
         }
       }
       if (request.functionName === "decimals") return 8;
@@ -114,9 +117,10 @@ function fakeChain(options: { state?: VaultState; entryComplete?: boolean; appro
       if (tx.target.toLowerCase() === FACTORY.toLowerCase()) {
         const decoded = decodeFunctionData({ abi: ruleModuleFactoryAbi, data: tx.calldata as Hex });
         expect(decoded.functionName).toBe("create");
-        const [vault, takeId, nodes] = decoded.args as [Address, Hex, never];
-        const module = predictModuleAddress({ factory: FACTORY, initCodeHash: INIT_HASH, vault, takeId, nodes });
-        lastParams.hash = ruleParamsHash(vault, takeId, nodes);
+        const [vault, takeId, nodes, pokeInterval] = decoded.args as unknown as [Address, Hex, never, number];
+        const module = predictModuleAddress({ factory: FACTORY, initCodeHash: INIT_HASH, vault, takeId, nodes, pokeInterval });
+        lastParams.hash = ruleParamsHash(vault, takeId, nodes, pokeInterval);
+        chain.createdInterval = pokeInterval;
         chain.code.add(module.toLowerCase());
       } else if (tx.target.toLowerCase() === VAULT.toLowerCase()) {
         const decoded = decodeFunctionData({ abi: takeVaultAbi, data: tx.calldata as Hex });
@@ -130,8 +134,9 @@ function fakeChain(options: { state?: VaultState; entryComplete?: boolean; appro
       }
       return { ...base, success: true, status: "SUCCESS" };
     },
-    async sendNative() {
-      throw new Error("not used");
+    async sendNative(action, o): Promise<SendResult> {
+      chain.native.push(action);
+        return { txId: o.transactionId, success: true, status: "SUCCESS", balanceChanges: [] };
     },
     async lookup() {
       return undefined;
@@ -140,8 +145,9 @@ function fakeChain(options: { state?: VaultState; entryComplete?: boolean; appro
   return { chain, rpc, sender };
 }
 
-function setup(options: { live?: boolean; chain?: Parameters<typeof fakeChain>[0]; conditions?: KillCondition[]; policy?: boolean; allowFactory?: boolean; mirror?: RuleServiceDeps["mirror"] } = {}) {
+function setup(options: { live?: boolean; chain?: Parameters<typeof fakeChain>[0]; conditions?: KillCondition[]; policy?: boolean; allowFactory?: boolean; mirror?: RuleServiceDeps["mirror"]; checkIntervalFor?: RuleServiceDeps["checkIntervalFor"]; horizonDaysFor?: RuleServiceDeps["horizonDaysFor"] } = {}) {
   const fake = fakeChain(options.chain);
+  const knownModules = new Set<string>();
   const store = createMemoryRuleStore({ [TAKE]: options.conditions ?? [CROSS, EVIDENCE, TIME] });
   const env = parseEnv({ LIVE_TX: options.live ? "1" : "0", BONZO_LENDING_POOL_TESTNET: POOL });
   const clock = createManualClock(1_800_000_000_000);
@@ -155,7 +161,7 @@ function setup(options: { live?: boolean; chain?: Parameters<typeof fakeChain>[0
           catalog: fixtureCatalog("testnet"),
           clock,
           allowedContracts: options.allowFactory === false ? [VAULT] : [VAULT, FACTORY],
-          decoders: [createTakeVaultDecoder(VAULT), createRuleFactoryDecoder(FACTORY)],
+          decoders: [createTakeVaultDecoder(VAULT), createRuleFactoryDecoder(FACTORY), createRuleModuleDecoder(knownModules)],
         });
   const service = createRuleService({
     env,
@@ -170,8 +176,12 @@ function setup(options: { live?: boolean; chain?: Parameters<typeof fakeChain>[0
     ...(options.mirror ? { mirror: options.mirror } : {}),
     root: process.cwd(),
     readRetry: { delayMs: 0 },
+    knownModules,
+    clock,
+    ...(options.checkIntervalFor ? { checkIntervalFor: options.checkIntervalFor } : {}),
+    ...(options.horizonDaysFor ? { horizonDaysFor: options.horizonDaysFor } : {}),
   });
-  return { ...fake, store, service, env };
+  return { ...fake, store, service, env, knownModules };
 }
 
 describe("RuleService.install", () => {
@@ -193,8 +203,13 @@ describe("RuleService.install", () => {
     expect(r.steps.map((s) => [s.name, s.status])).toEqual([
       ["createModule", "simulated"],
       ["registerRule", "simulated"],
+      ["fundReserve", "simulated"],
       ["armSchedule", "simulated"],
     ]);
+    // the reserve is planned (and policy-checked) but not sent
+    expect(r.checkIntervalSec).toBe(3600);
+    expect(r.reserve).toMatchObject({ gasPriceSource: "fallback", hbarPerCheck: 2.6 });
+    expect(t.chain.native).toEqual([]);
     expect(r.onchain.map((s) => s.kind)).toEqual(["priceCross", "timeAfter"]);
     expect(r.offchain).toEqual([EVIDENCE]);
     expect(r.module).toMatch(/^0x[0-9a-fA-F]{40}$/);
@@ -221,10 +236,18 @@ describe("RuleService.install", () => {
     const r = await t.service.install(TAKE);
     expect(r.status).toBe("installed");
     expect(r.dryRun).toBe(false);
-    expect(t.chain.sent.map((s) => s.tx.target)).toEqual([FACTORY, VAULT]);
+    expect(t.chain.sent.map((s) => s.tx.target)).toEqual([FACTORY, VAULT, r.module]);
     expect(decodeFunctionData({ abi: ruleModuleFactoryAbi, data: t.chain.sent[0]!.tx.calldata as Hex }).functionName).toBe("create");
     expect(decodeFunctionData({ abi: takeVaultAbi, data: t.chain.sent[1]!.tx.calldata as Hex })).toMatchObject({ functionName: "registerRule", args: [TAKE, r.module] });
-    expect(r.steps.map((s) => s.status)).toEqual(["settled", "settled", "skipped"]); // no scheduler wired: the keeper books the first wake-up
+    // no scheduler wired: the installer funds the reserve from the operator and calls arm() itself
+    expect(r.steps.map((s) => [s.name, s.status])).toEqual([
+      ["createModule", "settled"],
+      ["registerRule", "settled"],
+      ["fundReserve", "settled"],
+      ["armSchedule", "settled"],
+    ]);
+    expect(t.chain.native).toEqual([{ kind: "transferHbar", to: r.module, tinybars: r.reserve!.sendTinybar }]);
+    expect(decodeFunctionData({ abi: ruleModuleAbi, data: t.chain.sent[2]!.tx.calldata as Hex }).functionName).toBe("arm");
     expect(t.chain.rule).toBe(r.module);
 
     const row = await t.store.moduleOf(TAKE);
@@ -276,9 +299,48 @@ describe("RuleService.install", () => {
     t.chain.approved.add(MODULE_CODEHASH.toLowerCase());
     const second = await t.service.install(TAKE);
     expect(second.status).toBe("installed");
-    expect(second.steps.map((s) => s.status)).toEqual(["skipped", "settled", "skipped"]);
-    expect(t.chain.sent.map((s) => s.tx.target)).toEqual([FACTORY, VAULT]);
+    expect(second.steps.map((s) => s.status)).toEqual(["skipped", "settled", "settled", "settled"]);
+    expect(t.chain.sent.map((s) => s.tx.target)).toEqual([FACTORY, VAULT, second.module]);
   });
+
+  it("the module gets the take's check interval: it is in the create call, the params hash and the address", async () => {
+    const a = setup({ live: true, checkIntervalFor: async () => 6 * 3600 });
+    const ra = await a.service.install(TAKE);
+    expect(ra.status).toBe("installed");
+    expect(ra.checkIntervalSec).toBe(6 * 3600);
+    expect(a.chain.createdInterval).toBe(6 * 3600);
+    const b = setup({ live: false, checkIntervalFor: async () => 900 });
+    const rb = await b.service.install(TAKE);
+    expect(rb.checkIntervalSec).toBe(900);
+    expect(rb.module).not.toBe(ra.module);
+    expect(rb.paramsHash).not.toBe(ra.paramsHash);
+    // the take's interval decides how many checks the reserve pays for (more checks, more HBAR, up to RULE_RESERVE_MAX_HBAR)
+    expect(rb.reserve!.checks).toBeGreaterThan(ra.reserve!.checks);
+  });
+
+  it("an interval outside the contract's bounds fails the install before anything is sent", async () => {
+    const t = setup({ live: true, checkIntervalFor: async () => 60 });
+    const r = await t.service.install(TAKE);
+    expect(r.status).toBe("failed");
+    expect(r.error).toContain("check interval 60s");
+    expect(t.chain.sent).toEqual([]);
+  });
+
+  it("an unreadable interval falls back to 3600 s", async () => {
+    const t = setup({ live: false, checkIntervalFor: async () => Promise.reject(new Error("db down")) });
+    expect((await t.service.install(TAKE)).checkIntervalSec).toBe(3600);
+  });
+
+  it("the reserve covers the checks until the take's timeAfter deadline, capped by RULE_RESERVE_MAX_HBAR", async () => {
+    // TIME fires at 1_900_000_000, now is 1_800_000_000: 100M s of hourly checks is far beyond the 25 HBAR cap
+    const t = setup({ live: false });
+    const r = await t.service.install(TAKE);
+    expect(r.reserve).toMatchObject({ capped: true, horizonSec: 100_000_000, upfrontHbar: 7.24, checksToFund: 6, reserveHbar: 22.84 });
+    // a near deadline needs fewer checks than the cap allows
+    const near = setup({ live: false, conditions: [CROSS, { kind: "timeAfter", unix: 1_800_000_000 + 3 * 3600 }] });
+    expect((await near.service.install(TAKE)).reserve).toMatchObject({ capped: false, checks: 3, checksToFund: 3, reserveHbar: 15.04 });
+  });
+
 
   it("live needs the take open on the vault; an exited take has nothing to protect", async () => {
     const none = setup({ live: true, chain: { state: "none" } });

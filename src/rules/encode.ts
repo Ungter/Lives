@@ -12,22 +12,33 @@ import {
   type Hex,
 } from "viem";
 import { ruleModuleAbi, ruleModuleFactoryAbi } from "./abis.js";
+
+/** A module's self-check interval in seconds, checked against RuleSchedule's MIN_POKE_INTERVAL..MAX_POKE_INTERVAL (the factory reverts outside). */
+export function checkPokeInterval(seconds: number): number {
+  if (!Number.isInteger(seconds) || seconds < CHECK_INTERVAL_MIN_SEC || seconds > CHECK_INTERVAL_MAX_SEC) {
+    throw new RangeError(`check interval ${seconds}s outside ${CHECK_INTERVAL_MIN_SEC}..${CHECK_INTERVAL_MAX_SEC} s`);
+  }
+  return seconds;
+}
+
 import type { RuleNode } from "./spec.js";
+import { CHECK_INTERVAL_MAX_SEC, CHECK_INTERVAL_MIN_SEC } from "../shared/schemas.js";
 
 export { encodeRegisterRule } from "../vault/encode.js";
 
 export const nodeArg = (n: RuleNode) => ({ ...n, source: getAddress(n.source), secondary: getAddress(n.secondary) });
 
-export const encodeCreateModule = (vault: Address, takeId: Hex, nodes: readonly RuleNode[]): Hex =>
-  encodeFunctionData({ abi: ruleModuleFactoryAbi, functionName: "create", args: [getAddress(vault), takeId, nodes.map(nodeArg)] });
+/** `factory.create(vault, takeId, nodes, pokeInterval)`: the module checks itself every `pokeInterval` seconds (part of its identity). */
+export const encodeCreateModule = (vault: Address, takeId: Hex, nodes: readonly RuleNode[], pokeInterval: number): Hex =>
+  encodeFunctionData({ abi: ruleModuleFactoryAbi, functionName: "create", args: [getAddress(vault), takeId, nodes.map(nodeArg), checkPokeInterval(pokeInterval)] });
 
-export const encodeInitialize = (vault: Address, takeId: Hex, nodes: readonly RuleNode[]): Hex =>
-  encodeFunctionData({ abi: ruleModuleAbi, functionName: "initialize", args: [getAddress(vault), takeId, nodes.map(nodeArg)] });
+export const encodeInitialize = (vault: Address, takeId: Hex, nodes: readonly RuleNode[], pokeInterval: number): Hex =>
+  encodeFunctionData({ abi: ruleModuleAbi, functionName: "initialize", args: [getAddress(vault), takeId, nodes.map(nodeArg), checkPokeInterval(pokeInterval)] });
 
 export const encodePoke = (): Hex => encodeFunctionData({ abi: ruleModuleAbi, functionName: "poke" });
 
-/** `keccak256(abi.encode(vault, takeId, nodes))`: the on-chain `paramsHash` and the CREATE2 salt. */
-export function ruleParamsHash(vault: Address, takeId: Hex, nodes: readonly RuleNode[]): Hex {
+/** `keccak256(abi.encode(vault, takeId, nodes, pokeInterval))`: the on-chain `paramsHash` and the CREATE2 salt. */
+export function ruleParamsHash(vault: Address, takeId: Hex, nodes: readonly RuleNode[], pokeInterval: number): Hex {
   return keccak256(
     encodeAbiParameters(
       [
@@ -48,8 +59,9 @@ export function ruleParamsHash(vault: Address, takeId: Hex, nodes: readonly Rule
             { name: "level", type: "uint256" },
           ],
         },
+        { type: "uint32" },
       ],
-      [getAddress(vault), takeId, nodes.map(nodeArg)],
+      [getAddress(vault), takeId, nodes.map(nodeArg), checkPokeInterval(pokeInterval)],
     ),
   );
 }
@@ -74,13 +86,15 @@ export interface PredictInput {
   vault: Address;
   takeId: Hex;
   nodes: readonly RuleNode[];
+  /** Seconds between the module's self-checks (CHECK_INTERVAL_MIN_SEC..CHECK_INTERVAL_MAX_SEC); part of the salt. */
+  pokeInterval: number;
 }
 
-/** Where `factory.create(vault, takeId, nodes)` deploys the module (CREATE2, salt = paramsHash). */
+/** Where `factory.create(vault, takeId, nodes, pokeInterval)` deploys the module (CREATE2, salt = paramsHash). */
 export function predictModuleAddress(input: PredictInput): Address {
   return getCreate2Address({
     from: getAddress(input.factory),
-    salt: ruleParamsHash(input.vault, input.takeId, input.nodes),
+    salt: ruleParamsHash(input.vault, input.takeId, input.nodes, input.pokeInterval),
     bytecodeHash: input.initCodeHash,
   });
 }

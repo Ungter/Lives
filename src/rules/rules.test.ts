@@ -123,7 +123,8 @@ describe("ABI matches the contracts", () => {
   });
 
   it("the factory create selector is the one forge reports", () => {
-    expect(toFunctionSelector(ruleModuleFactoryAbi.find((i) => i.type === "function" && i.name === "create")!)).toBe("0x0ea88567");
+    // create(address,bytes32,(uint8,uint8,uint8,uint8,uint16,uint32,uint16,address,address,uint256)[],uint32)
+    expect(toFunctionSelector(ruleModuleFactoryAbi.find((i) => i.type === "function" && i.name === "create")!)).toBe("0x4bd418f1");
   });
 });
 
@@ -137,8 +138,9 @@ describe("golden vectors shared with contracts/test/RuleModule.t.sol", () => {
     ],
   };
 
-  it("paramsHash equals RuleModuleFactory.paramsHashOf", () => {
-    expect(ruleParamsHash(addr(0xa11ce), `0x${"00".repeat(31)}01`, buildNodes(tree))).toBe("0x5a92078775e5b297533dd17e723f91e63cf265522297371319787a7942b89829");
+  it("paramsHash equals RuleModuleFactory.paramsHashOf (the check interval is part of it)", () => {
+    expect(ruleParamsHash(addr(0xa11ce), `0x${"00".repeat(31)}01`, buildNodes(tree), 3600)).toBe("0xd9d722daee0a9b2fc2347089d7bd8ba2749e8265e2c1d5fed9ab094d2ed2d3b9");
+    expect(ruleParamsHash(addr(0xa11ce), `0x${"00".repeat(31)}01`, buildNodes(tree), 900)).not.toBe("0xd9d722daee0a9b2fc2347089d7bd8ba2749e8265e2c1d5fed9ab094d2ed2d3b9");
   });
 
   it("the module init code is the creation bytecode plus the ABI-encoded factory (no proxy)", () => {
@@ -150,12 +152,15 @@ describe("encoders", () => {
   const nodes = buildNodes({ kind: "anyOf", children: [{ kind: "timeAfter", unix: 1_800_000_000 }, { kind: "drawdownBelow", bps: 500 }] });
 
   it("create / initialize / poke round-trip through the ABI", () => {
-    const create = decodeFunctionData({ abi: ruleModuleFactoryAbi, data: encodeCreateModule(VAULT, TAKE, nodes) });
+    const create = decodeFunctionData({ abi: ruleModuleFactoryAbi, data: encodeCreateModule(VAULT, TAKE, nodes, 900) });
     expect(create.functionName).toBe("create");
     expect(create.args?.[0]).toBe(VAULT);
     expect(create.args?.[1]).toBe(TAKE);
     expect((create.args?.[2] as RuleNode[]).map((n) => ({ ...n }))).toEqual(nodes.map((n) => ({ ...n, source: getAddress(n.source), secondary: getAddress(n.secondary) })));
-    expect(decodeFunctionData({ abi: ruleModuleAbi, data: encodeInitialize(VAULT, TAKE, nodes) }).functionName).toBe("initialize");
+    expect(create.args?.[3]).toBe(900);
+    const init = decodeFunctionData({ abi: ruleModuleAbi, data: encodeInitialize(VAULT, TAKE, nodes, 86_400) });
+    expect(init.functionName).toBe("initialize");
+    expect(init.args?.[3]).toBe(86_400);
     expect(decodeFunctionData({ abi: ruleModuleAbi, data: encodePoke() }).functionName).toBe("poke");
   });
 
@@ -167,12 +172,13 @@ describe("encoders", () => {
   it("the predicted address follows CREATE2 over the module init code and the params hash", () => {
     const factory = addr(0xfac70);
     const initCodeHash = keccak256("0x6080");
-    const a = predictModuleAddress({ factory, initCodeHash, vault: VAULT, takeId: TAKE, nodes });
-    const b = predictModuleAddress({ factory, initCodeHash, vault: VAULT, takeId: TAKE, nodes: [...nodes].reverse() });
-    const c = predictModuleAddress({ factory, initCodeHash, vault: VAULT, takeId: `0x${"00".repeat(31)}02`, nodes });
-    const d = predictModuleAddress({ factory, initCodeHash: keccak256("0x6081"), vault: VAULT, takeId: TAKE, nodes });
-    expect(new Set([a, b, c, d]).size).toBe(4);
-    expect(predictModuleAddress({ factory, initCodeHash, vault: VAULT, takeId: TAKE, nodes })).toBe(a);
+    const a = predictModuleAddress({ factory, initCodeHash, vault: VAULT, takeId: TAKE, nodes, pokeInterval: 3600 });
+    const b = predictModuleAddress({ factory, initCodeHash, vault: VAULT, takeId: TAKE, nodes: [...nodes].reverse(), pokeInterval: 3600 });
+    const c = predictModuleAddress({ factory, initCodeHash, vault: VAULT, takeId: `0x${"00".repeat(31)}02`, nodes, pokeInterval: 3600 });
+    const d = predictModuleAddress({ factory, initCodeHash: keccak256("0x6081"), vault: VAULT, takeId: TAKE, nodes, pokeInterval: 3600 });
+    const e = predictModuleAddress({ factory, initCodeHash, vault: VAULT, takeId: TAKE, nodes, pokeInterval: 900 });
+    expect(new Set([a, b, c, d, e]).size).toBe(5);
+    expect(predictModuleAddress({ factory, initCodeHash, vault: VAULT, takeId: TAKE, nodes, pokeInterval: 3600 })).toBe(a);
     expect(predictImplementationAddress(factory)).toMatch(/^0x[0-9a-fA-F]{40}$/);
   });
 
@@ -183,7 +189,16 @@ describe("encoders", () => {
   });
 
   it("rejects a malformed address instead of encoding it", () => {
-    expect(() => encodeCreateModule("0x1234" as Address, TAKE, nodes)).toThrow();
+    expect(() => encodeCreateModule("0x1234" as Address, TAKE, nodes, 3600)).toThrow();
+  });
+
+  it("rejects a check interval outside the contract's bounds instead of encoding it", () => {
+    for (const bad of [0, 299, 2_592_001, 600.5]) {
+      expect(() => encodeCreateModule(VAULT, TAKE, nodes, bad)).toThrow(RangeError);
+      expect(() => ruleParamsHash(VAULT, TAKE, nodes, bad)).toThrow(RangeError);
+    }
+    expect(() => encodeCreateModule(VAULT, TAKE, nodes, 300)).not.toThrow();
+    expect(() => encodeCreateModule(VAULT, TAKE, nodes, 2_592_000)).not.toThrow();
   });
 });
 
@@ -258,7 +273,7 @@ describe("rule trees", () => {
         // decode(build(t)) rebuilds the same nodes
         expect(buildNodes(decodeNodes(nodes))).toEqual(nodes);
         // and the encoding is deterministic
-        expect(ruleParamsHash(VAULT, TAKE, nodes)).toBe(ruleParamsHash(VAULT, TAKE, buildNodes(tree)));
+        expect(ruleParamsHash(VAULT, TAKE, nodes, 3600)).toBe(ruleParamsHash(VAULT, TAKE, buildNodes(tree), 3600));
         expect(describeTree(tree).length).toBeGreaterThan(0);
       }),
       { numRuns: 300 },
@@ -447,8 +462,8 @@ describe("policy decoders", () => {
   const decode = createRuleFactoryDecoder(FACTORY);
 
   it("decodes create for the factory only", () => {
-    expect(decode(FACTORY, encodeCreateModule(VAULT, TAKE, nodes))).toMatchObject({ functionName: "create", tokens: [], amountsIn: [], recipients: [], contracts: [] });
-    expect(decode(addr(0x99), encodeCreateModule(VAULT, TAKE, nodes))).toBeUndefined();
+    expect(decode(FACTORY, encodeCreateModule(VAULT, TAKE, nodes, 3600))).toMatchObject({ functionName: "create", tokens: [], amountsIn: [], recipients: [], contracts: [] });
+    expect(decode(addr(0x99), encodeCreateModule(VAULT, TAKE, nodes, 3600))).toBeUndefined();
     expect(decode(FACTORY, encodePoke())).toBeUndefined();
   });
 
@@ -472,12 +487,12 @@ describe("policy decoders", () => {
     it("lets the agent create a module and register it (a new clone address is not allowlisted)", async () => {
       const e = engine([VAULT, FACTORY]);
       const module = addr(0xc10e);
-      expect((await e.evaluate("postCore", ctx({ target: FACTORY, calldata: encodeCreateModule(VAULT, TAKE, nodes) }))).outcome).toBe("allow");
+      expect((await e.evaluate("postCore", ctx({ target: FACTORY, calldata: encodeCreateModule(VAULT, TAKE, nodes, 3600) }))).outcome).toBe("allow");
       expect((await e.evaluate("postCore", ctx({ target: VAULT, calldata: encodeRegisterRule(TAKE, module) }, { action: "registerRule" }))).outcome).toBe("allow");
     });
 
     it("denies a factory that is not on the contract allowlist, and still asks approval for owner-only vault calls", async () => {
-      const denied = await engine([VAULT]).evaluate("postCore", ctx({ target: FACTORY, calldata: encodeCreateModule(VAULT, TAKE, nodes) }));
+      const denied = await engine([VAULT]).evaluate("postCore", ctx({ target: FACTORY, calldata: encodeCreateModule(VAULT, TAKE, nodes, 3600) }));
       expect(denied.reasons.map((r) => r.rule)).toContain("contract_not_allowed");
       const admin = await engine([VAULT, FACTORY]).evaluate("postCore", ctx({ target: VAULT, calldata: encodeWithdraw(addr(1), 1n) }, { action: "withdraw" }));
       expect(admin.outcome).toBe("needs_approval");
