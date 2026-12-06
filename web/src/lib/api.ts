@@ -1,5 +1,6 @@
 // Typed client for the Living Takes API (src/api). Types mirror src/shared/schemas.ts and src/api/service.ts.
 import type { Morph } from "./morph";
+import { authHeaders } from "./owner-key";
 
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8787").replace(/\/+$/, "");
 
@@ -354,7 +355,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   try {
     res = await fetch(`${API_URL}${path}`, {
       ...init,
-      headers: { ...(init.body ? { "content-type": "application/json" } : {}), ...init.headers },
+      headers: { ...(init.body ? { "content-type": "application/json" } : {}), ...authHeaders(), ...init.headers },
       cache: "no-store",
     });
   } catch {
@@ -384,7 +385,7 @@ async function stream<T>(path: string, body: unknown, handlers: StreamHandlers =
   try {
     res = await fetch(`${API_URL}${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json", accept: "text/event-stream" },
+      headers: { "content-type": "application/json", accept: "text/event-stream", ...authHeaders() },
       body: JSON.stringify(body ?? {}),
       cache: "no-store",
       signal: handlers.signal,

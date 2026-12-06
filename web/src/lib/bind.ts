@@ -1,6 +1,7 @@
 // Handle binding (src/xbot/routes.ts): link an X account and a Hedera wallet so mentions of the bot can trade for this user.
 // Plain fetch on purpose: there is no demo fallback here, binding needs the real API.
 import { API_URL, ApiClientError } from "./api";
+import { authHeaders } from "./owner-key";
 
 export interface BindStatus {
   userId: string;
@@ -23,7 +24,7 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
   try {
     res = await fetch(`${API_URL}${path}`, {
       method: body === undefined ? "GET" : "POST",
-      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      headers: body === undefined ? authHeaders() : { "content-type": "application/json", ...authHeaders() },
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: "no-store",
     });

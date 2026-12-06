@@ -1,6 +1,7 @@
 // Tokenized-stock eligibility (src/api/stocks-routes.ts): the jurisdiction attestation, signed with the wallet linked under "Trade from X".
 // Plain fetch like bind.ts; without the API, demo data answers GET with a disabled status (src/lib/demo.ts).
 import { API_URL, ApiClientError } from "./api";
+import { authHeaders } from "./owner-key";
 
 export interface StockEligibilityRecord {
   userId: string;
@@ -47,7 +48,7 @@ const PATH = "/profile/stocks-eligibility";
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`${API_URL}${path}`, { ...init, headers: init.body ? { "content-type": "application/json" } : undefined, cache: "no-store" });
+    res = await fetch(`${API_URL}${path}`, { ...init, headers: init.body ? { "content-type": "application/json", ...authHeaders() } : authHeaders(), cache: "no-store" });
   } catch {
     if (DEMO_ALLOWED) {
       const { demoRequest } = await import("./demo");

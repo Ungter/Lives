@@ -1,6 +1,7 @@
 // Morphs: the live panel the agent builds for each take's basket (rendered by src/components/morph/MorphView.tsx).
 // Types mirror src/morphs/schema.ts on the API side (MORPH_VERSION 1). Bindings are resolved by the API: every string here is display-ready.
 import { API_URL, ApiClientError, isDemo, type Network, type TakeStatus } from "./api";
+import { authHeaders } from "./owner-key";
 
 export const MORPH_VERSION = 1;
 
@@ -209,7 +210,7 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   let res: Response;
   try {
     if (isDemo()) throw new Error("demo");
-    res = await fetch(`${API_URL}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}), cache: "no-store" });
+    res = await fetch(`${API_URL}${path}`, { method: "POST", headers: { "Content-Type": "application/json", ...authHeaders() }, body: JSON.stringify(body ?? {}), cache: "no-store" });
   } catch {
     // API unreachable: the demo data answers the same routes (see src/lib/demo.ts)
     const { demoRequest } = await import("./demo");
