@@ -1,6 +1,6 @@
 # Manual blockers
 
-Open items that need a human (funding, keys, third parties, legal review, signatures) or a missing piece of code before a feature can run live. Everything else is built and tested; `LIVE_TX` stays `0` outside supervised commands. Feature IDs: M11 (flash), S1-S7, N1-N11 ([PROPOSAL.md](../PROPOSAL.md) section 12, [README](../README.md) status table). Last checked against the code and git log on 2026-12-06.
+Open items that need a human (funding, keys, third parties, legal review, signatures) or a missing piece of code before a feature can run live. Everything else is built and tested; `LIVE_TX` stays `0` outside supervised commands. Feature IDs: M11 (flash), S1-S7, N1-N11 ([PROPOSAL.md](../PROPOSAL.md) section 12, [engineering doc](engineering.md) status table). Last checked against the code and git log on 2026-12-06.
 
 ## Deployed (reference)
 
