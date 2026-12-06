@@ -75,7 +75,7 @@ export type VenueId = z.infer<typeof VenueIdSchema>;
 // Catalog (the allowlist the thesis compiler and planner pick from)
 // ---------------------------------------------------------------------------
 
-export const AssetKindSchema = z.enum(["native", "hts", "erc20", "lst", "lp", "stock", "stable", "event"]);
+export const AssetKindSchema = z.enum(["native", "hts", "erc20", "lst", "lp", "stock", "stable"]);
 export type AssetKind = z.infer<typeof AssetKindSchema>;
 
 export const CatalogAssetSchema = z.object({
@@ -125,13 +125,9 @@ export const KillConditionSchema = z.discriminatedUnion("kind", [
 ]);
 export type KillCondition = z.infer<typeof KillConditionSchema>;
 
-export const ThesisEventSchema = z.object({ question: z.string().min(1), side: z.enum(["yes", "no"]) });
-export type ThesisEvent = z.infer<typeof ThesisEventSchema>;
-
 export const ThesisSchema = z.object({
   direction: z.enum(["long", "short", "relative"]),
   exposures: z.array(ExposureSchema).min(1),
-  events: z.array(ThesisEventSchema).optional(),
   horizonDays: z.number().positive(),
   /** Model-stated, informational only. */
   confidence: z.number().min(0).max(1),

@@ -362,12 +362,11 @@ describe("paper fade (independent identity)", () => {
   const highReview = async (extra: Record<string, unknown> = {}) =>
     (await runReview(input(), { llm: createMockLlm({ objects: [{ objections: [raw(obj("liquidity", "high", "exit is thin")), ...[extra].filter((e) => Object.keys(e).length)] }, { responses: [{ index: 0, stance: "rebut", rationale: "fine" }] }] }), clock })).review;
 
-  it("invertThesis flips signs, direction and event sides, with a deadline kill condition", () => {
-    const thesis: Thesis = { ...sampleThesis, events: [{ question: "ETF approved?", side: "yes" }] };
+  it("invertThesis flips signs and direction, with a deadline kill condition", () => {
+    const thesis: Thesis = { ...sampleThesis };
     const inverted = invertThesis(thesis, 1_800_000_000);
     expect(inverted.direction).toBe("short");
     expect(inverted.exposures[0]!.sign).toBe(-1);
-    expect(inverted.events![0]!.side).toBe("no");
     expect(inverted.killConditions).toEqual([{ kind: "timeAfter", unix: 1_800_000_000 + 14 * 86_400 }]);
     expect(invertThesis({ ...thesis, direction: "relative" }, 0).direction).toBe("relative");
   });

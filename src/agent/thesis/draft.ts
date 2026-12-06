@@ -2,7 +2,7 @@
 // a `stance`), and every rule that matters (catalog, signs, shorts, falsifiability) is enforced by deterministic code afterwards (rules.ts).
 import { z } from "zod";
 import { assetIdEnum } from "../../catalog/index.js";
-import { KillConditionSchema, ThesisEventSchema, type Catalog } from "../../shared/schemas.js";
+import { KillConditionSchema, type Catalog } from "../../shared/schemas.js";
 
 export const MAX_HORIZON_DAYS = 365;
 export const MIN_HORIZON_DAYS = 1 / 24;
@@ -25,7 +25,6 @@ export function createDraftSchema(catalog: Catalog) {
         }),
       )
       .max(6),
-    events: z.array(ThesisEventSchema).max(3).optional(),
     horizonDays: z.number().positive().max(3650),
     confidence: z.number().min(0).max(1),
     assumptions: z.array(z.string().max(400)).max(10),

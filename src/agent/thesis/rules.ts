@@ -195,11 +195,9 @@ export function finalizeDraft(draft: ThesisDraft, ctx: RuleContext): RuleOutcome
     notes.push("no checkable kill condition: defaults applied (timeAfter horizon, drawdownBelow profile max)");
   }
 
-  const events = draft.events?.map((ev) => ({ question: sanitizeUntrusted(ev.question, 300), side: ev.side })).filter((ev) => ev.question.length > 0);
   const parsed = ThesisSchema.safeParse({
     direction,
     exposures,
-    ...(events && events.length > 0 ? { events } : {}),
     horizonDays,
     confidence: Math.min(1, Math.max(0, draft.confidence)),
     assumptions: draft.assumptions.map((a) => sanitizeUntrusted(a, 400)).filter(Boolean).slice(0, 8),

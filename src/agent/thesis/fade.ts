@@ -3,7 +3,7 @@
 import type { ThesisDraft } from "./draft.js";
 
 /**
- * Inverts a draft: bullish <-> bearish, relative takes swap their signs, event sides flip. Kill conditions that guard the original side
+ * Inverts a draft: bullish <-> bearish, relative takes swap their signs. Kill conditions that guard the original side
  * (price crosses, health factors) are dropped because their levels no longer fit; time, drawdown and evidence conditions stay, and the
  * rules apply the defaults when nothing checkable is left.
  */
@@ -13,7 +13,6 @@ export function fadeDraft(draft: ThesisDraft): ThesisDraft {
     ...draft,
     stance: draft.stance === "bullish" ? "bearish" : draft.stance === "bearish" ? "bullish" : "relative",
     exposures: draft.stance === "relative" ? draft.exposures.map((e) => ({ ...e, sign: flip(e.sign) })) : draft.exposures,
-    ...(draft.events ? { events: draft.events.map((e) => ({ ...e, side: e.side === "yes" ? ("no" as const) : ("yes" as const) })) } : {}),
     assumptions: ["Fade: this take is the opposite side of the referenced post's view.", ...draft.assumptions].slice(0, 10),
     killConditions: draft.killConditions.filter((c) => c.kind !== "priceCross" && c.kind !== "healthFactorBelow"),
   };

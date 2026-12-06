@@ -30,9 +30,8 @@ const thesis = {
 };
 
 describe("Thesis (6.2)", () => {
-  it("accepts a valid thesis; events are optional", () => {
-    expect(ThesisSchema.parse(thesis).events).toBeUndefined();
-    expect(ThesisSchema.parse({ ...thesis, events: [{ question: "ETF approved?", side: "yes" }] }).events).toHaveLength(1);
+  it("accepts a valid thesis", () => {
+    expect(ThesisSchema.parse(thesis)).toEqual(thesis);
   });
 
   it("requires at least one kill condition and valid signs", () => {

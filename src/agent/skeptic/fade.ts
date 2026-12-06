@@ -48,13 +48,12 @@ export interface FadeStore {
   setHcs(takeId: string, hcs: NonNullable<FadeRecord["hcs"]>): Promise<void>;
 }
 
-/** The other side of a thesis: signs and event sides flipped, direction mirrored, a single deadline kill condition. */
+/** The other side of a thesis: signs flipped, direction mirrored, a single deadline kill condition. */
 export function invertThesis(thesis: Thesis, nowSec: number): Thesis {
   const direction: Thesis["direction"] = thesis.direction === "long" ? "short" : thesis.direction === "short" ? "long" : "relative";
   return ThesisSchema.parse({
     direction,
     exposures: thesis.exposures.map((e) => ({ ...e, sign: e.sign === 1 ? -1 : 1 })),
-    ...(thesis.events ? { events: thesis.events.map((ev) => ({ ...ev, side: ev.side === "yes" ? "no" : "yes" })) } : {}),
     horizonDays: thesis.horizonDays,
     confidence: 0.5,
     assumptions: ["The take the Skeptic objected to does not play out."],

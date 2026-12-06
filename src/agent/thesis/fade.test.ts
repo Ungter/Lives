@@ -39,14 +39,13 @@ const thesisOf = (r: CompiledThesis) => {
 };
 
 describe("fadeDraft", () => {
-  it("flips bullish and bearish stances, swaps the signs of relative takes and the sides of events", () => {
+  it("flips bullish and bearish stances and swaps the signs of relative takes", () => {
     const d = draft() as unknown as ThesisDraft;
     expect(fadeDraft(d).stance).toBe("bearish");
     expect(fadeDraft({ ...d, stance: "bearish" }).stance).toBe("bullish");
-    const rel = fadeDraft({ ...d, stance: "relative", exposures: [{ factor: "A", sign: 1, assets: ["HBAR"] }, { factor: "B", sign: -1, assets: ["SAUCE"] }], events: [{ question: "q", side: "yes" }] });
+    const rel = fadeDraft({ ...d, stance: "relative", exposures: [{ factor: "A", sign: 1, assets: ["HBAR"] }, { factor: "B", sign: -1, assets: ["SAUCE"] }] });
     expect(rel.stance).toBe("relative");
     expect(rel.exposures.map((e) => e.sign)).toEqual([-1, 1]);
-    expect(rel.events).toEqual([{ question: "q", side: "no" }]);
   });
 
   it("drops the kill conditions that guarded the original side and keeps the rest", () => {
