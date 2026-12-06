@@ -145,6 +145,7 @@ Text fields (header title/subtitle/badge, stat value/hint, text) may contain bin
 Allowed paths: ${BINDABLE_PATHS.join(", ")}, and legs.<index>.<${LEG_BINDABLE_FIELDS.join("|")}>.
 Allowed filters: ${BINDING_FILTERS.join(", ")} (pct/signedPct take fractions; duration takes seconds; default:x and truncate:n take an argument).
 Never invent other paths or filters. Never put numbers you were given into text: bind them so they stay live.
+A header badge shows the take's state: use {{displayStatus | upper}}, never a literal word like "Draft" (the state changes after you write it).
 
 Actions (the owner adjusts the position from the panel; ids are lowercase slugs):
 - {kind:"trim", id, label, input:{kind:"slider", min, max, step, default}} percent of every open leg (1-100)
@@ -170,8 +171,14 @@ function promptOf(input: GenerateInput): string {
   );
 }
 
-/** Adds the essential actions (and a block placing them) the model left out; drops action ids no block can reach. */
+/** A header badge without a binding goes stale (the model wrote "Draft" at compose time on a take that is open now): bind it. */
+function liveBadges<B extends { kind: string; badge?: string }>(blocks: readonly B[]): B[] {
+  return blocks.map((b) => (b.kind === "header" && b.badge !== undefined && !b.badge.includes("{{") ? { ...b, badge: "{{displayStatus | upper}}" } : b));
+}
+
+/** Adds the essential actions (and a block placing them) the model left out; drops action ids no block can reach. Binds literal badges. */
 export function withEssentials(spec: MorphSpec, input: GenerateInput): MorphSpec {
+  spec = { ...spec, blocks: liveBadges(spec.blocks), ...(spec.card ? { card: { ...spec.card, blocks: liveBadges(spec.card.blocks) } } : {}) };
   const essentials = essentialActions(input);
   const actions = [...spec.actions];
   for (const e of essentials) if (!actions.some((a) => a.kind === e.kind) && actions.length < 8) actions.push({ ...e, id: actions.some((a) => a.id === e.id) ? `${e.id}-x` : e.id });

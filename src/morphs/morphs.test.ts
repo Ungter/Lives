@@ -61,6 +61,14 @@ function live(over: Partial<LiveData> = {}): LiveData {
 }
 
 describe("morph schema", () => {
+  it("binds a literal header badge to the live status (a model-written \"Draft\" goes stale once the take opens)", () => {
+    const base = templateSpec(input);
+    const stale: MorphSpec = { ...base, card: { blocks: [{ kind: "header", title: "Long HBAR", badge: "Draft" }] }, blocks: [{ kind: "header", title: "Long HBAR", badge: "DRAFT" }, ...base.blocks.slice(1)] };
+    const fixed = withEssentials(stale, input);
+    expect(fixed.card.blocks[0]).toMatchObject({ kind: "header", badge: "{{displayStatus | upper}}" });
+    expect(fixed.blocks[0]).toMatchObject({ kind: "header", badge: "{{displayStatus | upper}}" });
+  });
+
   it("accepts the template layout and rejects unknown bindings, filters and undeclared actions", () => {
     const spec = templateSpec(input);
     expect(MorphSpecSchema.safeParse(spec).success).toBe(true);
