@@ -194,6 +194,8 @@ interface DemoState {
   graphs: Record<string, { conviction: number; findings: number; history: GraphResponse["history"] }>;
   profile: Profile;
   seq: number;
+  /** Recorded agent steps per take (streamed runs append here; seeded takes get a monitoring run). */
+  activity: Record<string, AgentStep[]>;
 }
 
 function seed(): DemoState {
@@ -237,6 +239,7 @@ function seed(): DemoState {
       version: 3,
     },
     seq: 0,
+    activity: {},
   };
 }
 
@@ -308,6 +311,19 @@ function confirm(take: TakeView): TakeOutcome {
 
 function draftFrom(id: string, text: string, amountUsd: number, th: Theme, condition?: TriggerCondition, riskDial?: number): TakeView {
   const take = buildTake(id, text, amountUsd, th, Date.now(), condition, riskDial);
+  const [a, b] = th.legs;
+  // a light Skeptic note so the review screen shows what objections look like
+  if (a && b) {
+    take.skeptic = {
+      status: "note",
+      revised: false,
+      unavailable: false,
+      reviewedAt: iso(Date.now()),
+      blocking: [],
+      confirmation: [],
+      notes: [{ kind: "hidden_correlation", severity: "low", detail: `${a.asset} and ${b.asset} tend to move together, so the basket is less diversified than three legs suggest.`, origin: "skeptic" }],
+    };
+  }
   db().takes.unshift(take);
   db().graphs[id] = { conviction: 0.5, findings: 0, history: [] };
   return take;
@@ -321,7 +337,7 @@ export async function demoRequest<T>(path: string, init: RequestInit = {}): Prom
   const parts = path.split("?")[0].split("/").filter(Boolean).map(decodeURIComponent);
   const out = (v: unknown) => clone(v) as T;
 
-  if (parts[0] === "meta") return out({ network: "testnet", liveTx: false, dryRun: true } satisfies Meta);
+  if (parts[0] === "meta") return out({ network: "testnet", liveTx: false, dryRun: true, checks: { hbarPerCheck: 2.6, reserveHbar: 40, usdPerHbar: 0.18 } } satisfies Meta);
   if (parts[0] === "profile") {
     if (method === "PUT") db().profile = { ...db().profile, ...(body as Partial<Profile>), version: db().profile.version + 1 };
     return out({ profile: db().profile });
@@ -350,6 +366,12 @@ export async function demoRequest<T>(path: string, init: RequestInit = {}): Prom
       return out(graphFor(take));
     case "hcs":
       return out(hcsFor(take));
+    case "activity":
+      return out({ steps: (db().activity[take.id] ??= monitorRun(take)) });
+    case "morph": {
+      const { demoMorphRoute } = await import("./morph-demo");
+      return out(demoMorphRoute(take, () => graphFor(take), parts.slice(3), method, body, db().activity[take.id]));
+    }
     case "clarify": {
       const th = theme(`${take.text} ${String(body.answer ?? "")}`) ?? THEMES[4];
       db().takes = db().takes.filter((t) => t.id !== take.id);
@@ -373,35 +395,150 @@ export async function demoRequest<T>(path: string, init: RequestInit = {}): Prom
 
 
 // --- streaming runs (demo): a scripted sequence of agent steps, then the same answer as the plain route ---------------------------
-const DEMO_STEPS: Record<string, { phase: AgentPhase; kind: AgentStep["kind"]; title: string; summary: string; tool?: string }[]> = {
+type ScriptStep = { kind: Exclude<AgentStep["kind"], "phase">; title: string; summary: string; tool?: string; input?: string; output?: string };
+type ScriptPhase = { phase: AgentPhase; title: string; summary: string; steps: ScriptStep[] };
+
+const DEMO_SCRIPTS: Record<"compose" | "clarify" | "confirm", ScriptPhase[]> = {
   compose: [
-    { phase: "thesis", kind: "phase", title: "Reading your hunch", summary: "Turned the text into a direction, exposures and a horizon." },
-    { phase: "thesis", kind: "tool", title: "Searched the web", summary: "Looked for recent news on the assets the hunch names.", tool: "web_search" },
-    { phase: "thesis", kind: "tool", title: "Read a source", summary: "Pulled the key numbers from the top result.", tool: "fetch_page" },
-    { phase: "plan", kind: "phase", title: "Building the basket", summary: "Checked venues, quoted each leg and sized the weights." },
-    { phase: "plan", kind: "tool", title: "Quoted a swap", summary: "Got a price and the slippage for the main leg.", tool: "quote" },
-    { phase: "skeptic", kind: "phase", title: "Skeptic review", summary: "A second agent looked for wrong-sign legs and missing exits." },
-    { phase: "morph", kind: "phase", title: "Building your morph", summary: "Laid out a live panel for the basket." },
+    {
+      phase: "thesis",
+      title: "Reading your hunch",
+      summary: "Turned the text into a direction, exposures and a horizon.",
+      steps: [
+        { kind: "thinking", title: "Thinking about the claim", summary: "What has to be true for this to pay off, and over what horizon." },
+        { kind: "tool", title: "Searched the news", summary: "Recent coverage of the assets the hunch names.", tool: "web_search", input: '{ "query": "latest outlook" }', output: "8 results" },
+        { kind: "tool", title: "Read a source", summary: "Pulled the key numbers from the top result.", tool: "fetch_page" },
+        { kind: "result", title: "Thesis drafted", summary: "Long, three assumptions, three kill conditions." },
+      ],
+    },
+    {
+      phase: "plan",
+      title: "Building the basket",
+      summary: "Checked venues, quoted each leg and sized the weights.",
+      steps: [
+        { kind: "tool", title: "Searched the catalog", summary: "Found tradable assets that gain if you are right.", tool: "catalog_search" },
+        { kind: "tool", title: "Quoted the main leg", summary: "Price and slippage within your 1% limit.", tool: "quote", input: '{ "amountUsd": 25 }', output: '{ "priceImpactBps": 18 }' },
+        { kind: "tool", title: "Quoted the other legs", summary: "All legs fill inside your limits.", tool: "quote" },
+        { kind: "thinking", title: "Sizing the weights", summary: "Capped each leg at your per-position limit." },
+      ],
+    },
+    {
+      phase: "skeptic",
+      title: "Skeptic review",
+      summary: "A second agent looked for wrong-sign legs and missing exits.",
+      steps: [{ kind: "message", title: "One note, nothing blocking", summary: "Two legs are correlated; the basket is less diversified than it looks." }],
+    },
+    {
+      phase: "morph",
+      title: "Building your morph",
+      summary: "Laid out a live panel for the basket.",
+      steps: [{ kind: "tool", title: "Laid out the panel", summary: "Prices, conviction and exit rules in one view.", tool: "build_morph" }],
+    },
+  ],
+  clarify: [
+    {
+      phase: "thesis",
+      title: "Reading your answer",
+      summary: "Folded your answer into the thesis.",
+      steps: [
+        { kind: "thinking", title: "Updating the thesis", summary: "Your answer names the market to trade." },
+        { kind: "result", title: "Thesis drafted", summary: "Long, three assumptions." },
+      ],
+    },
+    { phase: "plan", title: "Building the basket", summary: "Quoted each leg and sized the weights.", steps: [{ kind: "tool", title: "Quoted the legs", summary: "All legs fill inside your limits.", tool: "quote" }] },
   ],
   confirm: [
-    { phase: "execute", kind: "phase", title: "Executing the basket", summary: "Opened the take on the vault and ran each leg." },
-    { phase: "rules", kind: "phase", title: "Installing exit rules", summary: "Deployed the on-chain rule module and booked its first check." },
+    {
+      phase: "execute",
+      title: "Executing the basket",
+      summary: "Opened the take on the vault and ran each leg.",
+      steps: [
+        { kind: "tool", title: "Opened the take on the vault", summary: "Exit routes registered before anything was bought.", tool: "vault_open_take" },
+        { kind: "tool", title: "Bought the legs", summary: "Dry-run: each swap simulated, nothing sent.", tool: "swap" },
+      ],
+    },
+    {
+      phase: "rules",
+      title: "Installing exit rules",
+      summary: "Deployed the on-chain rule module and booked its first check.",
+      steps: [
+        { kind: "tool", title: "Deployed the rule module", summary: "Kill conditions compiled into a contract the vault trusts.", tool: "rule_install" },
+        { kind: "tool", title: "Booked the first check", summary: "Scheduled on Hedera at your check interval.", tool: "schedule_check" },
+        { kind: "result", title: "Watching", summary: "The agent keeps reading evidence; the contract keeps checking prices." },
+      ],
+    },
   ],
 };
 
-/** Demo counterpart of api.stream*: emits scripted steps over a couple of seconds, then answers like the plain route. */
+function scriptFor(path: string): ScriptPhase[] {
+  if (/\/confirm$/.test(path)) return DEMO_SCRIPTS.confirm;
+  if (/\/clarify$/.test(path)) return DEMO_SCRIPTS.clarify;
+  return DEMO_SCRIPTS.compose;
+}
+
+/** A past monitoring run for seeded takes, so the take page has activity to show. */
+function monitorRun(take: TakeView): AgentStep[] {
+  const th = theme(take.text) ?? THEMES[4];
+  const runId = `${take.id}-monitor`;
+  const start = Date.parse(take.updatedAt) + 3_600_000;
+  const steps: AgentStep[] = [];
+  const add = (s: Omit<AgentStep, "id" | "runId" | "seq" | "ts" | "takeId">) => {
+    const seq = steps.length;
+    steps.push({ id: `${runId}-${seq}`, runId, takeId: take.id, seq, ts: iso(start + seq * 40_000), ...s });
+  };
+  add({ phase: "monitor", kind: "phase", title: "Checking the evidence", summary: "Scheduled pass over prices and news.", status: "done", durationMs: 9_200 });
+  const parentId = steps[0].id;
+  add({ phase: "monitor", kind: "tool", parentId, title: "Read prices", summary: `Pyth prices for ${take.legs.map((l) => l.asset).join(", ")}.`, tool: { name: "get_prices" }, status: "done", durationMs: 600 });
+  for (const f of th.findings) {
+    add({ phase: "monitor", kind: "tool", parentId, title: f.source.startsWith("News") ? "Bought a news item" : "Read a data source", summary: f.text, tool: { name: f.source.startsWith("News") ? "x402_news" : "pyth_price" }, status: "done", durationMs: 900 });
+  }
+  add({ phase: "monitor", kind: "thinking", parentId, title: "Weighing the findings", summary: "Scored each finding against the assumptions it bears on.", status: "done", durationMs: 2_100 });
+  add({ phase: "monitor", kind: "result", parentId, title: "Conviction updated", summary: "Above the trim line: holding.", status: "done", durationMs: 200 });
+  return steps;
+}
+
+/** Demo counterpart of api.stream*: emits scripted steps over a few seconds, then answers like the plain route. */
 export async function demoStream<T>(path: string, body: unknown, handlers: StreamHandlers): Promise<T> {
   const runId = `demo-run-${Date.now()}`;
-  handlers.onRun?.({ runId });
-  const script = /\/confirm$/.test(path) ? DEMO_STEPS.confirm! : DEMO_STEPS.compose!;
+  const takeId = /^\/takes\/([^/]+)\//.exec(path)?.[1];
+  handlers.onRun?.({ runId, takeId: takeId ? decodeURIComponent(takeId) : undefined });
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  let seq = 0;
-  for (const s of script) {
-    if (handlers.signal?.aborted) throw new DOMException("aborted", "AbortError");
-    const step: AgentStep = { id: `${runId}-${seq}`, runId, seq: seq++, ts: new Date().toISOString(), phase: s.phase, kind: s.kind, title: s.title, status: "running", ...(s.tool ? { tool: { name: s.tool } } : {}) };
+  const recorded: AgentStep[] = [];
+  const emit = (step: AgentStep) => {
+    const i = recorded.findIndex((s) => s.id === step.id);
+    if (i >= 0) recorded[i] = step;
+    else recorded.push(step);
     handlers.onStep?.(step);
-    await wait(250 + Math.random() * 350);
-    handlers.onStep?.({ ...step, status: "done", summary: s.summary, durationMs: 400 });
+  };
+  let seq = 0;
+  for (const p of scriptFor(path)) {
+    if (handlers.signal?.aborted) throw new DOMException("aborted", "AbortError");
+    const phase: AgentStep = { id: `${runId}-${seq}`, runId, seq: seq++, ts: new Date().toISOString(), phase: p.phase, kind: "phase", title: p.title, status: "running" };
+    const phaseStart = Date.now();
+    emit(phase);
+    for (const s of p.steps) {
+      if (handlers.signal?.aborted) throw new DOMException("aborted", "AbortError");
+      const step: AgentStep = {
+        id: `${runId}-${seq}`,
+        runId,
+        seq: seq++,
+        parentId: phase.id,
+        ts: new Date().toISOString(),
+        phase: p.phase,
+        kind: s.kind,
+        title: s.title,
+        status: "running",
+        ...(s.tool ? { tool: { name: s.tool, input: s.input } } : {}),
+      };
+      emit(step);
+      const ms = 300 + Math.random() * 450;
+      await wait(ms);
+      emit({ ...step, status: "done", summary: s.summary, durationMs: Math.round(ms), ...(s.tool ? { tool: { name: s.tool, input: s.input, output: s.output } } : {}) });
+    }
+    emit({ ...phase, status: "done", summary: p.summary, durationMs: Date.now() - phaseStart });
   }
-  return demoRequest<T>(path, { method: "POST", body: JSON.stringify(body ?? {}) });
+  const outcome = await demoRequest<T>(path, { method: "POST", body: JSON.stringify(body ?? {}) });
+  const id = (outcome as { take?: { id?: string } }).take?.id;
+  if (id) db().activity[id] = [...(db().activity[id] ?? []), ...recorded.map((s) => ({ ...s, takeId: id }))];
+  return outcome;
 }

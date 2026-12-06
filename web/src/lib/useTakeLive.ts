@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, GRAPH_EVENT_KINDS, isDemo, type GraphEvent, type HcsResponse, type TakeView } from "./api";
+import { api, GRAPH_EVENT_KINDS, isDemo, type AgentStep, type GraphEvent, type HcsResponse, type TakeView } from "./api";
 import { applyEvent, emptyGraph, fromSnapshot, type GraphState } from "./graphState";
+import { mergeSteps, upsertStep } from "./steps";
 
 export type Connection = "connecting" | "live" | "reconnecting" | "closed" | "demo";
 
@@ -11,6 +12,10 @@ export interface TakeLive {
   graph: GraphState;
   thresholds: { tauTrim: number; tauExit: number };
   hcs: HcsResponse | null;
+  /** Agent steps of every run on the take (GET /takes/:id/activity, then live `agent_step` events), in run order. */
+  steps: AgentStep[];
+  /** True once the initial activity has loaded (or failed). */
+  stepsLoaded: boolean;
   connection: Connection;
   error: unknown;
   reload(): Promise<void>;
@@ -25,6 +30,8 @@ export function useTakeLive(id: string): TakeLive {
   const [graph, setGraph] = useState<GraphState>(emptyGraph);
   const [thresholds, setThresholds] = useState({ tauTrim: 0.4, tauExit: 0.2 });
   const [hcs, setHcs] = useState<HcsResponse | null>(null);
+  const [steps, setSteps] = useState<AgentStep[]>([]);
+  const [stepsLoaded, setStepsLoaded] = useState(false);
   const [connection, setConnection] = useState<Connection>("connecting");
   const [error, setError] = useState<unknown>(null);
   const hcsTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -61,7 +68,8 @@ export function useTakeLive(id: string): TakeLive {
     };
 
     const dispatch = (event: GraphEvent) => {
-      if (event.kind === "graph_ops" || event.kind === "conviction") setGraph((g) => applyEvent(g, event));
+      if (event.kind === "agent_step") setSteps((s) => upsertStep(s, event.step));
+      else if (event.kind === "graph_ops" || event.kind === "conviction") setGraph((g) => applyEvent(g, event));
       else if (event.kind === "take_status") {
         void loadTake();
         scheduleHcs();
@@ -77,8 +85,9 @@ export function useTakeLive(id: string): TakeLive {
       } catch {
         return;
       }
-      if (!snapshotReady) buffer.push(event);
-      else dispatch(event);
+      // steps are upserted by id, so they never need to wait for the graph snapshot
+      if (event.kind === "agent_step" || snapshotReady) dispatch(event);
+      else buffer.push(event);
     };
     for (const kind of GRAPH_EVENT_KINDS) source.addEventListener(kind, onMessage as EventListener);
     source.addEventListener("ready", () => alive && setConnection("live"));
@@ -101,6 +110,11 @@ export function useTakeLive(id: string): TakeLive {
       .getHcs(id)
       .then((h) => alive && setHcs(h))
       .catch(() => undefined);
+    api
+      .getActivity(id)
+      .then((recorded) => alive && setSteps((live) => mergeSteps(recorded, live)))
+      .catch(() => undefined) // activity is secondary too
+      .finally(() => alive && setStepsLoaded(true));
 
     api
       .getGraph(id)
@@ -125,5 +139,5 @@ export function useTakeLive(id: string): TakeLive {
     };
   }, [id, loadTake, loadHcs]);
 
-  return { take, graph, thresholds, hcs, connection, error, reload };
+  return { take, graph, thresholds, hcs, steps, stepsLoaded, connection, error, reload };
 }

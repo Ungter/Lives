@@ -98,6 +98,36 @@ export interface TakeView {
   legs: Leg[];
   executions: ExecutionView[];
   pnlUsd?: number;
+  /** The Skeptic's review of the current proposal (blocked refuses confirm; needs_confirmation asks for acknowledgeSkeptic). */
+  skeptic?: SkepticView;
+}
+
+// --- Skeptic review (mirrors src/agent/skeptic/schema.ts and SkepticView in src/api/service.ts) ----------------------------------
+export interface SkepticObjection {
+  kind: "missing_kill_condition" | "wrong_sign_leg" | "hidden_correlation" | "sizing" | "liquidity" | "other";
+  severity: "low" | "medium" | "high";
+  legId?: string;
+  detail: string;
+  origin?: "skeptic" | "code";
+}
+
+export interface SkepticView {
+  status: "clear" | "note" | "needs_confirmation" | "blocked";
+  revised: boolean;
+  unavailable: boolean;
+  reviewedAt: string;
+  blocking: SkepticObjection[];
+  confirmation: SkepticObjection[];
+  notes: SkepticObjection[];
+  rounds?: { objections: SkepticObjection[]; responses: { index: number; stance: "accept" | "revise" | "rebut"; rationale: string }[] }[];
+  confirmedAt?: string;
+}
+
+/** The Skeptic review carried by a 409 from confirm (`error.details.skeptic`), if that is what the error is. */
+export function skepticFromError(err: unknown): SkepticView | undefined {
+  if (!(err instanceof ApiClientError) || err.status !== 409) return undefined;
+  const skeptic = (err.details as { skeptic?: SkepticView } | undefined)?.skeptic;
+  return skeptic && typeof skeptic === "object" && "status" in skeptic ? skeptic : undefined;
 }
 
 export interface TakeSummary {
