@@ -378,6 +378,27 @@ describe("profile and misc", () => {
     expect(pre.headers.get("access-control-allow-methods")).toContain("PUT");
   });
 
+  it("with an owner key, reads stay public and every write needs Authorization: Bearer <key>", async () => {
+    const key = "owner-key-0123456789";
+    const t = createTestApi({ overrides: { accessToken: key, webOrigins: ["https://hunch.example"] } });
+    expect((await t.app.request("/takes")).status).toBe(200);
+    expect((await t.app.request("/profile")).status).toBe(200);
+    const anonymous = await t.app.request("/profile", { ...put({ riskDial: 2 }), headers: { "content-type": "application/json", origin: "https://hunch.example" } });
+    expect(anonymous.status).toBe(401);
+    expect(((await anonymous.json()) as any).error).toMatchObject({ code: "unauthorized", message: expect.stringMatching(/owner key/) });
+    expect(anonymous.headers.get("access-control-allow-origin")).toBe("https://hunch.example");
+    const wrong = await t.app.request("/profile", { ...put({ riskDial: 2 }), headers: { "content-type": "application/json", authorization: "Bearer nope" } });
+    expect(wrong.status).toBe(401);
+    expect(((await wrong.json()) as any).error.message).toBe("wrong owner key");
+    expect((await t.app.request("/takes", { method: "POST", body: "{}", headers: { "content-type": "application/json" } })).status).toBe(401);
+    const owner = await t.app.request("/profile", { ...put({ riskDial: 2 }), headers: { "content-type": "application/json", authorization: `Bearer ${key}` } });
+    expect(owner.status).toBe(200);
+    const pre = await t.app.request("/profile", { method: "OPTIONS", headers: { origin: "https://hunch.example", "access-control-request-method": "PUT", "access-control-request-headers": "authorization" } });
+    expect(pre.headers.get("access-control-allow-headers")?.toLowerCase()).toContain("authorization");
+    // without a key the API stays open (local single-user mode)
+    expect((await createTestApi().app.request("/profile", put({ riskDial: 2 }))).status).toBe(200);
+  });
+
   it("resolveUser seam isolates takes per user", async () => {
     const t = createTestApi({ overrides: { resolveUser: (c) => c.req.header("x-user") ?? "alice" } });
     const { body } = await compose(t);

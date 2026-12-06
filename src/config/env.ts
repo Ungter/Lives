@@ -108,6 +108,8 @@ export const EnvSchema = z.object({
   API_PORT: withDefault(z.coerce.number().int().min(0).max(65_535), 8787),
   /** Comma-separated CORS origins of the web app. */
   WEB_ORIGIN: optional(z.string().min(1)),
+  /** Owner key for a public API: when set, every request but GET/HEAD/OPTIONS needs `Authorization: Bearer <key>` (reads stay public). */
+  API_ACCESS_TOKEN: optional(z.string().min(16)),
   WATCHER_INTERVAL_MS: withDefault(z.coerce.number().int().min(1_000), 15_000),
   /** Start the Bonzo liquidation monitor (testnet) next to the kill-condition watcher. */
   LIQUIDATION_MONITOR: flag,
@@ -267,6 +269,7 @@ export function loadEnv(): Env {
     cached.HEDERA_TESTNET_BORROWER_KEY,
     cached.HEDERA_MAINNET_OPERATOR_KEY,
     cached.ANTHROPIC_API_KEY,
+    cached.API_ACCESS_TOKEN,
     cached.OPENROUTER_API_KEY,
     cached.SODAX_API_KEY,
     cached.PYTH_API_KEY,

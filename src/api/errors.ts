@@ -9,15 +9,17 @@ export type ApiErrorCode =
   | "conflict"
   | "thesis_rejected"
   | "owner_signature_required"
+  | "unauthorized"
   | "upstream_error"
   | "internal_error";
 
-const STATUS: Record<ApiErrorCode, 400 | 403 | 404 | 409 | 422 | 500 | 502> = {
+const STATUS: Record<ApiErrorCode, 400 | 401 | 403 | 404 | 409 | 422 | 500 | 502> = {
   validation_error: 400,
   not_found: 404,
   conflict: 409,
   thesis_rejected: 422,
   owner_signature_required: 403,
+  unauthorized: 401,
   upstream_error: 502,
   internal_error: 500,
 };

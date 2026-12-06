@@ -3,7 +3,8 @@
 // Single-user dev mode: every request acts as the seeded user `deps.userId` (default "default"). The seam for X OAuth / HashPack
 // binding is `deps.resolveUser(c)`: return the authenticated user id from the request (session cookie, signed header, ...).
 import { serve } from "@hono/node-server";
-import { Hono, type Context } from "hono";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { cors } from "hono/cors";
 import type { ZodType, ZodTypeDef } from "zod";
 import { operatorFor, type Env } from "../config/env.js";
@@ -88,6 +89,8 @@ export interface ApiDeps {
   clock?: Clock;
   /** Allowed CORS origins (default: WEB_ORIGIN, comma separated, else http://localhost:3000). */
   webOrigins?: string[];
+  /** Owner key (default: API_ACCESS_TOKEN). When set, every request but GET/HEAD/OPTIONS needs `Authorization: Bearer <key>`. */
+  accessToken?: string;
   /** SSE keep-alive interval in ms (default 15000). */
   heartbeatMs?: number;
   /** Embeddings for memory consolidation (S5); without them POST /memory/consolidate cannot apply memories. */
@@ -161,6 +164,21 @@ function takeIdParam(c: Context): string {
 }
 
 /** Builds the Hono app (no listening). */
+const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+const digest = (text: string): Buffer => createHash("sha256").update(text, "utf8").digest();
+
+/** Middleware: reads pass; any other method needs `Authorization: Bearer <key>` (constant-time compare), else 401 unauthorized. */
+export function ownerGate(key: string): MiddlewareHandler {
+  const expected = digest(key);
+  return async (c, next) => {
+    if (READ_METHODS.has(c.req.method)) return next();
+    const header = c.req.header("authorization") ?? "";
+    const given = /^bearer\s+/i.test(header) ? header.replace(/^bearer\s+/i, "").trim() : "";
+    if (given && timingSafeEqual(digest(given), expected)) return next();
+    throw new ApiError("unauthorized", given ? "wrong owner key" : "this API is read-only for visitors: creating or changing anything needs the owner key (set it on /profile)");
+  };
+}
+
 export function createApi(deps: ApiDeps): Hono {
   const logger = deps.logger ?? createLogger("api");
   const network = deps.network ?? deps.env.NETWORK;
@@ -230,11 +248,15 @@ export function createApi(deps: ApiDeps): Hono {
     "*",
     cors({
       origin: deps.webOrigins ?? defaultOrigins(),
-      allowMethods: ["GET", "POST", "PUT", "OPTIONS"],
-      allowHeaders: ["Content-Type", "Last-Event-ID"],
+      allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+      allowHeaders: ["Content-Type", "Last-Event-ID", "Authorization"],
       maxAge: 600,
     }),
   );
+  // A public API (API_ACCESS_TOKEN set) is read-only for visitors: anything that changes state or spends (compose, confirm, exit,
+  // profile, approvals, bindings...) needs the owner key. Single-user mode: every caller acts as the owner, so this gate is the auth.
+  const accessToken = deps.accessToken ?? deps.env.API_ACCESS_TOKEN;
+  if (accessToken) app.use("*", ownerGate(accessToken));
   app.onError((err, c) => errorResponse(c, err, logger));
   app.notFound((c) => c.json({ error: { code: "not_found", message: `no route ${c.req.method} ${c.req.path}` } }, 404));
 
