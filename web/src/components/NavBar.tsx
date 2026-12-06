@@ -2,54 +2,67 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
-import { api, type Meta } from "@/lib/api";
+import { Fragment, useEffect, useState } from "react";
+import { api, onDemoChange, type Meta } from "@/lib/api";
 import { Badge } from "./ui";
 
 const LINKS = [
-  { href: "/new", label: "Compose" },
-  { href: "/takes", label: "Takes" },
+  { href: "/new", label: "New hunch" },
+  { href: "/takes", label: "Hunches" },
   { href: "/profile", label: "Profile" },
 ];
 
 export function NavBar() {
   const path = usePathname();
   const [meta, setMeta] = useState<Meta | null>(null);
-  const [offline, setOffline] = useState(false);
+  const [demo, setDemo] = useState(false);
 
   useEffect(() => {
     let alive = true;
     api
       .meta()
-      .then((m) => alive && (setMeta(m), setOffline(false)))
-      .catch(() => alive && setOffline(true));
+      .then((m) => alive && setMeta(m))
+      .catch(() => undefined);
+    const off = onDemoChange((on) => alive && setDemo(on));
     return () => {
       alive = false;
+      off();
     };
   }, []);
 
   return (
     <header className="nav">
       <Link href="/" className="brand">
-        <span className="brand-mark" aria-hidden />
-        Hunch <span className="brand-sub">(on Hedera)</span>
+        <span className="brand-word">
+          Hunch
+          <span className="brand-mark" aria-hidden />
+        </span>
+        <span className="brand-sub">(on Hedera)</span>
       </Link>
       <nav>
-        {LINKS.map((l) => {
-          const active = path.startsWith(l.href);
-          return (
-            <Link key={l.href} href={l.href} className={active ? "active" : undefined}>
+        {LINKS.map((l, i) => (
+          <Fragment key={l.href}>
+            {i > 0 && (
+              <span className="sep" aria-hidden>
+                {"//"}
+              </span>
+            )}
+            <Link href={l.href} className={path.startsWith(l.href) ? "active" : undefined}>
               {l.label}
             </Link>
-          );
-        })}
+          </Fragment>
+        ))}
       </nav>
       <div className="nav-meta">
-        {offline && <Badge tone="bad">API offline</Badge>}
+        {demo && (
+          <Badge tone="warn" title="The API is not reachable, so the app shows sample data. Nothing is saved or sent.">
+            demo data
+          </Badge>
+        )}
         {meta && <Badge tone="info">{meta.network}</Badge>}
         {meta && (
-          <Badge tone={meta.dryRun ? "warn" : "bad"} title={meta.dryRun ? "LIVE_TX is off: nothing is sent to the network" : "LIVE_TX=1: transactions are sent"}>
-            {meta.dryRun ? "dry-run" : "live transactions"}
+          <Badge tone={meta.dryRun ? "neutral" : "bad"} title={meta.dryRun ? "LIVE_TX is off: nothing is sent to the network" : "LIVE_TX=1: transactions are sent"}>
+            {meta.dryRun ? "dry-run" : "live"}
           </Badge>
         )}
       </div>

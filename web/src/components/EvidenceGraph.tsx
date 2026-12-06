@@ -21,12 +21,12 @@ import { ancestorsOf, visibleEdges, type GraphState } from "@/lib/graphState";
 import { layoutGraph, nodeHeight, NODE_WIDTH } from "@/lib/layout";
 
 export const NODE_COLORS: Record<GraphNodeType, string> = {
-  goal: "#2563eb",
-  subgoal: "#7c3aed",
-  hypothesis: "#d97706",
-  finding: "#0d9488",
-  dead_end: "#6b7280",
-  decision: "#db2777",
+  goal: "#161513",
+  subgoal: "#4b4842",
+  hypothesis: "#9a5a00",
+  finding: "#1d7a4c",
+  dead_end: "#8b877e",
+  decision: "#f0461b",
 };
 
 const TYPE_LABEL: Record<GraphNodeType, string> = {
@@ -51,7 +51,7 @@ const EvidenceNode = memo(function EvidenceNode({ data }: NodeProps<EvidenceFlow
   const { node, dimmed, highlighted, selected } = data;
   const disproved = node.status === "disproved";
   const supported = node.status === "supported";
-  const color = disproved ? "#dc2626" : NODE_COLORS[node.type];
+  const color = disproved ? "#c2361a" : NODE_COLORS[node.type];
   const polarity = node.meta.polarity;
   const classes = ["gnode", disproved ? "disproved" : "", supported ? "supported" : "", dimmed ? "dimmed" : "", highlighted ? "highlighted" : "", selected ? "selected" : ""]
     .filter(Boolean)
@@ -114,7 +114,7 @@ function Inner({ graph, selected, onSelect }: { graph: GraphState; selected: str
         const bears = e.relation === "bears_on" && from.type === "finding";
         const polarity = from.meta.polarity;
         let stroke = "#94a3b8";
-        if (bears) stroke = polarity === -1 ? "#dc2626" : polarity === 1 ? "#16a34a" : stroke;
+        if (bears) stroke = polarity === -1 ? "#c2361a" : polarity === 1 ? "#16a34a" : stroke;
         if (to.type === "decision") stroke = NODE_COLORS.decision;
         const active = lineage ? (lineage.has(e.from) || e.from === selected) && (lineage.has(e.to) || e.to === selected) : true;
         return {
@@ -170,7 +170,7 @@ export function GraphLegend() {
         </li>
       ))}
       <li>
-        <span className="swatch" style={{ background: "#dc2626" }} />
+        <span className="swatch" style={{ background: "#c2361a" }} />
         Disproved
       </li>
     </ul>
