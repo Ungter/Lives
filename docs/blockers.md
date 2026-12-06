@@ -29,7 +29,7 @@ Owner and operator of every contract below: the testnet operator `0.0.11706336` 
 | Action | Unlocks | Gates |
 | --- | --- | --- |
 | Fund the mainnet operator with a small float only (`0.0.10976106` has 0 HBAR; the testnet operator and borrower are funded) | any mainnet live send | all mainnet |
-| Send HBAR to each new rule module's address: at least `POKE_GAS_LIMIT` at today's gas price (about 7.3 HBAR) plus about 2.6 HBAR per scheduled poke; `reclaim()` returns the rest; the schedule keeper reports an underfunded module | HSS self-booked `poke()` | S4, S7 |
+| Keep the testnet operator funded (about 695 HBAR left on 2026-12-06): the installer and the factory now send each new rule module its reserve from it (8 HBAR minimum: the 4M gas limit held up front plus about 2.6 HBAR per check over the take's horizon, capped by `RULE_RESERVE_MAX_HBAR`, default 25). Modules installed before that (`0x7Db6…872B`, `0xe226…E70A`) need a manual top-up to keep checking themselves | HSS self-booked `poke()` | S4, S7 |
 | Mainnet HBAR for LayerZero/CCIP/Axelar messaging fees (about 6-170 HBAR per send) plus the token balance to bridge; testnet CCIP-BnM for CCIP | `npm run bridges` sends | N10 |
 | About $25-40 on mainnet: HBAR for gas and Hedera USDC `0.0.456858`; the Polymarket pUSD float lives in the Deposit Wallet | Polymarket orders, float refill | N12 |
 | x402: HBAR, or testnet USDC `0.0.429274` with association, on the operator | paid news purchases | N4 |
@@ -40,7 +40,9 @@ Owner and operator of every contract below: the testnet operator `0.0.11706336` 
 
 | Action | Env var / command | Gates |
 | --- | --- | --- |
-| X developer account (pay-per-use credits): `X_BEARER_TOKEN`, `X_BOT_USER_ID`, `X_CLIENT_ID`, `X_CLIENT_SECRET`; register the redirect URI as `X_REDIRECT_URI`; `npm run xbot:auth` (log in as the bot account) for `X_USER_ACCESS_TOKEN`, `X_USER_REFRESH_TOKEN`; then `X_POSTING_ENABLED=1` and `LIVE_TX=1` | X bot polling and replies | N1 |
+| Add the five testnet contract lines from the top of this file to `.env` (`TAKE_VAULT_TESTNET`, `TAKE_VAULT_ADAPTERS_TESTNET`, `RULE_FACTORY_TESTNET` and `DELEVERAGE_RULE_FACTORY_TESTNET` with the NEW factories, `FLASH_EXECUTOR_TESTNET`): the agent cannot edit `.env`, so until then the API only routes through the vault when started with those variables set | vault routing, rule modules, deleverage, flash | S1, S2, S4, S7, M11 |
+| X: done (app keys, bot tokens via `npm run xbot:auth`, `X_POSTING_ENABLED=1`, redirect URI). Live posting still needs `LIVE_TX=1` for the bot process | X bot replies | N1 |
+| Optional: `BRAVE_SEARCH_API_KEY` or `TAVILY_API_KEY` for the agents' `web_search` tool (without them it uses Anthropic's server-side search on `ANTHROPIC_API_KEY`) | research tools | harness |
 | Pick an x402 facilitator (`X402_FACILITATOR_URL`), a real news endpoint (`X402_NEWS_ENDPOINTS`); for selling a public `AGENT_PUBLIC_URL` and a payee associated with the sell token | paid news, paid evidence feed | N4 |
 | Public HTTPS `AGENT_PUBLIC_URL`; `LIVE_TX=1 npm run identity -- register`, then `sync`, `publish` | ERC-8004 registration card and reputation records; Hedera DID issuance for the UAID is documented only | N5 |
 | `SKEPTIC_IDENTITY` (or the ERC-8004 id from N5); funded operator and `LIVE_TX=1` for a live `SKEPTIC_HCS_TOPIC_ID` | Skeptic attribution and its own topic | N6 |
@@ -74,7 +76,7 @@ Owner and operator of every contract below: the testnet operator `0.0.11706336` 
 | Action | Gates |
 | --- | --- |
 | HashPack: a human with a funded owner account signs a real `ScheduleSign` (the scripted stand-in is `npm run approvals -- sign <id>`, borrower key, only sends with `LIVE_TX=1` and no `--dry`); each threshold key holder signs in their own wallet | N7, N8 |
-| HashPack `signMessages` signature format check for handle binding; threshold-key accounts cannot bind a wallet until N8 is in use | N1 |
+| Link a wallet on /profile ("Trade from X"): a HashPack (or Kabila, Blade) account on the app's network signs the bind challenge with `hedera_signMessage` over WalletConnect (`WALLETCONNECT_PROJECT_ID` is set). HashPack keeps testnet accounts separately: create or import one first, it shows "No applicable accounts" otherwise. Never signed with a real account yet; threshold-key accounts cannot bind until N8 is in use | N1 |
 | Real `ownerSig` verification (HashPack/wallet flow; today presence-only) on memory-diff confirm, profile hard-rule changes | S5, M9 |
 | Owner wallet signs pUSD withdrawals and redemptions (`confirmOwnerWithdrawal`) | N12 |
 | Current vault owner sends `transferOwnership(<threshold long-zero address>)` from its wallet before the scheduled `acceptOwnership` | N8 |

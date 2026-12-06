@@ -5,16 +5,19 @@ A Hedera DeFi agent prototype. You type a *take* ("HBAR is going to the moon", $
 runs every step through a **four-stage policy engine** and a **mirror-node simulation**, executes it as an **idempotent saga**, and writes
 every decision to an **HCS audit trail**. A **watcher** exits the position automatically when a kill condition fires; an **evidence graph**
 with a code-scored **conviction** decides hold / trim / exit as new findings arrive. The spec is [PROPOSAL.md](PROPOSAL.md) (this build
-covers the must-have tier M1–M11 and, backend and CLI only, the should/nice tiers S1–S7 and N1–N12, §12).
+covers the must-have tier M1–M11 and the should/nice tiers S1–S7 and N1–N12, §12; the web shows the agent's live steps, the Skeptic's
+review, each basket's morph panel and the check interval, the rest of S/N is backend and CLI).
 
 > **Nothing here sends a Hedera transaction by default.** Every sender (swaps, vault calls, flash runs, HCS submits, SODAX intents) is
-> dry-run unless `LIVE_TX=1`. The prototype has never been run live; see [Known gaps](#known-gaps-and-verify-items).
+> dry-run unless `LIVE_TX=1`. The first supervised live run was on Hedera testnet on 2026-12-06 (contracts deployed and verified, one vault take,
+> a rule module with a Schedule Service self-check, a factory ship; addresses in [docs/blockers.md](docs/blockers.md)); nothing was sent on mainnet.
+> See [Known gaps](#known-gaps-and-verify-items).
 
 ## Status (M1–M11, S1–S7, N1–N12)
 
 | | Module | Status | Key files |
 |---|---|---|---|
-| M1 | Take intake (web + API) | implemented; HashPack / X OAuth binding missing (single dev user) | `src/api`, `web/` |
+| M1 | Take intake (web + API) | implemented; streams the agent's steps (`/takes/stream`); /profile links an X account and a Hedera wallet; still one dev user (no real auth) | `src/api`, `web/` |
 | M2 | Thesis compiler, mandatory kill conditions | implemented | `src/agent/thesis`, `src/catalog` |
 | M3 | Basket planner over venues (SaucerSwap V1/V2, Stader, SODAX, Bonzo) | implemented; live quotes read-only; SODAX needs a wallet-bound gateway to submit | `src/agent/planner`, `src/venues`, `src/tools/bonzo.ts` |
 | M4 | Execution engine: simulation, sagas, idempotency | implemented; **dry-run only** until a live testnet step | `src/executor` |
@@ -32,12 +35,12 @@ covers the must-have tier M1–M11 and, backend and CLI only, the should/nice ti
 | S5 | Nightly memory consolidation + `MEMORY_DIFF` | implemented; diffs need `ownerSig` (presence-checked), HCS dry-run, memory writes need embeddings; no UI | `src/memory/consolidate.ts`, `src/api/memory-routes.ts`, `npm run memory:consolidate` |
 | S6 | Conviction trims/exits with guards and owner approval | implemented; `GET/POST /takes/:id/pending*`; auth is the dev-user seam; sends dry-run | `src/agent/evidence/guards.ts`, `src/services/agent.ts`, `src/api/pending-routes.ts` |
 | S7 | Rule-triggered flash deleverage from the vault | implemented; fork demo `npm run demo:deleverage` (HF 1.08 to 1.56); **testnet blocked** by Bonzo | `contracts/src/rules/DeleverageRuleModule.sol`, `src/flash/deleverage.ts`, `src/rules/deleverage.ts` |
-| N1 | X bot: mention intake, `in`/`fade`/`if`/`exit`/`status`/`trim`/`confirm`, handle binding | implemented against a fake X API; posting needs `X_POSTING_ENABLED=1` + `LIVE_TX=1` + credentials | `src/xbot`, `src/services/xbot.ts`, `src/agent/thesis/fade.ts` |
+| N1 | X bot: mention intake, `in`/`fade`/`if`/`exit`/`status`/`trim`/`confirm`, handle binding | implemented; X app keys and bot tokens configured (`npm run xbot:auth`), posting needs `X_POSTING_ENABLED=1` + `LIVE_TX=1`; handle + wallet linking on /profile | `src/xbot`, `src/services/xbot.ts`, `src/agent/thesis/fade.ts` |
 | N2 | Tokenized stock legs via SODAX | implemented, off unless `STOCKS_ENABLED=1` + owner-signed eligibility; mocks only | `src/stocks`, `src/api/stocks-routes.ts`, `src/catalog/sodax-stocks.ts` |
 | N3 | Conditional takes (limit orders or watcher triggers) | implemented; limit orders need a wallet-bound SODAX gateway, otherwise watcher | `src/conditional`, `src/venues/sodax/gateway.ts`, `npm run takes:arm` |
 | N4 | x402-paid news and a sellable evidence feed | implemented; dry-run default, tested against a local fake seller/facilitator | `src/x402`, `npm run x402` |
 | N5 | ERC-8004 identity + reputation, HCS-14 UAID | implemented; testnet registries are live, **nothing registered** (dry-run) | `src/identity`, `npm run identity` |
-| N6 | Skeptic agent between plan and confirm | implemented; API/X only (no UI) | `src/agent/skeptic`, `src/services/skeptic.ts` |
+| N6 | Skeptic agent between plan and confirm | implemented; objections and the confirm step on /new; checks facts with the research tools (prices, web search, page fetch) and knows today's date | `src/agent/skeptic`, `src/services/skeptic.ts` |
 | N7 | Scheduled-transaction approvals (HashPack `ScheduleSign`) | implemented; dry-run, HashPack UX **[verify]**, no inbox UI | `src/approvals`, `npm run approvals` |
 | N8 | Threshold-key (multisig) vault owners | implemented; nothing created or signed on a network | `src/multisig`, `npm run multisig` |
 | N9 | Saved macro skills | implemented; runs through the executor, dry-run | `src/skills`, `npm run skills` |
@@ -45,7 +48,7 @@ covers the must-have tier M1–M11 and, backend and CLI only, the should/nice ti
 | N11 | HCS-computed leaderboard | implemented; read-only, mirror run not done live | `src/leaderboard`, `npm run leaderboard` |
 | N12 | Polymarket legs on breaking news | implemented with mocks; **geoblocked here**, needs funding and a Deposit Wallet | `src/polymarket`, `npm run poly` |
 
-The S and N rows are backend and CLI only: **the web UI for these features is not built** (`web/` still covers M1–M10). Every manual step they need is in [docs/blockers.md](docs/blockers.md).
+On the web: the agent's live steps (every run, per take), the Skeptic's review (N6), each basket's morph panel with trim / exit / check-interval actions, the check interval (S4) and X + wallet linking (N1). The other S and N features are backend and CLI only. Every manual step they need is in [docs/blockers.md](docs/blockers.md).
 
 Should-have tier: **S5** nightly memory consolidation (`src/memory/consolidate.ts`, cron at `CONSOLIDATION_HOUR_UTC`, `npm run memory:consolidate`, `/memory/*` API) is implemented. Hard-rule profile changes it finds are proposals that need `POST /memory/diffs/:id/confirm` with an `ownerSig`; the MEMORY_DIFF hash is dry-run on HCS until `LIVE_TX=1`; applying memories needs `OPENROUTER_API_KEY` (embeddings). The diff has no UI yet (backend only).
 
@@ -85,7 +88,7 @@ required before it can run for real (listed in [Going live](#going-live-testnet)
 ```mermaid
 flowchart LR
   subgraph Web["web/ (Next.js)"]
-    UI[Composer · review · take detail · evidence graph · profile]
+    UI[agent transcript /new · take page + morph · hunch list · profile]
   end
   subgraph API["src/api (Hono)"]
     R[routes + SSE]
@@ -130,11 +133,11 @@ flowchart LR
   EV --> DB[(Postgres + pgvector)]
   EX --> DB
   RT -.wires.-> API & Agent & Exec & Watch
-    subgraph Chain["on-chain (contracts/, never deployed yet)"]
+    subgraph Chain["on-chain (contracts/, deployed on testnet)"]
     TV[TakeVault<br/>caps · adapters · committed exits]
     RM[rule modules<br/>poke · HSS self-schedule · deleverage]
   end
-  subgraph Edge["entry and owner surfaces (backend only)"]
+  subgraph Edge["entry and owner surfaces (mostly backend)"]
     XB[X bot · conditional takes · macros]
     AP[approvals · multisig owner]
     SK[skeptic · x402 · identity · leaderboard]
@@ -279,10 +282,10 @@ live testnet state.
 | `npm run web:build` | web typecheck, lint and production build |
 | `set LIVE_READ=1&& npx vitest run src/venues src/flash src/watcher` | live read-only tests (mirror node, JSON-RPC, SaucerSwap, Hermes, Chainlink); Windows cmd syntax. Also gates the live-read cases of `src/stocks`, `src/identity`, `src/venues/bridges` |
 
-Last full run (see [handoff.md](handoff.md), integration entry): `tsc` clean; vitest 1,700 passed / 28 skipped; forge 287 passed / 1 skipped;
-Halmos 66 properties in 7 contracts (DeleverageModule 2, DeleverageVault 4, FlashExecutor 10, FlashExecutorVault 6, RuleModule 20, ExitMath 8,
-TakeVault 16), 0 failed or timed out; `contracts:strength` 15 variants (2 controls pass, 13 broken variants caught); `demo:dry --mock-llm`,
-`demo:fork`, `demo:vault`, `demo:deleverage` and `web:build` pass. Postgres-backed tests skip without a reachable database.
+Last runs (2026-12-06, see [handoff.md](handoff.md)): `tsc` clean; vitest 1,791 passed / 28 skipped; forge 299 passed / 1 skipped;
+Halmos 68 properties in 7 contracts (RuleModule now 22 with the per-take interval), 0 failed or timed out (run `forge build --ast --force`
+first if Halmos reports `KeyError: 'ast'`); `contracts:strength` 16 variants; web `tsc` and lint clean. `demo:*` and `web:build` were last run
+in the integration entry. Postgres-backed tests skip without a reachable database.
 
 ## Safety switches
 
@@ -305,31 +308,31 @@ TakeVault 16), 0 failed or timed out; `contracts:strength` 15 variants (2 contro
 
 ## Going live (testnet)
 
-None of this has been done; each item needs an operator.
+Testnet steps 1 and 5 (contracts) were done on 2026-12-06; the rest needs an operator. Deployed addresses and the `.env` lines: [docs/blockers.md](docs/blockers.md).
 
-1. Set `LIVE_TX=1` for a single run of `npm run dev`; fund the testnet operator (done: ~999 HBAR) and keep takes small.
-2. Deploy the flash executor (`contracts/script/DeployFlashExecutor.s.sol`, see `contracts/README.md`), set `FLASH_EXECUTOR_TESTNET`,
-   seed the Bonzo testnet reserves (wrap HBAR → WHBAR → deposit; USDC), grant `approveDelegation` on the variable debt token, open the
+1. Done: supervised `LIVE_TX=1` runs with the funded testnet operator; the API runs dry otherwise. Keep takes small.
+2. The flash executor is deployed (`setup()` and `setVault` done, `FLASH_EXECUTOR_TESTNET`); still to do: seed the Bonzo testnet reserves (wrap HBAR → WHBAR → deposit; USDC), grant `approveDelegation` on the variable debt token, open the
    borrower's position, then set `LIQUIDATION_MONITOR=1`. **Blocked** until Bonzo prices its testnet reserves and fixes the incentives
    controller (see Known gaps); `npm run demo:fork` runs the same steps on a local fork meanwhile.
 3. Optional: add HBAR/USD to the `PYTH_API_KEY` grants for streaming HBAR prices; until then HBAR/USD comes from Chainlink (`npm run doctor`
    lists which feeds the key reads).
 4. Mainnet (SODAX, Stader, real SaucerSwap prices) only with a small float and a wallet-bound SODAX gateway.
 5. Should/Nice tiers (each is dry-run until its step is done; the full deduplicated list with exact actions is [docs/blockers.md](docs/blockers.md)):
-   - Contracts: deploy `DeployTakeVault.s.sol`, `DeployRuleModuleFactory.s.sol` and the deleverage factory (funded key, `LIVE_TX=1`, `--broadcast`), then owner setup (limits, feeds, `setAdapter`, `approveRuleTemplate` / `approveDeleverageTemplate`, `setFlashExecutor`), HBAR to each module, and set `TAKE_VAULT_*`, `RULE_FACTORY_*`, `DELEVERAGE_RULE_FACTORY_*`. Run an audit before real funds.
-   - Accounts and keys: `OPENROUTER_API_KEY` (consolidation), `ANTHROPIC_API_KEY` (factory), X app + OAuth tokens (N1), x402 facilitator and news endpoint (N4), `AGENT_PUBLIC_URL` and `LIVE_TX=1 npm run identity -- register` (N5), Polymarket Deposit Wallet and Session Key (N12), key holders' public keys (N8).
+   - Contracts: done on testnet (vault, adapters, both rule factories with per-take intervals, deleverage factory, flash executor; owner setup; one AI audit). Mainnet repeats the same steps; get a human audit before real funds.
+   - Accounts and keys: done: `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, X app + bot tokens (N1). Open: x402 facilitator and news endpoint (N4), `AGENT_PUBLIC_URL` and `LIVE_TX=1 npm run identity -- register` (N5), Polymarket Deposit Wallet and Session Key (N12), key holders' public keys (N8).
    - Humans: HashPack `ScheduleSign` (N7, N8), owner wallet signatures for `ownerSig`, stock attestation and Polymarket withdrawals.
 
 ## Known gaps and [verify] items
 
-- **No live transaction has ever been sent.** The send paths (`createSdkSender`, HCS transport, flash executor, SODAX submit) are unit-tested
-  with mocks; the first live run is the real test.
+- **Live sends so far (testnet, 2026-12-06):** contract deploys and owner setup, HCS publishing, one vault take (`openTake` + `vault.execute`),
+  rule-module installs and Schedule Service self-checks, a factory ship. SODAX submission, bridges, x402, Polymarket and anything on mainnet
+  were never sent.
 - **HSS self-scheduling (S4) ran once on testnet (2026-12-06).** A schedule booked from the module's own frame (a full contract, which avoids
   hiero-consensus-node#27263) executed at its booked second and the poke booked the next one. Measured: the scheduled call cost 2.58 HBAR, less than the
   4M gas limit (about 7.3 HBAR at 181 tinybars a gas), but the module must hold the whole limit or the call fails with `INSUFFICIENT_PAYER_BALANCE`, so
-  `MIN_RESERVE` (2 HBAR) is too low and a 15-minute interval costs about 250 HBAR a day per open take; the keeper flags a reserve below the priced gas
-  limit. A module needs an HBAR reserve sent to its address (no code path
-  funds it from the vault); a rule that fired but left the take open (a route failed) is not re-scheduled on-chain, the off-chain keeper retries it.
+  `MIN_RESERVE` is now 8 HBAR and the check interval is a per-take module parameter (300 s to 30 days; at 15 minutes a take costs about 250 HBAR a day).
+  The installer and the factory send each new module its reserve from the operator (gas-limit hold + about 2.6 HBAR per check over the horizon,
+  capped by `RULE_RESERVE_MAX_HBAR`) and arm it; nothing funds it from the vault, and changing a live take's interval needs a new module. A rule that fired but left the take open (a route failed) is not re-scheduled on-chain, the off-chain keeper retries it.
   HSS throttling under many open takes is the PROPOSAL's open question 4: one schedule per module, spread by a jittered back-off; the keeper-module
   alternative is described in `contracts/README.md` and not built.
 - **The contract factory (S3) has shipped one composition live (testnet) and run one paid audit (the vault surface, $4.79).** Free-form generation and the
@@ -353,7 +356,9 @@ None of this has been done; each item needs an operator.
 - **SODAX:** the default gateway has no wallet, so intents cannot be submitted even with `LIVE_TX=1`; bridge-in/out are planned and quoted
   only. The per-asset minimum notional is a planning floor, not the solver's value; the bridge fee is assumed 0.
 - **Testnet funding:** the operator holds HBAR only, so testnet takes are funded in HBAR (`Runtime.fundingAsset`). The planner builds no leg
-  for the funding asset itself, so an HBAR take on testnet becomes the HBAR/USDC LP leg alone. Mainnet takes are funded in USDC.
+  for the funding asset itself, and testnet has no V2 HBAR/USDC pool to add liquidity to, so a bullish HBAR take on testnet builds no basket;
+  a bullish SAUCE take buys SAUCE (whose exit route then fails on-chain for lack of a feed), and a bearish take needs risk dial 3 and Bonzo
+  borrowing (broken on testnet). Mainnet takes are funded in USDC.
 - **Dry-run fidelity:** dependent steps cannot be simulated honestly without the earlier steps' effects; with `dryRunDependentReverts` (set by
   the services) their revert is recorded as `simulationUnverified`. Independent steps always gate.
 - **Mainnet V2 quotes** go through the mirror node (Hashio blacklists the mainnet QuoterV2) and the public mirror rate-limits
@@ -370,14 +375,14 @@ None of this has been done; each item needs an operator.
 - **Fork emulation:** hedera-forking emulates the int64 HTS `mintToken` only, so the WHBAR helper's `deposit()` (wrap HBAR) reverts on the
   fork, and the demo deals WHBAR instead. `FlashExecutor.setup()` also reverts there (no `associateToken` for contracts), but the emulation
   does not enforce associations.
-- **Flash:** `FlashExecutor` is not deployed to testnet; `check_ceilDiv_isCeiling` is proven only below 2^24 (fuzz-covered above); only some `reach_*` /
+- **Flash:** `FlashExecutor` is deployed on testnet but unusable while Bonzo's testnet oracle is broken; `check_ceilDiv_isCeiling` is proven only below 2^24 (fuzz-covered above); only some `reach_*` /
   `checkBroken_*` Halmos functions were run (commands in `contracts/README.md`).
 - **X bot (N1):** `src/xbot` polls `GET /2/users/{id}/mentions` (`npm run dev:xbot`, `xbot:once`, `xbot:parse -- "<text>"`; the all-in-one `npm run dev`
   starts it only when `X_BEARER_TOKEN` and `X_BOT_USER_ID` are set). Commands are parsed by code (`in`, `fade`, `if … , in`, `exit`, `status`, `trim`);
-  the model reads only the cleaned referenced post. Posting needs `LIVE_TX=1` **and** `X_POSTING_ENABLED=1`, otherwise replies are logged. It has only run
-  against a fake X API: going live needs an X developer account with pay-per-use credits, the app keys and the bot's OAuth 2.0 user tokens.
-  Handle binding is backend only (`POST /bind/x/start|complete`, `POST /bind/wallet`; migration 031); a handle trades only with both an X
-  sign-in and a verified wallet signature. Mentions older than 30 minutes are ignored, `fade` of a bullish post needs risk dial 3 (it is a short),
+  the model reads only the cleaned referenced post. Posting needs `LIVE_TX=1` **and** `X_POSTING_ENABLED=1`, otherwise replies are logged. The app
+  keys and the bot's OAuth 2.0 tokens are configured (`npm run xbot:auth`). Handle binding: /profile "Trade from X" signs in with X and links a
+  Hedera wallet by a `hedera_signMessage` signature from a browser wallet extension over WalletConnect (`WALLETCONNECT_PROJECT_ID`; the wallet
+  needs an account on the app's network, so HashPack needs a testnet account); a handle trades only with both. Mentions older than 30 minutes are ignored, `fade` of a bullish post needs risk dial 3 (it is a short),
   and a take that needs clarification must be answered in the app. X replies to a take opened by a *different* process are found by polling `hcs_messages`.
 - **Identity and approval:** one dev user (X handles bind to app users, but policy and profile still resolve through the runtime's single user); owner approval is an API-level flag, `ownerSig` is checked for presence,
   not verified. Approval and clarifications still live in `watcher_state` under `api:intake:<id>`; the entry condition moved to
@@ -387,14 +392,16 @@ None of this has been done; each item needs an operator.
   wallet-bound gateway is injected; the default gateway has none), everything else is watched by the trigger loop. A filled limit order
   marks the take `open` but the executor ledger does not reconcile the fill (no execution rows); the SDK hash `getStatus` keys on for
   limit orders is a [verify] item.
-- **S and N tiers are backend and CLI only; the web UI for them is not built** (no diff, pending-decision, Skeptic, approvals inbox, macro, leaderboard, identity or vault screens). Still not built: Supra as a second oracle (unverified on Hedera), the HSS keeper-module alternative, Hedera DID issuance for the UAID (documented only), a CCIP bridge-in, contract-key owners for N8, and a Polygon signer/`RedeemPort`/`WithdrawPort` for live Polymarket sweeps and redemptions. Capabilities marked `[verify]` in PROPOSAL §11 (Stader testnet, HLiquity) stay `false` in `src/config/networks.ts`.
-- **Contracts S1/S2/S4/S7 were never deployed and never audited.** The six vault invariants and the rule primitives are proved with Halmos on the real contracts (66 properties, 0 failed) and fuzzed with Foundry (287 tests), but only against mocks and local forks; the vault's adapters' HTS behaviour is only exercised on the fork. Day limits use a fixed UTC day, not a rolling window; a failed exit route emits `ExitRouteFailed` and keeps the take open. SODAX legs stay on the operator account (SODAX intents from a contract are **[verify]**), and Chainlink feeds on testnet exist only for HBAR/USD and USDC/USD.
-- **Auth and signatures:** the S6 pending-decision endpoints trust the `userOf` dev-user seam (real auth belongs in `resolveUser`); `ownerSig` is presence-checked except for stock eligibility with `STOCKS_OWNER_ADDRESS`; HashPack's `signMessages` format and `ScheduleSign` UX are **[verify]**.
+- **Web screens still missing:** memory diffs, pending decisions, the approvals inbox, macros, leaderboard, identity and vault-owner screens (the web has the agent's live steps, the Skeptic's review, morphs, check intervals and X + wallet linking). Still not built: Supra as a second oracle (unverified on Hedera), the HSS keeper-module alternative, Hedera DID issuance for the UAID (documented only), a CCIP bridge-in, contract-key owners for N8, and a Polygon signer/`RedeemPort`/`WithdrawPort` for live Polymarket sweeps and redemptions. Capabilities marked `[verify]` in PROPOSAL §11 (Stader testnet, HLiquity) stay `false` in `src/config/networks.ts`.
+- **Contracts are deployed on testnet only and have had one AI audit** (pashov, vault surface: 0 high / 8 medium, mostly operator trust), no human audit. The vault invariants and the rule primitives are proved with Halmos on the real contracts and fuzzed with Foundry; the adapters' HTS association and transfers worked live on testnet for one SaucerSwap leg. Day limits use a fixed UTC day, not a rolling window; a failed exit route emits `ExitRouteFailed` and keeps the take open. SODAX legs stay on the operator account (SODAX intents from a contract are **[verify]**), and Chainlink feeds on testnet exist only for HBAR/USD and USDC/USD.
+- **Auth and signatures:** the S6 pending-decision endpoints trust the `userOf` dev-user seam (real auth belongs in `resolveUser`); `ownerSig` is presence-checked except for stock eligibility with `STOCKS_OWNER_ADDRESS`; the wallet link verifies a `hedera_signMessage` SignatureMap against the account key on the mirror node (not yet signed with a real HashPack account); HashPack's `ScheduleSign` UX is **[verify]**.
 - **Approvals/multisig:** a schedule that executed is trusted as done (a reverted inner `ContractExecute` is not re-read); owner approvals publish to the agent topic; a threshold owner needs the vault deployed first and a `transferOwnership` from the current owner's wallet.
 - **Memory (S5):** `tauTrim`/`tauExit` changes are proposals (only `preferredVenues` and `trimPct` apply directly); without embeddings the nightly job applies retirements and the profile part and defers memory writes.
 - **Skeptic/X/stocks/macros:** a model failure asks the owner to confirm instead of clearing; X replies go to the mention post; stock swaps and the $5 floor were never tested with SODAX, and `BLOCKED_STOCK_JURISDICTIONS` needs legal review; macro takes only unwind through the legs `attachMacroLegs` records and native Hedera steps (association, transfers) are not expressible; a limit-order fill opens the take without executor ledger rows.
 - **Bridges/Polymarket/x402:** nothing was sent; bridge steps do not go through the TakeVault; the USDC take funding asset is not bridgeable with LayerZero/CCIP/Axelar; x402 was tested against a local fake seller and facilitator only (facilitator HBAR/`0.0.0` fee-payer support is **[verify]**); this machine is geoblocked for Polymarket.
 - **Leaderboard (N11):** P&L uses USD amounts from receipts, not on-chain price lookups; fades are paper positions scored as the negative of the faded take's return (floored at -100%).
-- **`web/`** pins TypeScript 5.9 (Next compatibility); the root uses TypeScript 7.
+- **Agent harness:** every prompt carries the current date and time; the thesis compiler and the Skeptic call `web_search` (Brave or Tavily when a key is set, else Anthropic's server-side search), `fetch_page` (public http(s) only, text fenced as untrusted) and `market_snapshot`. The Polymarket forecaster and the evidence labeller do not use the tools yet; trims and exits the evidence agent runs do not record executor steps.
+- **Local ports:** Empryo's phone-service bridge also listens on `127.0.0.1:8787`; the API binds `0.0.0.0` + `[::]`, so browsers reach it over `::1`, but a client resolving `localhost` to `127.0.0.1` gets the bridge. Set `API_PORT` and `NEXT_PUBLIC_API_URL` to another port if that bites.
+- **`web/`** pins TypeScript 5.9 (Next compatibility); the root uses TypeScript 7. Start the dev server from the repo root (`npm run dev:web`): with `web/` as the working directory, a log file the tooling writes under `web/` makes Next reload in a loop.
 - **[verify] markers in code:** Bonzo reserve list on testnet, SaucerSwap fee tier 1500 tick spacing, SODAX bridge fee and money-market rates,
   Stader contract IDs (plugin defaults confirmed by a live `isStakePaused()` read).
