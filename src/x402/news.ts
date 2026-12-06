@@ -3,7 +3,10 @@
 // scored by code like any other finding (source type 'x402'). The payment is attributed to the FIRST item of a response (GraphMeta.cost),
 // so a response is never counted twice. A denied payment (budget, caps) simply yields no evidence.
 //
-// Endpoint contract (what a seller has to speak): GET <endpoint>?symbols=HBAR,SAUCE answers JSON — an array or an object holding
+// The same purchase (`buyFromEndpoint`) backs the agent's `buy_news` tool (src/agent/tools/news.ts) during compose and review.
+//
+// Endpoint contract (what a seller has to speak): GET <endpoint>?symbols=HBAR,SAUCE (or ?asset=HBAR when the configured URL carries an
+// `asset` parameter; an upper-case path segment like /signal/HBAR-USDC pins the endpoint to those assets) answers JSON — an array or an object holding
 // `items` / `articles` / `news` / `results` / `data` — of { title|headline, summary|description|text|content, url|link, publishedAt }.
 // Plain text is accepted as a single item.
 import { sanitizeUntrusted } from "../agent/evidence/parse.js";
@@ -14,7 +17,7 @@ import { createLogger, type Logger } from "../lib/log.js";
 import type { Clock } from "../shared/ports.js";
 import type { X402Client } from "./client.js";
 import { endpointOf } from "./client.js";
-import type { X402Cost } from "./types.js";
+import type { X402Cost, X402Payment, X402Quote } from "./types.js";
 
 export interface NewsEvidence {
   content: string;
@@ -69,7 +72,7 @@ export function endpointOrigins(endpoints: readonly string[]): string[] {
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim().length > 0 ? v : undefined);
 
-interface ParsedItem {
+export interface ParsedItem {
   content: string;
   url?: string;
 }
@@ -147,39 +150,18 @@ export function createPaidNewsSource(deps: PaidNewsDeps): PaidNewsSource {
       const seen = new Set(state.seen);
       const out: NewsEvidence[] = [];
       for (const endpoint of deps.endpoints) {
-        let url: URL;
-        try {
-          url = new URL(endpoint);
-        } catch {
-          logger.warn("X402_NEWS_ENDPOINTS entry is not a URL; skipped");
-          continue;
-        }
-        if (!url.searchParams.has("symbols")) url.searchParams.set("symbols", take.assets.join(","));
-        const result = await deps.client.fetch(url.href, { takeId: take.id });
-        const ref = endpointOf(url);
-        if (result.kind === "denied") {
-          logger.info("paid news not bought: refused by policy", { takeId: take.id, endpoint: ref, reasons: result.decision.reasons.map((r) => r.rule) });
-          continue;
-        }
-        if (result.kind === "payment_required_dry_run") {
-          logger.info("paid news not bought: dry-run (LIVE_TX unset)", { takeId: take.id, endpoint: ref, usd: result.quote.usd });
-          continue;
-        }
-        if (result.kind !== "paid" && !(result.kind === "free" && result.status >= 200 && result.status < 300)) {
-          logger.info("paid news unavailable", { takeId: take.id, endpoint: ref, kind: result.kind, reason: "reason" in result ? result.reason : undefined });
-          continue;
-        }
-        const items = parseNewsItems(result.json, result.body, maxItems);
-        let costPending = result.kind === "paid" ? result.cost : undefined;
-        for (const item of items) {
+        const bought = await buyFromEndpoint({ client: deps.client, logger, maxItems }, endpoint, { assets: take.assets, takeId: take.id });
+        if (!bought) continue;
+        let costPending = bought.cost;
+        for (const item of bought.items) {
           const key = sha256Hex(item.content);
           if (seen.has(key)) continue;
           seen.add(key);
           out.push({
             content: item.content,
             sourceType: "x402",
-            sourceRef: item.url ?? ref,
-            label: new URL(ref).host,
+            sourceRef: item.url ?? bought.endpoint,
+            label: bought.source,
             ...(costPending ? { costUsd: costPending.usd, cost: costPending } : {}),
           });
           costPending = undefined;
@@ -190,6 +172,99 @@ export function createPaidNewsSource(deps: PaidNewsDeps): PaidNewsSource {
       return out;
     },
   };
+}
+
+export type NewsPurchaseOutcome = "bought" | "free" | "dry_run" | "refused" | "unavailable" | "failed";
+
+/** One ask of one endpoint: what came back, what it cost (bought) or would cost (dry_run, refused), and why not when it failed. */
+export interface NewsPurchase {
+  /** Host of the endpoint ("usevouch.fly.dev"). */
+  source: string;
+  /** origin + path (no query string). */
+  endpoint: string;
+  outcome: NewsPurchaseOutcome;
+  /** Sanitized, capped items (bought / free only). Still untrusted: fence them before a model reads them. */
+  items: ParsedItem[];
+  cost?: X402Cost;
+  payment?: X402Payment;
+  quote?: X402Quote;
+  reason?: string;
+}
+
+const UNDERLYING: Record<string, string> = { WHBAR: "HBAR", HBARX: "HBAR", WBTC: "BTC", WETH: "ETH" };
+const PINNED_SEGMENT = /^[A-Z0-9]{2,12}(?:[-_][A-Z0-9]{2,12})*$/;
+
+/**
+ * The URL that asks `endpoint` about `assets`, or undefined when the endpoint is pinned to other assets. An `asset` query parameter is
+ * pointed at the first requested asset (unless it already names one of them); an upper-case path segment such as `/signal/HBAR-USDC`
+ * pins the endpoint to those assets; any other endpoint gets `symbols=` (unless it has one).
+ */
+export function endpointFor(endpoint: string, assets: readonly string[]): URL | undefined {
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return undefined;
+  }
+  // Wrapped and liquid-staked variants are asked about their underlying (sellers cover HBAR, not HBARX).
+  const wanted = [...new Set(assets.map((a) => a.trim().toUpperCase()).filter((a) => a.length > 0).flatMap((a) => (UNDERLYING[a] ? [a, UNDERLYING[a]] : [a])))];
+  if (wanted.length === 0) return undefined;
+  const pinned = url.pathname
+    .split("/")
+    .map((s) => decodeURIComponent(s))
+    .filter((s) => PINNED_SEGMENT.test(s) && /[A-Z]/.test(s))
+    .flatMap((s) => s.split(/[-_]/));
+  if (pinned.length > 0) return wanted.some((a) => pinned.includes(a)) ? url : undefined;
+  const current = url.searchParams.get("asset");
+  if (current !== null) {
+    if (!wanted.includes(current.toUpperCase())) url.searchParams.set("asset", wanted[0]!);
+    return url;
+  }
+  if (!url.searchParams.has("symbols")) url.searchParams.set("symbols", wanted.join(","));
+  return url;
+}
+
+/**
+ * Asks one configured endpoint about `assets` through the paying client (policy caps, allowed origins, x402_payments row and HCS
+ * X402_PAYMENT envelope all apply there). Undefined when the endpoint is not about these assets or is not a URL.
+ */
+export async function buyFromEndpoint(
+  deps: { client: Pick<X402Client, "fetch">; logger?: Logger; maxItems?: number },
+  endpoint: string,
+  request: { assets: readonly string[]; takeId?: string },
+): Promise<NewsPurchase | undefined> {
+  const logger = deps.logger ?? createLogger("x402:news");
+  const url = endpointFor(endpoint, request.assets);
+  if (!url) {
+    logger.debug("x402 endpoint skipped: not a URL or about other assets", { assets: request.assets });
+    return undefined;
+  }
+  const ref = endpointOf(url);
+  const base = { source: url.host, endpoint: ref, items: [] as ParsedItem[] };
+  const takeLog = request.takeId ? { takeId: request.takeId } : {};
+  const result = await deps.client.fetch(url.href, request.takeId ? { takeId: request.takeId } : {});
+  switch (result.kind) {
+    case "denied": {
+      const reasons = result.decision.reasons.filter((r) => r.severity !== "info");
+      logger.info("paid news not bought: refused by policy", { ...takeLog, endpoint: ref, reasons: reasons.map((r) => r.rule) });
+      return { ...base, outcome: "refused", quote: result.quote, reason: reasons.map((r) => `${r.rule}: ${r.message}`).join("; ") || "refused by policy" };
+    }
+    case "payment_required_dry_run":
+      logger.info("paid news not bought: dry-run (LIVE_TX unset)", { ...takeLog, endpoint: ref, usd: result.quote.usd });
+      return { ...base, outcome: "dry_run", quote: result.quote, reason: "dry-run (LIVE_TX unset): nothing was paid" };
+    case "paid":
+      return { ...base, outcome: "bought", items: parseNewsItems(result.json, result.body, deps.maxItems ?? 5), cost: result.cost, payment: result.payment };
+    case "free":
+      if (result.status >= 200 && result.status < 300) return { ...base, outcome: "free", items: parseNewsItems(result.json, result.body, deps.maxItems ?? 5) };
+      logger.info("paid news unavailable", { ...takeLog, endpoint: ref, status: result.status });
+      return { ...base, outcome: "unavailable", reason: `the endpoint answered ${result.status}` };
+    case "payment_failed":
+      logger.warn("paid news: payment failed", { ...takeLog, endpoint: ref, reason: result.reason, indeterminate: result.indeterminate });
+      return { ...base, outcome: "failed", quote: result.quote, ...(result.payment ? { payment: result.payment } : {}), reason: result.indeterminate ? `${result.reason} (indeterminate: funds may have moved)` : result.reason };
+    default:
+      logger.info("paid news unavailable", { ...takeLog, endpoint: ref, kind: result.kind, reason: result.reason });
+      return { ...base, outcome: "unavailable", reason: result.reason };
+  }
 }
 /** A record without title/summary as one `key: value; ...` text (scalars, one nesting level), or undefined when it has none. */
 function flattenRecord(o: Record<string, unknown>): string | undefined {

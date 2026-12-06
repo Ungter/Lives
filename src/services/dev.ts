@@ -1,5 +1,7 @@
 // `npm run dev`: API + kill-condition watcher + evidence agent (+ liquidation monitor with LIQUIDATION_MONITOR=1) in one process.
 // `--only=api|watcher|cron|xbot` starts just one part (npm run dev:api / dev:watcher / dev:xbot); graph events then travel through Postgres LISTEN/NOTIFY.
+// Monitoring (rule watcher, market sampler, paid x402 news for open takes) lives in the watcher part: `--only=api` alone composes takes
+// (the thesis compiler and the Skeptic can still call buy_news) but never monitors them; run `npm run dev` or add `--only=watcher`.
 // The X bot (N1) also runs in the all-in-one mode, but only when X_BEARER_TOKEN and X_BOT_USER_ID are set.
 // The cron part (src/services/cron.ts) also runs in the all-in-one mode; lanes register their jobs there.
 import { pathToFileURL } from "node:url";

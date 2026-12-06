@@ -41,6 +41,11 @@ export interface X402ClientDeps {
   /** Force a dry-run even when LIVE_TX=1 (tests, CLIs). A live payment can never be forced from here. */
   dryRun?: boolean;
   timeoutMs?: number;
+  /**
+   * The payer's balance of an asset in atomic units ("0.0.0" = HBAR in tinybars), or undefined when unknown. When given, an offer the
+   * payer cannot cover is skipped (e.g. a seller asking 0.01 USDC or 0.1 HBAR from an operator holding no USDC pays in HBAR).
+   */
+  balanceOf?: (assetId: string) => Promise<bigint | undefined>;
   maxBodyBytes?: number;
 }
 
@@ -171,6 +176,13 @@ export function createX402Client(deps: X402ClientDeps): X402Client {
       if (!value) {
         why = `asset ${req.asset} is not USDC or priced HBAR`;
         continue;
+      }
+      if (deps.balanceOf) {
+        const held = await deps.balanceOf(req.asset).catch(() => undefined);
+        if (held !== undefined && held < BigInt(req.amount)) {
+          why = `the payer holds too little ${value.symbol} (${held} of ${req.amount} atomic units)`;
+          continue;
+        }
       }
       const quote: X402Quote = {
         endpoint: endpointOf(url),

@@ -2,19 +2,27 @@
 //   x402 probe <url> [--take-id <id>] [--live]   asks the endpoint, prints the payment requirements, the USD value and the policy verdict.
 //                                                Dry-run unless --live AND LIVE_TX=1; only origins in X402_NEWS_ENDPOINTS can be probed.
 //   x402 payments [--take-id <id>] [--direction buy|sell]   the x402_payments ledger
-//   x402 news --take-id <id>                     one paid-news pass for a take (same code path as the market sampler; dry-run unless LIVE_TX=1)
-// Payments go through the policy engine's x402 rule (per-request, per-take, daily caps); nothing is paid without LIVE_TX=1.
+//   x402 news --take-id <id> [--live]            one paid-news pass for a take (same code path as the market sampler)
+//   x402 news --asset HBAR [--source <host>] [--take-id <id>] [--live]
+//                                                one call of the agent's buy_news tool (what the thesis compiler and the Skeptic run)
+// Payments go through the policy engine's x402 rule (per-request, per-take, daily caps); nothing is paid without --live AND LIVE_TX=1.
+// The watcher's market sampler buys for open takes on its own: it runs in `npm run dev` (all parts) or `npm run dev -- --only=watcher`,
+// not with `--only=api`.
 import { pathToFileURL } from "node:url";
 
 export interface CliArgs {
   command: "probe" | "payments" | "news";
   url?: string;
   takeId?: string;
+  /** news: buy for this asset through the agent's buy_news tool (no take needed). */
+  asset?: string;
+  /** news --asset: only endpoints whose URL contains this (e.g. a host). */
+  source?: string;
   direction?: "buy" | "sell";
   live: boolean;
 }
 
-const USAGE = "usage: x402 probe <url> [--take-id <id>] [--live] | payments [--take-id <id>] [--direction buy|sell] | news --take-id <id>";
+const USAGE = "usage: x402 probe <url> [--take-id <id>] [--live] | payments [--take-id <id>] [--direction buy|sell] | news (--take-id <id> | --asset <ticker> [--source <host>]) [--live]";
 
 export function parseArgs(argv: readonly string[]): CliArgs {
   const [command, ...rest] = argv;
@@ -30,6 +38,8 @@ export function parseArgs(argv: readonly string[]): CliArgs {
     };
     const is = (name: string) => arg === `--${name}` || arg.startsWith(`--${name}=`);
     if (is("take-id")) args.takeId = value("take-id");
+    else if (is("asset") && command === "news") args.asset = value("asset");
+    else if (is("source") && command === "news") args.source = value("source");
     else if (is("direction")) {
       const d = value("direction");
       if (d !== "buy" && d !== "sell") throw new Error("--direction must be buy or sell");
@@ -39,7 +49,7 @@ export function parseArgs(argv: readonly string[]): CliArgs {
     else throw new Error(`unknown argument "${arg}"\n${USAGE}`);
   }
   if (command === "probe" && !args.url) throw new Error(`probe needs a URL\n${USAGE}`);
-  if (command === "news" && !args.takeId) throw new Error(`news needs --take-id\n${USAGE}`);
+  if (command === "news" && !args.takeId && !args.asset) throw new Error(`news needs --take-id or --asset\n${USAGE}`);
   return args;
 }
 
@@ -66,6 +76,23 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     const live = args.live && env.LIVE_TX;
     if (args.live && !env.LIVE_TX) out("LIVE_TX is not 1: dry-run");
     const x402 = buildX402(rt, { dryRun: !live });
+    if (args.command === "news" && args.asset) {
+      // The agent's buy_news tool, exactly as the thesis compiler and the Skeptic call it.
+      if (x402.endpoints.length === 0) throw new Error("X402_NEWS_ENDPOINTS is not set");
+      const { buyNewsTool } = await import("../agent/tools/news.js");
+      const takeId = args.takeId;
+      const tool = buyNewsTool({ client: x402.client, endpoints: x402.endpoints, network: rt.network, ...(takeId ? { takeId: () => takeId } : {}) });
+      const input = { asset: args.asset, ...(args.source ? { source: args.source } : {}) };
+      out(tool.title(input));
+      const res = await tool.run(input);
+      out(tool.summarize!(res));
+      for (const p of res.purchases) {
+        out(`  ${p.source}  ${p.outcome}${p.price ? `  ${p.price} ($${(p.usd ?? 0).toFixed(4)})` : ""}${p.txId ? `  tx ${p.txId}` : ""}${p.hashscanUrl ? `  ${p.hashscanUrl}` : ""}${p.reason ? `  (${p.reason})` : ""}`);
+        for (const i of p.items) out(`    ${i.content}${i.url ? `  <${i.url}>` : ""}`);
+      }
+      if (res.purchases.some((p) => p.outcome === "failed")) process.exitCode = 2;
+      return;
+    }
     if (args.command === "news") {
       if (!x402.news) throw new Error("X402_NEWS_ENDPOINTS is not set");
       const legs = await rt.db.query<{ asset: string }>("SELECT DISTINCT asset FROM legs WHERE take_id = $1 AND status = 'open'", [args.takeId]);

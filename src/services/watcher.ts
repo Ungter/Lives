@@ -49,7 +49,12 @@ export function startWatcherServices(rt: Runtime, options: WatcherServiceOptions
   stops.push(() => watcher.stop());
 
   if (options.agent && (options.sampler ?? true)) {
-    const news = options.news === false ? undefined : options.news ?? buildX402(rt).news;
+    const x402 = options.news === undefined ? buildX402(rt) : undefined;
+    const news = options.news === false ? undefined : options.news ?? x402?.news;
+    rt.logger.info("market sampler up", {
+      paidNews: news ? (x402 ? x402.endpoints.map((e) => e.replace(/^https?:\/\//, "").split(/[/?#]/)[0]) : "custom") : "off (X402_NEWS_ENDPOINTS unset)",
+      ...(x402 ? { paying: x402.client.live } : {}),
+    });
     const sampler = startMarketSampler({
       db: rt.db,
       prices: rt.prices,

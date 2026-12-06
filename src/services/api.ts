@@ -5,7 +5,8 @@ import { planBasket } from "../agent/planner/index.js";
 import { buildConditionalTakes } from "../conditional/runtime.js";
 import { createLogger } from "../lib/log.js";
 import { systemClock } from "../lib/clock.js";
-import { createResearchTools } from "../agent/tools/index.js";
+import { createResearchTools, type BuyNewsDeps } from "../agent/tools/index.js";
+import { buildX402 } from "./x402.js";
 import { DEFAULT_CHECK_INTERVAL_SEC, FALLBACK_GAS_PRICE_TINYBAR, MIN_RESERVE_HBAR, estimateCheckCost } from "../rules/cost.js";
 import { getProfile, retrieve } from "../memory/index.js";
 import type { ExecutorPort } from "../shared/ports.js";
@@ -66,14 +67,27 @@ export async function checkCostFor(rt: Pick<Runtime, "rpc" | "prices">): Promise
   return { hbarPerCheck: cost.hbarPerCheck, reserveHbar: Math.max(MIN_RESERVE_HBAR, cost.upfrontHbar), ...(usdPerHbar ? { usdPerHbar } : {}) };
 }
 
+/** buy_news deps over the runtime's shared x402 client, or undefined without X402_NEWS_ENDPOINTS (or when the client cannot be built). */
+export function buyNewsDepsFor(rt: Runtime): BuyNewsDeps | undefined {
+  try {
+    const x402 = buildX402(rt);
+    return x402.endpoints.length > 0 ? { client: x402.client, endpoints: x402.endpoints, network: rt.network } : undefined;
+  } catch (err) {
+    rt.logger.warn("x402 client unavailable; buy_news is off", { err: err instanceof Error ? err.message : String(err) });
+    return undefined;
+  }
+}
+
 /**
  * ApiDeps over the runtime. `executor` may be a wrapped executor (see agent.ts: seeds the evidence graph when a take opens).
  * The planner gets the policy engine, so a leg the engine would deny is noted and dropped at proposal time, not at execution time.
  */
 export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort; agent?: ApiDeps["agent"]; skeptic?: ApiDeps["skeptic"] } = {}): ApiDeps {
   const identity = buildIdentity(rt);
-  // Research tools for the thesis compiler and the Skeptic: web search (when a provider is configured), page fetch, oracle prices.
-  const tools = createResearchTools({ env: rt.env, prices: rt.prices, clock: systemClock });
+  // Research tools for the thesis compiler and the Skeptic: web search (when a provider is configured), page fetch, oracle prices and
+  // paid news over x402 (buy_news, when X402_NEWS_ENDPOINTS is set; policy-capped, dry-run unless LIVE_TX=1).
+  const news = buyNewsDepsFor(rt);
+  const tools = createResearchTools({ env: rt.env, prices: rt.prices, clock: systemClock, ...(news ? { news } : {}) });
   // The Skeptic's paper fades are attributed to its ERC-8004 identity once registered (else SKEPTIC_IDENTITY).
   const skeptic = overrides.skeptic ?? buildSkeptic(rt, { identity: () => identity.skepticIdentity(), tools });
   return {
