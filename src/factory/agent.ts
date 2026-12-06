@@ -10,6 +10,7 @@ import { cpSync, existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { AgentFailure, AgentRequest, AgentResult, AgentRunner, AuditFinding, AuditRequest, AuditResult } from "./types.js";
 import { FREE_FORM_CONTRACT, FREE_FORM_PATH } from "./templates.js";
+import { timeContext } from "../llm/context.js";
 
 const RESULT_PREFIX = "FACTORY_RESULT ";
 
@@ -148,7 +149,7 @@ export function createSubprocessAgent(options: SubprocessAgentOptions): AgentRun
   return {
     async generate(request: AgentRequest): Promise<AgentResult> {
       try {
-        const out = parseAgentOutput(await exec({ op: "generate", workdir: request.workdir, prompt: buildGeneratePrompt(request), system: GENERATE_SYSTEM, ...common }));
+        const out = parseAgentOutput(await exec({ op: "generate", workdir: request.workdir, prompt: buildGeneratePrompt(request), system: `${timeContext(Date.now())}\n\n${GENERATE_SYSTEM}`, ...common }));
         if (!out) return { ok: false, summary: "", files: [], error: "the factory agent printed no result" };
         return {
           ok: out.ok === true,
@@ -163,7 +164,7 @@ export function createSubprocessAgent(options: SubprocessAgentOptions): AgentRun
     },
     async audit(request: AuditRequest): Promise<AuditResult> {
       try {
-        const out = parseAgentOutput(await exec({ op: "audit", workdir: request.workdir, prompt: buildAuditPrompt(request), ...common }));
+        const out = parseAgentOutput(await exec({ op: "audit", workdir: request.workdir, prompt: `${timeContext(Date.now())}\n\n${buildAuditPrompt(request)}`, ...common }));
         if (!out) return { ok: false, report: "", findings: [], error: "the auditor printed no result" };
         const report = String(out.report ?? "");
         return {
