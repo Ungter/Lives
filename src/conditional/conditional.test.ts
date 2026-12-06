@@ -20,6 +20,20 @@ import { armConditionalTake } from "./arm.js";
 import { createConditionalTakes } from "./controller.js";
 import { createSodaxLimitOrders, DRY_RUN_INTENT_PREFIX, limitMinAmountOut } from "./limit-order.js";
 import { createMemoryConditionalStore } from "./store.js";
+import type { IEvmWalletProvider } from "@sodax/sdk";
+
+/** A wallet that signs for ACCOUNT and never sends anything. */
+function fakeWallet(): IEvmWalletProvider {
+  return {
+    chainType: "EVM",
+    getWalletAddress: async () => ACCOUNT,
+    sendTransaction: async () => {
+      throw new Error("not in this test");
+    },
+    waitForTransactionReceipt: async () => ({ status: "0x1" }) as never,
+  };
+}
+
 
 const NOW = 1_800_000_000_000;
 const mainnet = getCatalog("mainnet");
@@ -126,15 +140,22 @@ describe("SODAX limit-order encoding (mocked SDK)", () => {
 
   it("the SDK gateway calls swaps.createLimitOrder with the encoded params and the injected wallet; no wallet means no submission", async () => {
     const req = await request();
-    const createLimitOrder = vi.fn(async () => ({ ok: true as const, value: { solverExecutionResponse: { intent_hash: "0xfeed" } } }));
-    const sdk = { swaps: { getQuote: vi.fn(), getStatus: vi.fn(), createLimitOrder } } as unknown as SodaxSdkLikeForTests;
-    const withWallet = createSdkSodaxGateway(parseEnv({}), { sdk, walletProvider: { w: 1 } });
-    expect(await withWallet.submit(req)).toEqual({ intentId: "0xfeed" });
+    // getStatus keys on the hub intent tx (intentDeliveryInfo.dstTxHash), not on the solver's intent_hash
+    const createLimitOrder = vi.fn(async () => ({ ok: true as const, value: { solverExecutionResponse: { intent_hash: "0xfeed" }, intentDeliveryInfo: { srcTxHash: "0xspoke", dstTxHash: "0xhub" } } }));
+    // USDC input: the allowance is checked first (already sufficient here, so nothing is approved)
+    const isAllowanceValid = vi.fn(async () => ({ ok: true as const, value: true }));
+    const approve = vi.fn();
+    const sdk = { swaps: { getQuote: vi.fn(), getStatus: vi.fn(), createLimitOrder, isAllowanceValid, approve } } as unknown as SodaxSdkLikeForTests;
+    const wallet = fakeWallet();
+    const withWallet = createSdkSodaxGateway(parseEnv({}), { sdk, walletProvider: wallet });
+    expect(await withWallet.submit(req)).toEqual({ intentId: "0xhub" });
+    expect(isAllowanceValid).toHaveBeenCalledTimes(1);
+    expect(approve).not.toHaveBeenCalled();
     expect(createLimitOrder).toHaveBeenCalledTimes(1);
     const arg = createLimitOrder.mock.calls[0] as unknown as [{ params: { deadline: bigint; minOutputAmount: bigint }; walletProvider: unknown }];
     expect(arg[0].params.deadline).toBe(0n);
     expect(arg[0].params.minOutputAmount).toBe(100_000_000_000n);
-    expect(arg[0].walletProvider).toEqual({ w: 1 });
+    expect(arg[0].walletProvider).toBe(wallet);
 
     const noWallet = createSdkSodaxGateway(parseEnv({}), { sdk });
     await expect(noWallet.submit(req)).rejects.toThrow(/wallet/);
@@ -144,8 +165,8 @@ describe("SODAX limit-order encoding (mocked SDK)", () => {
 
   it("a failing SDK result surfaces as a venue error", async () => {
     const req = await request();
-    const sdk = { swaps: { createLimitOrder: async () => ({ ok: false as const, error: { message: "solver down" } }) } } as unknown as SodaxSdkLikeForTests;
-    await expect(createSdkSodaxGateway(parseEnv({}), { sdk, walletProvider: {} }).submit(req)).rejects.toThrow(/solver down/);
+    const sdk = { swaps: { isAllowanceValid: async () => ({ ok: true as const, value: true }), createLimitOrder: async () => ({ ok: false as const, error: { message: "solver down" } }) } } as unknown as SodaxSdkLikeForTests;
+    await expect(createSdkSodaxGateway(parseEnv({}), { sdk, walletProvider: fakeWallet() }).submit(req)).rejects.toThrow(/solver down/);
   });
 });
 

@@ -32,6 +32,10 @@ import {
 } from "../common.js";
 import type { VenueDeps } from "../types.js";
 import { SODAX_HEDERA_CHAIN, createSdkSodaxGateway, type SodaxGateway } from "./gateway.js";
+import type { Env } from "../../config/env.js";
+import { createLogger } from "../../lib/log.js";
+import type { Network } from "../../shared/schemas.js";
+import { hederaMainnetWalletFromEnv } from "./wallet.js";
 
 const VENUE = "sodax" as const;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
@@ -40,7 +44,8 @@ export const SODAX_ACTIONS = ["swap", "bridgeIn", "bridgeOut", "supply", "borrow
 export type SodaxAction = (typeof SODAX_ACTIONS)[number];
 const MONEY_MARKET_ACTIONS: readonly string[] = ["supply", "borrow", "repay", "withdraw"];
 
-export { SODAX_HEDERA_CHAIN, LIMIT_ORDER_PARAM, createSdkSodaxGateway, encodeLimitOrderIntent } from "./gateway.js";
+export { SODAX_HEDERA_CHAIN, LIMIT_ORDER_PARAM, SPOKE_INTENT_PREFIX, createSdkSodaxGateway, encodeLimitOrderIntent, encodeSwapIntent } from "./gateway.js";
+export { createHederaEvmWallet, hederaMainnetWalletFromEnv, type HederaEvmWallet, type HederaEvmRpc } from "./wallet.js";
 export type { SodaxGateway, SodaxLimitOrderParams } from "./gateway.js";
 
 function sodaxAsset(network: "mainnet" | "testnet", id: string): CatalogAsset {
@@ -225,18 +230,18 @@ export function createSodaxAdapter(deps: VenueDeps): VenueAdapter {
       async submit(request: BuildTxRequest): Promise<{ intentId: string }> {
         const req = BuildTxRequestSchema.parse(request);
         assertMainnet(req.network);
-          if (!deps.env.LIVE_TX) throw new LiveTxDisabledError(VENUE, "SODAX intent submission");
-          // Idempotent per executor step: a retried submit with the same key returns the first intent instead of creating another.
-          const key = typeof req.params?.idempotencyKey === "string" ? req.params.idempotencyKey : undefined;
-          if (key) {
-            const known = submitted.get(key);
-            if (known) return known;
-            const pending = gateway.submit(req);
-            submitted.set(key, pending);
-            pending.catch(() => submitted.delete(key));
-            return pending;
-          }
-          return gateway.submit(req);
+        if (!deps.env.LIVE_TX) throw new LiveTxDisabledError(VENUE, "SODAX intent submission");
+        // Idempotent per executor step: a retried submit with the same key returns the first intent instead of creating another.
+        const key = typeof req.params?.idempotencyKey === "string" ? req.params.idempotencyKey : undefined;
+        if (key) {
+          const known = submitted.get(key);
+          if (known) return known;
+          const pending = gateway.submit(req);
+          submitted.set(key, pending);
+          pending.catch(() => submitted.delete(key));
+          return pending;
+        }
+        return gateway.submit(req);
       },
       status(intentId: string) {
         return gateway.status(intentId);
@@ -248,4 +253,16 @@ export function createSodaxAdapter(deps: VenueDeps): VenueAdapter {
       },
     },
   };
+}
+/**
+ * The gateway the registry builds when none is injected: wallet-bound (submits through the mainnet operator's key) only for network mainnet
+ * with LIVE_TX=1 and HEDERA_MAINNET_OPERATOR_KEY set; read-only (quotes and status) otherwise. The adapter re-checks LIVE_TX on every submit.
+ */
+export function defaultSodaxGateway(env: Env, network: Network): SodaxGateway {
+  if (network === "mainnet" && env.LIVE_TX) {
+    const logger = createLogger("sodax");
+    const wallet = hederaMainnetWalletFromEnv(env, { logger });
+    if (wallet) return createSdkSodaxGateway(env, { walletProvider: wallet, logger });
+  }
+  return createSdkSodaxGateway(env);
 }
