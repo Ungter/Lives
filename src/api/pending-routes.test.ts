@@ -63,6 +63,19 @@ describe("/takes/:id/pending", () => {
     expect(body.history.map((d) => d.status)).toEqual(["expired"]);
   });
 
+  it("an approved decision the policy stopped shows its clear status in the history and in the approve response", async () => {
+    const agent = fakeAgent();
+    agent.state.push(decision({ id: "d2", decisionNode: "d2", status: "blocked_by_policy" }));
+    agent.approveDecision = async () => ({ decision: decision({ status: "blocked_by_policy" }), note: "needs_approval(postCore): approval_required" });
+    const t = createTestApi({ overrides: { agent } });
+    const id = await takeIn(t);
+    const body = (await (await t.app.request(`/takes/${id}/pending`)).json()) as { history: PendingDecision[] };
+    expect(body.history.map((d) => d.status)).toContain("blocked_by_policy");
+    const res = (await (await t.app.request(`/takes/${id}/pending/d1/approve`, post())).json()) as { decision: PendingDecision; note: string };
+    expect(res.decision.status).toBe("blocked_by_policy");
+    expect(res.note).toMatch(/needs_approval/);
+  });
+
   it("approve runs once; the second approve and an unknown id are 404", async () => {
     const agent = fakeAgent();
     const t = createTestApi({ overrides: { agent } });

@@ -36,7 +36,7 @@ export function registerPendingRoutes(app: Hono, deps: PendingRouteDeps): void {
     const takeId = await deps.takeIdOf(c);
     const out = await deps.agent.approveDecision(takeId, decisionParam(c));
     if (!out) throw new ApiError("not_found", "no such pending decision (it may have been resolved or expired)");
-    return c.json({ takeId, decision: { ...out.decision, status: "approved" }, report: out.report, ...(out.note ? { note: out.note } : {}) });
+    return c.json({ takeId, decision: out.decision, report: out.report, ...(out.note ? { note: out.note } : {}) });
   });
 
   app.post("/takes/:id/pending/:decisionId/reject", async (c) => {

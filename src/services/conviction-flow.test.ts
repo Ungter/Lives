@@ -241,6 +241,9 @@ describe.skipIf(!db)("conviction-driven trims and exits (postgres)", () => {
     const meta = t.calls[0]!.args.at(-1) as { ownerApproved?: { decisionId: string } };
     expect(meta.ownerApproved).toEqual({ decisionId: out!.decision.id });
     expect(out?.note).toMatch(/approval apr_1 is waiting/);
+    // the decision is marked as handed to the approval service, not left as 'approved' with nothing executed
+    expect(out?.decision.status).toBe("approval_scheduled");
+    expect((await t.agent.listPending(parkId))[0]?.status).toBe("approval_scheduled");
     // nothing was logged as an executed trim: the cooldown does not start before the schedule executes
     expect((await db!.pool.query("SELECT 1 FROM conviction_actions WHERE take_id = $1", [parkId])).rowCount).toBe(0);
     // an automatic (not owner-approved) run never carries the flag
@@ -248,5 +251,30 @@ describe.skipIf(!db)("conviction-driven trims and exits (postgres)", () => {
     const auto = setup([label(-1, 1)]);
     await auto.agent.ingest(autoId, [NEWS(1)]);
     expect((auto.calls[0]!.args.at(-1) as { ownerApproved?: unknown }).ownerApproved).toBeUndefined();
+  });
+
+  it("an owner-approved decision whose step needs approval with no approval service is blocked_by_policy, not left 'approved'", async () => {
+    const blocked = (): ExecutionReport =>
+      ({ takeId: "x", status: "open", dryRun: true, hcs: [], steps: [{ stepId: "trim:l1", status: "failed", dryRun: true, error: "needs_approval(postCore): approval_required: over threshold" }] }) as unknown as ExecutionReport;
+    const parkId = await openTake();
+    let approved = false;
+    const t = setup([label(-1, 1)], {
+      policy: { evaluate: async () => ({ stage: "preTool", outcome: "needs_approval", reasons: [{ rule: "test_rule", message: "because", severity: "warn" as const }] }) as PolicyDecision },
+      reportFor: () => (approved ? blocked() : ({ takeId: "x", status: "open", dryRun: true, steps: [], hcs: [] } as unknown as ExecutionReport)),
+    });
+    expect((await t.agent.ingest(parkId, [NEWS(1)]))?.acted).toBe("awaiting_approval");
+    approved = true;
+    const out = await t.agent.approveDecision(parkId);
+    expect(t.calls.map((c) => c.fn)).toEqual(["trimTake"]);
+    expect(out?.decision.status).toBe("blocked_by_policy");
+    expect(out?.note).toMatch(/needs_approval\(postCore\)/);
+    // nothing executed: no action logged, so the cooldown does not start
+    expect((await db!.pool.query("SELECT 1 FROM conviction_actions WHERE take_id = $1", [parkId])).rowCount).toBe(0);
+    // what GET /takes/:id/pending reads: the decision is in the history with the clear status, nothing is pending
+    const listed = await t.agent.listPending(parkId);
+    expect(listed.map((d) => d.status)).toEqual(["blocked_by_policy"]);
+    expect(await t.agent.pending(parkId)).toBeUndefined();
+    // it cannot be approved a second time
+    expect(await t.agent.approveDecision(parkId)).toBeUndefined();
   });
 });

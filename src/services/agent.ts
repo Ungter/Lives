@@ -96,7 +96,8 @@ export interface PendingDecision {
   rationale: string;
   at: string;
   expiresAt: string;
-  status: "pending" | "approved" | "rejected" | "expired" | "superseded";
+  /** approval_scheduled / blocked_by_policy: an owner-approved decision whose step still needed approval (scheduled for the owner, or stopped by the policy). */
+  status: "pending" | "approved" | "rejected" | "expired" | "superseded" | "approval_scheduled" | "blocked_by_policy";
   /** Why it is parked: the autonomy level / threshold, or a policy needs_approval. */
   reason: "autonomy" | "policy";
   conviction?: number;
@@ -327,7 +328,8 @@ export function createEvidenceAgent(deps: EvidenceAgentDeps): EvidenceAgent {
 
   // --- acting --------------------------------------------------------------------------------------------------------------
 
-  type RunResult = { acted: AgentAction; report?: ExecutionReport; note?: string; parkedBy?: "policy" };
+  /** blockedByPolicy: the policy stopped the run (denied, or needs_approval with no approval service to schedule it). */
+  type RunResult = { acted: AgentAction; report?: ExecutionReport; note?: string; parkedBy?: "policy"; blockedByPolicy?: true };
 
   /** First step error that is a policy verdict ("policy_denied(stage): ..." / "needs_approval(stage): ..."), if any. */
   function policyVerdict(report: ExecutionReport): { kind: "denied" | "needs_approval"; message: string } | undefined {
@@ -359,14 +361,14 @@ export function createEvidenceAgent(deps: EvidenceAgentDeps): EvidenceAgent {
   async function run(takeId: string, decision: ActionDecision, ctx: DecisionCtx, via: "auto" | "approved"): Promise<RunResult> {
     if (decision.action === "hold") return { acted: "none" };
     const pre = await precheck(takeId, decision.action, via);
-    if (pre.verdict === "denied") return { acted: "none", note: pre.note };
+    if (pre.verdict === "denied") return { acted: "none", note: pre.note, blockedByPolicy: true };
     if (pre.verdict === "needs_approval") return { acted: "awaiting_approval", note: pre.note, parkedBy: "policy" };
 
     if (decision.action === "exit") {
       const report = await deps.executor.exitTake(takeId, decision.rationale, "agent", metaOf(ctx, via));
       const verdict = policyVerdict(report);
       if (verdict?.kind === "needs_approval" && via === "auto") return { acted: "awaiting_approval", report, note: verdict.message, parkedBy: "policy" };
-      if (verdict) return { acted: "none", report, note: verdict.message };
+      if (verdict) return { acted: "none", report, note: verdict.message, blockedByPolicy: true };
       const waiting = via === "approved" ? pendingApproval(report) : undefined;
       if (waiting) return { acted: "awaiting_approval", report, note: waiting.note, parkedBy: "policy" };
       await logAction(takeId, ctx, "exit", 100, via);
@@ -387,7 +389,7 @@ export function createEvidenceAgent(deps: EvidenceAgentDeps): EvidenceAgent {
     const report = await deps.executor.trimTake(takeId, guard.pct, decision.rationale, `${takeId}:${ctx.decisionId}`, metaOf(ctx, via));
     const verdict = policyVerdict(report);
     if (verdict?.kind === "needs_approval" && via === "auto") return { acted: "awaiting_approval", report, note: verdict.message, parkedBy: "policy" };
-    if (verdict) return { acted: "none", report, note: verdict.message };
+    if (verdict) return { acted: "none", report, note: verdict.message, blockedByPolicy: true };
     const waiting = via === "approved" ? pendingApproval(report) : undefined;
     if (waiting) return { acted: "awaiting_approval", report, note: waiting.note, parkedBy: "policy" };
     await logAction(takeId, ctx, "trim", guard.pct, via);
@@ -517,7 +519,10 @@ export function createEvidenceAgent(deps: EvidenceAgentDeps): EvidenceAgent {
     };
     try {
       const out = await run(takeId, decision, ctx, "approved");
-      return { decision: p, report: out.report, ...(out.note ? { note: out.note } : {}) };
+      // An approved decision must not stay 'approved' with nothing executed: record where it went (an approval scheduled for the owner, or blocked by policy).
+      const settled = out.blockedByPolicy ? "blocked_by_policy" : out.acted === "awaiting_approval" ? "approval_scheduled" : undefined;
+      if (settled) await db.query("UPDATE pending_decisions SET status = $3, resolved_at = $4 WHERE take_id = $1 AND decision_id = $2 AND status = 'approved'", [takeId, p.id, settled, nowIso()]);
+      return { decision: settled ? { ...p, status: settled } : p, report: out.report, ...(out.note ? { note: out.note } : {}) };
     } catch (err) {
       // The executor threw before doing anything durable: hand the decision back so it can be retried.
       await db.query("UPDATE pending_decisions SET status = 'pending', resolved_at = NULL WHERE take_id = $1 AND decision_id = $2 AND status = 'approved'", [takeId, p.id]);
