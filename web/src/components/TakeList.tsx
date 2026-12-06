@@ -34,7 +34,7 @@ export function TakeList() {
     <div className="stack">
       <div className="row between wrap">
         <h1>Takes</h1>
-        <Link className="btn primary" href="/">
+        <Link className="btn primary" href="/new">
           New take
         </Link>
       </div>
@@ -51,7 +51,7 @@ export function TakeList() {
         <Card>
           <p className="muted">
             {takes.length === 0 ? "No takes yet. " : "Nothing matches this filter. "}
-            <Link href="/">Compose one</Link>.
+            <Link href="/new">Compose one</Link>.
           </p>
         </Card>
       )}

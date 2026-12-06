@@ -7,7 +7,7 @@ import { api, type Meta } from "@/lib/api";
 import { Badge } from "./ui";
 
 const LINKS = [
-  { href: "/", label: "Compose" },
+  { href: "/new", label: "Compose" },
   { href: "/takes", label: "Takes" },
   { href: "/profile", label: "Profile" },
 ];
@@ -36,7 +36,7 @@ export function NavBar() {
       </Link>
       <nav>
         {LINKS.map((l) => {
-          const active = l.href === "/" ? path === "/" : path.startsWith(l.href);
+          const active = path.startsWith(l.href);
           return (
             <Link key={l.href} href={l.href} className={active ? "active" : undefined}>
               {l.label}
