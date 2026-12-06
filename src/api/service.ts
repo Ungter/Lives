@@ -22,6 +22,8 @@ import type {
 import { objectionMemories, skepticReviewEnvelope, unavailableReview, type Proposal, type ReviseFn, type SkepticPort, type SkepticReview, type SkepticRun, type SkepticState } from "../agent/skeptic/index.js";
 import type { ConditionalHooks } from "../conditional/controller.js";
 import { CANCELLED_REASON } from "../conditional/spec.js";
+import { activityPhase } from "../agent/activity.js";
+import type { MorphService } from "../morphs/port.js";
 import { ApiError, conflict, notFound } from "./errors.js";
 import { hashscanTopicUrl, hashscanTxUrl } from "./links.js";
 import type { TakeRepo } from "./repo.js";
@@ -46,6 +48,8 @@ export interface ServiceDeps {
   conditional?: ConditionalHooks;
   /** Skeptic agent (N6): reviews every proposal between plan and confirm. Absent = no review (SKEPTIC_ENABLED=0). */
   skeptic?: SkepticPort;
+  /** Morph builder: the take's live panel, built after the basket. Absent = no morph. */
+  morphs?: MorphService;
 }
 
 /** The stored review plus the owner's confirmation, as the API shows it. */
@@ -248,7 +252,19 @@ export function createTakeService(deps: ServiceDeps) {
     }
     await repo.setIntake(take.id, { ...take.intake, questions: [], rejectedReason: undefined, skeptic });
     if (skeptic) await publishSkepticReview(take.id, skeptic.review);
+    await buildMorph(userId, take.id);
     return { kind: "draft", take: await reload(userId, take.id) };
+  }
+
+  /** The take's morph (its live panel). Best effort: a failure is recorded on the phase and logged, never blocks the take. */
+  async function buildMorph(userId: string, takeId: string): Promise<void> {
+    const morphs = deps.morphs;
+    if (!morphs) return;
+    try {
+      await activityPhase("morph", "Building your basket's morph", () => morphs.build({ userId, takeId }));
+    } catch (err) {
+      logger.warn("morph build failed", { takeId, err: String(err) });
+    }
   }
 
   /** SKEPTIC_REVIEW on the take's topic (created here when needed). Best effort: an HCS failure is logged, never blocks the take. */

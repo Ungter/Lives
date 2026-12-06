@@ -56,6 +56,8 @@ import { mirrorClientFor } from "../lib/mirror.js";
 import { registerLeaderboardRoutes } from "./leaderboard-routes.js";
 import { registerStocksRoutes, createStocksApi, type StocksApi } from "./stocks-routes.js";
 import { stockGateFromEnv } from "../stocks/index.js";
+import type { MorphService } from "../morphs/port.js";
+import { registerMorphRoutes } from "./morph-routes.js";
 
 export interface ApiDeps {
   env: Env;
@@ -111,6 +113,8 @@ export interface ApiDeps {
   stocks?: StocksApi;
   /** Leaderboard behind GET /leaderboard (N11): computed from HCS (mirror node or the local hcs_messages index). Default: built over db and mirror. */
   leaderboard?: LeaderboardApi;
+  /** Morph framework (src/morphs): builds each take's live panel after its basket and serves it behind /takes/:id/morph. */
+  morphs?: MorphService;
 }
 
 export interface ApiServer extends Stoppable {
@@ -207,6 +211,7 @@ export function createApi(deps: ApiDeps): Hono {
     logger,
     conditional,
       ...(deps.skeptic ? { skeptic: deps.skeptic } : {}),
+    ...(deps.morphs ? { morphs: deps.morphs } : {}),
   });
 
   const app = new Hono();
@@ -352,6 +357,13 @@ export function createApi(deps: ApiDeps): Hono {
     },
     takeIdParam,
     heartbeatMs: deps.heartbeatMs ?? 15_000,
+  });
+
+  // --- morphs: each take's live panel (src/morphs) ------------------------------------------------------------------------
+  registerMorphRoutes(app, {
+    ...(deps.morphs ? { morphs: deps.morphs } : {}),
+    userOf,
+    takeIdOf: async (c) => (await service.loadTake(await userOf(c), takeIdParam(c))).id,
   });
 
   // --- profile ----------------------------------------------------------------------------------------------------------

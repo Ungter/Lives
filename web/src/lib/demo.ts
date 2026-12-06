@@ -1,7 +1,7 @@
 // Demo data for when the API is not reachable (backend not running, or blocked: see docs/blockers.md).
 // It answers the same routes as src/api with sample hunches so every screen can be clicked through.
 // Nothing here is real: no model call, no quote, no transaction. The nav shows a "demo data" tag while it is in use.
-import type { GraphEdge, GraphNode, GraphResponse, HcsEntry, HcsResponse, KillConditionRecord, Leg, Meta, Profile, TakeOutcome, TakeSummary, TakeView, Thesis, TriggerCondition } from "./api";
+import type { AgentPhase, AgentStep, GraphEdge, GraphNode, GraphResponse, HcsEntry, HcsResponse, KillConditionRecord, Leg, Meta, Profile, StreamHandlers, TakeOutcome, TakeSummary, TakeView, Thesis, TriggerCondition } from "./api";
 
 type Theme = {
   match: RegExp;
@@ -233,6 +233,7 @@ function seed(): DemoState {
       caps: { perTxUsd: 100, perDayUsd: 500, perTakeUsd: 250, maxSlippageBps: 100, maxPriceImpactBps: 200, maxLegWeight: 0.6, maxVenueWeight: 0.8, reserveHbar: 5, dataPerRequestUsd: 0.05, dataPerTakeUsd: 1, dataPerDayUsd: 5 },
       autonomyThresholdUsd: 100,
       maxDrawdownBps: 2000,
+      checkIntervalSec: 3600,
       version: 3,
     },
     seq: 0,
@@ -368,4 +369,39 @@ export async function demoRequest<T>(path: string, init: RequestInit = {}): Prom
       return out({ kind: "exited", take } satisfies TakeOutcome);
   }
   throw Object.assign(new Error("Not found."), { status: 404, code: "not_found" });
+}
+
+
+// --- streaming runs (demo): a scripted sequence of agent steps, then the same answer as the plain route ---------------------------
+const DEMO_STEPS: Record<string, { phase: AgentPhase; kind: AgentStep["kind"]; title: string; summary: string; tool?: string }[]> = {
+  compose: [
+    { phase: "thesis", kind: "phase", title: "Reading your hunch", summary: "Turned the text into a direction, exposures and a horizon." },
+    { phase: "thesis", kind: "tool", title: "Searched the web", summary: "Looked for recent news on the assets the hunch names.", tool: "web_search" },
+    { phase: "thesis", kind: "tool", title: "Read a source", summary: "Pulled the key numbers from the top result.", tool: "fetch_page" },
+    { phase: "plan", kind: "phase", title: "Building the basket", summary: "Checked venues, quoted each leg and sized the weights." },
+    { phase: "plan", kind: "tool", title: "Quoted a swap", summary: "Got a price and the slippage for the main leg.", tool: "quote" },
+    { phase: "skeptic", kind: "phase", title: "Skeptic review", summary: "A second agent looked for wrong-sign legs and missing exits." },
+    { phase: "morph", kind: "phase", title: "Building your morph", summary: "Laid out a live panel for the basket." },
+  ],
+  confirm: [
+    { phase: "execute", kind: "phase", title: "Executing the basket", summary: "Opened the take on the vault and ran each leg." },
+    { phase: "rules", kind: "phase", title: "Installing exit rules", summary: "Deployed the on-chain rule module and booked its first check." },
+  ],
+};
+
+/** Demo counterpart of api.stream*: emits scripted steps over a couple of seconds, then answers like the plain route. */
+export async function demoStream<T>(path: string, body: unknown, handlers: StreamHandlers): Promise<T> {
+  const runId = `demo-run-${Date.now()}`;
+  handlers.onRun?.({ runId });
+  const script = /\/confirm$/.test(path) ? DEMO_STEPS.confirm! : DEMO_STEPS.compose!;
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  let seq = 0;
+  for (const s of script) {
+    if (handlers.signal?.aborted) throw new DOMException("aborted", "AbortError");
+    const step: AgentStep = { id: `${runId}-${seq}`, runId, seq: seq++, ts: new Date().toISOString(), phase: s.phase, kind: s.kind, title: s.title, status: "running", ...(s.tool ? { tool: { name: s.tool } } : {}) };
+    handlers.onStep?.(step);
+    await wait(250 + Math.random() * 350);
+    handlers.onStep?.({ ...step, status: "done", summary: s.summary, durationMs: 400 });
+  }
+  return demoRequest<T>(path, { method: "POST", body: JSON.stringify(body ?? {}) });
 }

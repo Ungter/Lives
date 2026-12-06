@@ -173,6 +173,10 @@ export const CapsSchema = z.object({
 });
 export type Caps = z.infer<typeof CapsSchema>;
 
+/** Bounds of a rule module's self-check interval (seconds): 5 minutes to 30 days. Mirrored by RuleSchedule.sol. */
+export const CHECK_INTERVAL_MIN_SEC = 300;
+export const CHECK_INTERVAL_MAX_SEC = 30 * 86_400;
+
 export const ProfileSchema = z.object({
   userId: z.string().min(1).default("default"),
   riskDial: RiskDialSchema.default(1),
@@ -188,6 +192,11 @@ export const ProfileSchema = z.object({
   autonomyThresholdUsd: z.number().nonnegative().default(100),
   /** Default kill condition when the user gives none (6.2). */
   maxDrawdownBps: z.number().int().positive().max(10_000).default(2000),
+  /**
+   * How often a take's on-chain rule module wakes itself up through the Hedera Schedule Service to re-check its kill conditions (S4). Each
+   * check costs HBAR (about 2.6 HBAR measured on testnet), so a shorter interval is a faster reaction at a higher cost. A take may override it.
+   */
+  checkIntervalSec: z.number().int().min(CHECK_INTERVAL_MIN_SEC).max(CHECK_INTERVAL_MAX_SEC).default(3_600),
   version: z.number().int().nonnegative().default(1),
   ownerSig: z.string().optional(),
 });
@@ -420,7 +429,46 @@ export const GraphOpSchema = z.discriminatedUnion("op", [
 ]);
 export type GraphOp = z.infer<typeof GraphOpSchema>;
 
+// ---------------------------------------------------------------------------
+// Agent activity: the steps an agent run takes, streamed to the web and kept per take (src/agent/activity.ts)
+// ---------------------------------------------------------------------------
+
+export const AgentPhaseSchema = z.enum(["intake", "thesis", "plan", "skeptic", "morph", "execute", "rules", "monitor"]);
+export type AgentPhase = z.infer<typeof AgentPhaseSchema>;
+
+/** phase: a stage of the run (its children carry parentId); thinking: a model turn; tool: one tool call; message/result/error: notes. */
+export const AgentStepKindSchema = z.enum(["phase", "thinking", "tool", "message", "result", "error"]);
+export type AgentStepKind = z.infer<typeof AgentStepKindSchema>;
+
+export const AgentStepStatusSchema = z.enum(["running", "done", "error"]);
+export type AgentStepStatus = z.infer<typeof AgentStepStatusSchema>;
+
+/** One step. A step is sent again whenever it changes (running, then done or error): consumers upsert by `id`. */
+export const AgentStepSchema = z.object({
+  id: z.string().min(1),
+  /** One agent run: a compose, a clarify, a confirm, a monitoring pass. */
+  runId: z.string().min(1),
+  takeId: z.string().optional(),
+  /** Order of creation within the run. */
+  seq: z.number().int().nonnegative(),
+  /** The phase step this step belongs to. */
+  parentId: z.string().optional(),
+  ts: z.string().datetime(),
+  phase: AgentPhaseSchema,
+  kind: AgentStepKindSchema,
+  /** Short label, e.g. "Searching the web", "Read coindesk.com". */
+  title: z.string().min(1).max(160),
+  /** What happened, one or two sentences. */
+  summary: z.string().max(600).optional(),
+  tool: z.object({ name: z.string().min(1), input: z.string().max(600).optional(), output: z.string().max(600).optional() }).optional(),
+  status: AgentStepStatusSchema,
+  durationMs: z.number().int().nonnegative().optional(),
+});
+export type AgentStep = z.infer<typeof AgentStepSchema>;
+
 export const GraphEventSchema = z.discriminatedUnion("kind", [
+  /** A step of an agent run on this take (compose, confirm, monitoring). */
+  z.object({ kind: z.literal("agent_step"), takeId: z.string(), ts: z.string(), step: AgentStepSchema }),
   z.object({ kind: z.literal("graph_ops"), takeId: z.string(), ts: z.string(), ops: z.array(GraphOpSchema), nodes: z.array(GraphNodeSchema) }),
   z.object({ kind: z.literal("conviction"), takeId: z.string(), ts: z.string(), value: z.number(), delta: z.number(), findingId: z.string().optional() }),
   z.object({ kind: z.literal("take_status"), takeId: z.string(), ts: z.string(), status: TakeStatusSchema }),

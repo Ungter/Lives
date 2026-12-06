@@ -1,6 +1,8 @@
 // Request schemas and response view types of the HTTP API (zod at every boundary).
 import { z } from "zod";
 import {
+  CHECK_INTERVAL_MAX_SEC,
+  CHECK_INTERVAL_MIN_SEC,
   PricePairSchema,
   ProfileSchema,
   RiskDialSchema,
@@ -30,6 +32,8 @@ export const ComposeBodySchema = z.object({
   amountUsd: z.number().positive().finite().max(1_000_000),
   riskDial: RiskDialSchema.optional(),
   condition: TriggerConditionSchema.optional(),
+  /** This take's rule-module check interval (seconds); default: the profile's checkIntervalSec. */
+  checkIntervalSec: z.number().int().min(CHECK_INTERVAL_MIN_SEC).max(CHECK_INTERVAL_MAX_SEC).optional(),
 });
 export type ComposeBody = z.infer<typeof ComposeBodySchema>;
 
