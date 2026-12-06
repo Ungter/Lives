@@ -55,6 +55,8 @@ export function factoryDepsFromEnv(env: Env, wiring: FactoryWiring = {}): Factor
     ...(wiring.policy ? { policy: wiring.policy } : {}),
     ...(wiring.approvals ? { approvals: wiring.approvals } : {}),
     ...(network === "testnet" && env.BONZO_LENDING_POOL_TESTNET ? { compile: { bonzoPool: env.BONZO_LENDING_POOL_TESTNET } } : {}),
+    // a live ship sends the Sourcify verification request (the pipeline passes it on only when the job is not a dry run)
+    ...(live ? { fetchImpl: fetch } : {}),
     ...(wiring.overrides ?? {}),
   };
 }

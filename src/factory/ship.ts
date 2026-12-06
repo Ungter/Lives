@@ -22,7 +22,11 @@ import { FREE_FORM_CONTRACT, type RenderedGate } from "./templates.js";
 import { templateSkillId, type FactoryStore } from "./store.js";
 import type { FactoryJobSpec, ModuleDeployer, ReportRef, ShipResult, VerificationRequest } from "./types.js";
 
-export const DEFAULT_SOURCIFY_URL = "https://server-verify.hashscan.io";
+/**
+ * Sourcify itself: HashScan shows Sourcify's matches for Hedera (chains 295/296), and server-verify.hashscan.io now answers every request
+ * with a 308 to this root, dropping the path, so a POST there ends in "Cannot POST /" (measured 2026-12-06).
+ */
+export const DEFAULT_SOURCIFY_URL = "https://sourcify.dev/server";
 export const FREE_FORM_TEMPLATE_ID = "rule-module-freeform-v1";
 
 export interface ShipDeps {
@@ -78,7 +82,7 @@ export function buildVerificationRequest(input: { network: Network; address: Add
   }
   const chainId = chainIdFor(input.network);
   return {
-    url: `${(input.baseUrl ?? DEFAULT_SOURCIFY_URL).replace(/\/$/, "")}/verify`,
+    url: `${(input.baseUrl ?? DEFAULT_SOURCIFY_URL).replace(/\/$/, "")}/v2/verify/metadata/${chainId}/${getAddress(input.address)}`,
     chainId,
     address: getAddress(input.address),
     body: { address: getAddress(input.address), chain: String(chainId), files, chosenContract: `${input.file}:${input.name}` },
@@ -86,9 +90,14 @@ export function buildVerificationRequest(input: { network: Network; address: Add
   };
 }
 
-/** Sends a verification request (live runs only; a dry run never calls this). */
+/**
+ * Sends a verification request (live runs only; a dry run never calls this). Sourcify's v2 metadata endpoint takes the metadata object and
+ * the sources by path and answers 202 with a `verificationId` (GET /v2/verify/{id} has the outcome).
+ */
 export async function submitVerification(request: VerificationRequest, fetchImpl: typeof fetch = fetch): Promise<{ ok: boolean; status: number; body: string }> {
-  const res = await fetchImpl(request.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request.body) });
+  const { "metadata.json": metadata, ...sources } = request.body.files;
+  const payload = { metadata: JSON.parse(metadata ?? "{}") as unknown, sources };
+  const res = await fetchImpl(request.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
   return { ok: res.ok, status: res.status, body: (await res.text()).slice(0, 2000) };
 }
 

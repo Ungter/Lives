@@ -134,13 +134,15 @@ describe("verification request (Sourcify / HashScan)", () => {
     writeFileSync(join(project, "src", "X.sol"), "contract X {}");
     writeFileSync(join(project, "out", "X.sol", "X.json"), JSON.stringify({ metadata: { language: "Solidity", sources: { "src/X.sol": { keccak256: "0x1" } } } }));
     const request = buildVerificationRequest({ network: "testnet", address: FEED, project, file: "src/X.sol", name: "X" });
-    expect(request).toMatchObject({ url: "https://server-verify.hashscan.io/verify", chainId: 296, submitted: false });
+    expect(request).toMatchObject({ url: `https://sourcify.dev/server/v2/verify/metadata/296/${getAddress(FEED)}`, chainId: 296, submitted: false });
     expect(request.body.chain).toBe("296");
     expect(Object.keys(request.body.files).sort()).toEqual(["metadata.json", "src/X.sol"]);
-    expect(buildVerificationRequest({ network: "mainnet", address: FEED, project, file: "src/X.sol", name: "X", baseUrl: "https://sourcify.dev/server/" }).url).toBe("https://sourcify.dev/server/verify");
-    const fetchImpl = vi.fn(async () => new Response("ok", { status: 200 }));
-    expect(await submitVerification(request, fetchImpl as unknown as typeof fetch)).toMatchObject({ ok: true, status: 200 });
+    expect(buildVerificationRequest({ network: "mainnet", address: FEED, project, file: "src/X.sol", name: "X", baseUrl: "https://verify.test/" }).url).toBe(`https://verify.test/v2/verify/metadata/295/${getAddress(FEED)}`);
+    const fetchImpl = vi.fn(async (_url: string, _init: RequestInit) => new Response('{"verificationId":"v1"}', { status: 202 }));
+    expect(await submitVerification(request, fetchImpl as unknown as typeof fetch)).toMatchObject({ ok: true, status: 202 });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+    // the v2 payload: the metadata as an object, the sources by path
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]![1].body))).toEqual({ metadata: { language: "Solidity", sources: { "src/X.sol": { keccak256: "0x1" } } }, sources: { "src/X.sol": "contract X {}" } });
   });
 });
 
