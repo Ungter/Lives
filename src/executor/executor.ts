@@ -323,6 +323,30 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     return viaVault(TxRequestSchema.parse(await adapter.buildTx({ network, action: step.action, account, quote, params: step.params })));
   }
 
+  /**
+   * Why a step's simulation reverted when the sender simply lacks the input: reads the HTS balance behind the step's balanceAtLeast
+   * precondition (only for steps that do not wait on an earlier one, whose output a dry run never produces). Mainnet takes are funded in
+   * USDC, so an operator holding only HBAR reverts the first swap with an opaque "Safe token transfer failed". Undefined when funded or unknown.
+   */
+  async function fundingShortfall(step: PlanStep): Promise<string | undefined> {
+    if (step.dependsOn.length > 0 || !deps.catalog) return undefined;
+    const need = step.preconditions.find((p) => p.kind === "balanceAtLeast");
+    const assetId = str(need?.params.asset);
+    const amount = str(need?.params.amount);
+    if (!assetId || !amount || !/^\d+$/.test(amount)) return undefined;
+    const asset = deps.catalog.assets.find((a) => a.id === assetId);
+    const tokenId = asset ? assetTokenId(asset, network) : undefined;
+    const account = deps.vault && routesThroughVault(deps.vault, step.venue) ? deps.vault.accountId : payerId();
+    if (!tokenId || !account) return undefined;
+    try {
+      const held = await mirror.getTokenBalance(account, tokenId);
+      if (held >= BigInt(amount)) return undefined;
+      return `insufficient_balance: ${account} holds ${held} base units of ${assetId} (${tokenId}), the step needs ${amount}; fund it in ${assetId}`;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Mirror-node simulation with a funded `from` (HIP-1217). A failed simulation aborts the step. */
   async function simulate(tx: TxRequest, fromAddress?: string): Promise<{ ok: true; gas: number } | { ok: false; error: string }> {
     const from = fromAddress ?? accountAddress();
@@ -478,8 +502,11 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
       if (!sim.ok) {
         // A dry run sends nothing, so the balances and allowances that earlier steps would have produced do not exist on chain: a
         // revert of a dependent step cannot be blamed on the step itself. It is recorded as unverified, never as simulated-ok.
+        const shortfall = sim.error.startsWith("simulation_failed") ? await fundingShortfall(step) : undefined;
         if (deps.dryRunDependentReverts && env_.dryRun && step.dependsOn.length > 0 && sim.error.startsWith("simulation_failed")) unverified = sim.error;
-        else return fail(sim.error);
+        // An unfunded sender is a funding gap, not a broken step: a dry run reports it and goes on evaluating the rest of the plan.
+        else if (shortfall && deps.dryRunDependentReverts && env_.dryRun) unverified = `${shortfall} (${sim.error})`;
+        else return fail(shortfall ? `${shortfall} (${sim.error})` : sim.error);
       } else gas = sim.gas;
     }
 
@@ -491,7 +518,11 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
         dryRun: true,
         simulated: tx !== undefined && unverified === undefined,
         gasEstimate: tx && unverified === undefined ? gas : undefined,
-        simulationUnverified: unverified ? `depends on ${step.dependsOn.join(", ")}, which a dry run does not send: ${unverified}` : undefined,
+        simulationUnverified: unverified
+          ? step.dependsOn.length > 0
+            ? `depends on ${step.dependsOn.join(", ")}, which a dry run does not send: ${unverified}`
+            : unverified
+          : undefined,
         amounts,
       });
       await ledger.update(step.idempotencyKey, { status: "simulated", receipt, dryRun: true });

@@ -242,6 +242,38 @@ describe.skipIf(!db)("simulation gate", () => {
     expect(strictReport.steps.map((s) => s.status)).toEqual(["compensated", "failed"]);
   });
 
+  it("an unfunded sender is named as insufficient_balance: a dry run records it as unverified and goes on; a live run fails clearly", async () => {
+    const funded = (over: Partial<Parameters<typeof swapStep>[0]> = {}) =>
+      swapStep({ id: "s1", preconditions: [{ kind: "balanceAtLeast", description: "needs USDC", params: { asset: "USDC", amount: "10000000" } }], ...over });
+    const plan = planOf([funded(), swapStep({ id: "s2", dependsOn: ["s1"] })]);
+    const revert = { ok: false as const, error: "CONTRACT_REVERT_EXECUTED", detail: "Safe token transfer failed!" };
+
+    const dry = build(true, { dryRunDependentReverts: true });
+    dry.mirror.simulate = () => revert;
+    dry.mirror.getTokenBalance = async () => 0n;
+    const report = await dry.executor.executePlan(TAKE_ID, plan, { dryRun: true });
+    expect(report.steps.map((s) => s.status)).toEqual(["simulated", "simulated"]);
+    const note = String((report.steps[0]?.receipt as { simulationUnverified?: string }).simulationUnverified);
+    expect(note).toMatch(/^insufficient_balance: .* holds 0 base units of USDC .*needs 10000000; fund it in USDC \(simulation_failed: CONTRACT_REVERT_EXECUTED/);
+    expect(report.steps[0]?.receipt).toMatchObject({ simulated: false });
+    expect(dry.sender.sends()).toBe(0);
+
+    // funded: the revert is the step's own and still gates
+    const fundedDry = build(true, { dryRunDependentReverts: true });
+    fundedDry.mirror.simulate = () => revert;
+    fundedDry.mirror.getTokenBalance = async () => 10_000_000n;
+    expect((await fundedDry.executor.executePlan(TAKE_ID, plan, { dryRun: true })).steps[0]).toMatchObject({ status: "failed" });
+
+    // live: never excused, but the error says what is missing
+    const live = build(true);
+    live.mirror.simulate = () => revert;
+    live.mirror.getTokenBalance = async () => 5n;
+    const failed = await live.executor.executePlan(TAKE_ID, planOf([funded()]));
+    expect(failed.steps[0]?.status).toBe("failed");
+    expect(failed.steps[0]?.error).toMatch(/^insufficient_balance: .* holds 5 base units of USDC/);
+    expect(live.sender.sends()).toBe(0);
+  });
+
   it("a mirror outage also aborts (fail closed), and the step can be retried because nothing was sent", async () => {
     const t = build(true);
     t.mirror.simulate = () => Promise.reject(new Error("mirror down"));
