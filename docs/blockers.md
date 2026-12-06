@@ -40,7 +40,6 @@ Owner and operator of every contract below: the testnet operator `0.0.11706336` 
 
 | Action | Env var / command | Gates |
 | --- | --- | --- |
-| Add the five testnet contract lines from the top of this file to `.env` (`TAKE_VAULT_TESTNET`, `TAKE_VAULT_ADAPTERS_TESTNET`, `RULE_FACTORY_TESTNET` and `DELEVERAGE_RULE_FACTORY_TESTNET` with the NEW factories, `FLASH_EXECUTOR_TESTNET`): the agent cannot edit `.env`, so until then the API only routes through the vault when started with those variables set | vault routing, rule modules, deleverage, flash | S1, S2, S4, S7, M11 |
 | X: done (app keys, bot tokens via `npm run xbot:auth`, `X_POSTING_ENABLED=1`, redirect URI). Live posting still needs `LIVE_TX=1` for the bot process | X bot replies | N1 |
 | Optional: `BRAVE_SEARCH_API_KEY` or `TAVILY_API_KEY` for the agents' `web_search` tool (without them it uses Anthropic's server-side search on `ANTHROPIC_API_KEY`) | research tools | harness |
 | Pick an x402 facilitator (`X402_FACILITATOR_URL`), a real news endpoint (`X402_NEWS_ENDPOINTS`); for selling a public `AGENT_PUBLIC_URL` and a payee associated with the sell token | paid news, paid evidence feed | N4 |
