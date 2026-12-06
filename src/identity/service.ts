@@ -424,11 +424,16 @@ export function createIdentityService(deps: IdentityServiceDeps) {
     return verifyIdentityRecord(record, options);
   }
 
-  /** Reads the first IDENTITY message on a topic from the mirror node and verifies it against the operator's on-chain EVM alias. */
+  /**
+   * Reads the first signed IDENTITY record on a topic from the mirror node and verifies it against the operator's on-chain EVM alias.
+   * `npm run setup:hcs` opens every topic with an unsigned IDENTITY announcement, so an IDENTITY message without a signature is skipped
+   * (it is still the one checked, and fails, when the topic holds no signed record).
+   */
   async function verifyTopic(topicId: string): Promise<VerifyResult & { seq?: number }> {
     if (!deps.mirror) throw new IdentityError("invalid", "a mirror client is required to read the topic");
     const timeline = await readTopicTimeline(deps.mirror, topicId, { limit: 50 });
-    const entry = timeline.find((e) => e.envelope?.type === "IDENTITY");
+    const identities = timeline.filter((e) => e.envelope?.type === "IDENTITY");
+    const entry = identities.find((e) => typeof (e.envelope?.body as { signature?: unknown } | undefined)?.signature === "object") ?? identities[0];
     if (!entry?.envelope) return { ok: false, reason: `no IDENTITY message in the first ${timeline.length} messages of ${topicId}` };
     const body = entry.envelope.body as { operatorAccount?: string };
     let expectedSigner: string | undefined;

@@ -371,6 +371,15 @@ describe("signed IDENTITY record", () => {
     const spy = vi.spyOn(reader, "readTopicTimeline").mockResolvedValue([{ topicId: "0.0.5005", seq: 1, consensusTimestamp: "1.1", text: canonicalJson(envelope), envelope }]);
     const verifying = createIdentityService({ env: envOf(), store: createMemoryIdentityStore(), hcs, mirror });
     expect(await verifying.verifyTopic("0.0.5005")).toMatchObject({ ok: true, seq: 1, signer: OPERATOR });
+    // setup:hcs opens the topic with an unsigned IDENTITY announcement: the first signed record is the one verified
+    const announcement = { ...envelope, body: { name: "Living Takes agent", purpose: "announcement" } } as typeof envelope;
+    spy.mockResolvedValue([
+      { topicId: "0.0.5005", seq: 1, consensusTimestamp: "1.1", text: canonicalJson(announcement), envelope: announcement },
+      { topicId: "0.0.5005", seq: 5, consensusTimestamp: "5.1", text: canonicalJson(envelope), envelope },
+    ]);
+    expect(await verifying.verifyTopic("0.0.5005")).toMatchObject({ ok: true, seq: 5, signer: OPERATOR });
+    spy.mockResolvedValue([{ topicId: "0.0.5005", seq: 1, consensusTimestamp: "1.1", text: canonicalJson(announcement), envelope: announcement }]);
+    expect(await verifying.verifyTopic("0.0.5005")).toMatchObject({ ok: false, seq: 1 });
     spy.mockResolvedValue([]);
     expect(await verifying.verifyTopic("0.0.5005")).toMatchObject({ ok: false });
     spy.mockRestore();
