@@ -199,12 +199,30 @@ if (activeNetwork === "mainnet") {
   for (const v of ["TAKE_VAULT_MAINNET", "TAKE_VAULT_ADAPTERS_MAINNET", "RULE_FACTORY_MAINNET"]) {
     add(env(v) ? "ok" : "warn", "mainnet contracts", `${v} ${env(v) ? "set" : "not set (no vault custody / on-chain rule modules on mainnet)"}`);
   }
+  // Takes spend FUNDING_ASSET (default HBAR) from the vault when one is set, else from the operator.
   const op = env("HEDERA_MAINNET_OPERATOR_ID");
-  const usdc = env("USDC_TOKEN_MAINNET") ?? "0.0.456858";
-  if (op) {
-    const r = await getJson(`${mirror}/api/v1/accounts/${op}/tokens?token.id=${usdc}`);
-    const bal = Number(r.body?.tokens?.[0]?.balance ?? 0) / 1e6;
-    add(bal >= 5 ? "ok" : "warn", "mainnet funding", `operator holds ${bal.toFixed(2)} USDC (mainnet takes are funded in USDC${bal < 5 ? "; live takes need USDC first" : ""})`);
+  const funding = (env("FUNDING_ASSET") ?? "HBAR").toUpperCase();
+  const vault = env("TAKE_VAULT_MAINNET");
+  let holder = op;
+  let holderName = "operator";
+  if (vault) {
+    const c = await getJson(`${mirror}/api/v1/contracts/${vault}`);
+    if (c.status === 200 && c.body?.contract_id) {
+      holder = c.body.contract_id;
+      holderName = `vault ${holder}`;
+    }
+  }
+  if (holder) {
+    if (funding === "USDC") {
+      const usdc = env("USDC_TOKEN_MAINNET") ?? "0.0.456858";
+      const r = await getJson(`${mirror}/api/v1/accounts/${holder}/tokens?token.id=${usdc}`);
+      const bal = Number(r.body?.tokens?.[0]?.balance ?? 0) / 1e6;
+      add(bal >= 5 ? "ok" : "warn", "mainnet funding", `${holderName} holds ${bal.toFixed(2)} USDC (takes are funded in USDC${bal < 5 ? "; live takes need USDC first" : ""})`);
+    } else {
+      const r = await getJson(`${mirror}/api/v1/accounts/${holder}`);
+      const bal = Number(r.body?.balance?.balance ?? 0) / 1e8;
+      add(bal >= 50 ? "ok" : "warn", "mainnet funding", `${holderName} holds ${bal.toFixed(2)} HBAR (takes are funded in HBAR${bal < 50 ? "; live takes need HBAR in it first" : ""})`);
+    }
   }
 }
 

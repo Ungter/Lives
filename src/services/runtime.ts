@@ -313,7 +313,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     env,
     network,
     userId,
-    fundingAsset: options.fundingAsset ?? (network === "testnet" ? "HBAR" : "USDC"),
+    fundingAsset: options.fundingAsset ?? env.FUNDING_ASSET,
     db,
     mirror,
     rpc,

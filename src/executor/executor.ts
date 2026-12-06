@@ -326,7 +326,7 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
   /**
    * Why a step's simulation reverted when the sender simply lacks the input: reads the HTS balance behind the step's balanceAtLeast
    * precondition. Only for steps whose dependencies produce no assets (none, or vault bookkeeping such as vault:open): a dependency that
-   * swaps or stakes would deliver the input itself. Mainnet takes are funded in USDC, so an operator (or vault) holding only HBAR reverts
+   * swaps or stakes would deliver the input itself. A take funded in USDC (FUNDING_ASSET) whose operator or vault holds only HBAR reverts
    * the first swap with an opaque "Safe token transfer failed". Undefined when funded or unknown.
    */
   async function fundingShortfall(step: PlanStep, env_: RunEnv): Promise<string | undefined> {

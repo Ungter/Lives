@@ -42,6 +42,8 @@ const effort = z.enum(["low", "medium", "high", "xhigh", "max"]);
 
 export const EnvSchema = z.object({
   NETWORK: withDefault(z.enum(["testnet", "mainnet"]), "testnet"),
+  /** Asset a take is funded in: the vault (or operator) spends it for every entry. Default HBAR on both networks; a SODAX bridge-in needs USDC. */
+  FUNDING_ASSET: withDefault(z.enum(["HBAR", "USDC"]), "HBAR"),
   /** Sending any transaction requires LIVE_TX=1; everything else is dry-run. */
   LIVE_TX: flag,
   /** Gates live read-only tests (mirror node, RPC, Hermes, SaucerSwap REST). */

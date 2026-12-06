@@ -132,6 +132,8 @@ describe("Should/Nice-to-have variables", () => {
     expect(env.X402_SELL_PRICE_USD).toBe(0.01);
     expect(env.APPROVAL_EXPIRY_SEC).toBe(86_400);
     expect(env.STOCKS_ENABLED).toBe(false);
+    expect(env.FUNDING_ASSET).toBe("HBAR");
+    expect(parseEnv({ FUNDING_ASSET: "USDC" }).FUNDING_ASSET).toBe("USDC");
     expect(env.POLYMARKET_ENABLED).toBe(false);
     expect(env.POLY_FLOAT_FLOOR_USD).toBe(10);
     expect(env.POLY_FLOAT_CEILING_USD).toBe(25);
