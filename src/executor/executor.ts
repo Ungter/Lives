@@ -325,18 +325,22 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
 
   /**
    * Why a step's simulation reverted when the sender simply lacks the input: reads the HTS balance behind the step's balanceAtLeast
-   * precondition (only for steps that do not wait on an earlier one, whose output a dry run never produces). Mainnet takes are funded in
-   * USDC, so an operator holding only HBAR reverts the first swap with an opaque "Safe token transfer failed". Undefined when funded or unknown.
+   * precondition. Only for steps whose dependencies produce no assets (none, or vault bookkeeping such as vault:open): a dependency that
+   * swaps or stakes would deliver the input itself. Mainnet takes are funded in USDC, so an operator (or vault) holding only HBAR reverts
+   * the first swap with an opaque "Safe token transfer failed". Undefined when funded or unknown.
    */
-  async function fundingShortfall(step: PlanStep): Promise<string | undefined> {
-    if (step.dependsOn.length > 0 || !deps.catalog) return undefined;
+  async function fundingShortfall(step: PlanStep, env_: RunEnv): Promise<string | undefined> {
+    if (!deps.catalog) return undefined;
+    const producing = step.dependsOn.filter((id) => id !== VAULT_OPEN_ID && env_.plan?.steps.find((s) => s.id === id)?.venue !== "vault");
+    if (producing.length > 0) return undefined;
     const need = step.preconditions.find((p) => p.kind === "balanceAtLeast");
     const assetId = str(need?.params.asset);
     const amount = str(need?.params.amount);
     if (!assetId || !amount || !/^\d+$/.test(amount)) return undefined;
     const asset = deps.catalog.assets.find((a) => a.id === assetId);
     const tokenId = asset ? assetTokenId(asset, network) : undefined;
-    const account = deps.vault && routesThroughVault(deps.vault, step.venue) ? deps.vault.accountId : payerId();
+    // The mirror node resolves a contract's EVM address too, so a vault configured by address works.
+    const account = deps.vault && routesThroughVault(deps.vault, step.venue) ? (deps.vault.accountId ?? deps.vault.address) : payerId();
     if (!tokenId || !account) return undefined;
     try {
       const held = await mirror.getTokenBalance(account, tokenId);
@@ -502,11 +506,12 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
       if (!sim.ok) {
         // A dry run sends nothing, so the balances and allowances that earlier steps would have produced do not exist on chain: a
         // revert of a dependent step cannot be blamed on the step itself. It is recorded as unverified, never as simulated-ok.
-        const shortfall = sim.error.startsWith("simulation_failed") ? await fundingShortfall(step) : undefined;
-        if (deps.dryRunDependentReverts && env_.dryRun && step.dependsOn.length > 0 && sim.error.startsWith("simulation_failed")) unverified = sim.error;
+        const shortfall = sim.error.startsWith("simulation_failed") ? await fundingShortfall(step, env_) : undefined;
         // An unfunded sender is a funding gap, not a broken step: a dry run reports it and goes on evaluating the rest of the plan.
-        else if (shortfall && deps.dryRunDependentReverts && env_.dryRun) unverified = `${shortfall} (${sim.error})`;
-        else return fail(shortfall ? `${shortfall} (${sim.error})` : sim.error);
+        if (shortfall && deps.dryRunDependentReverts && env_.dryRun) unverified = `${shortfall} (${sim.error})`;
+        else if (!shortfall && deps.dryRunDependentReverts && env_.dryRun && step.dependsOn.length > 0 && sim.error.startsWith("simulation_failed")) {
+          unverified = `depends on ${step.dependsOn.join(", ")}, which a dry run does not send: ${sim.error}`;
+        } else return fail(shortfall ? `${shortfall} (${sim.error})` : sim.error);
       } else gas = sim.gas;
     }
 
@@ -518,11 +523,7 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
         dryRun: true,
         simulated: tx !== undefined && unverified === undefined,
         gasEstimate: tx && unverified === undefined ? gas : undefined,
-        simulationUnverified: unverified
-          ? step.dependsOn.length > 0
-            ? `depends on ${step.dependsOn.join(", ")}, which a dry run does not send: ${unverified}`
-            : unverified
-          : undefined,
+        simulationUnverified: unverified,
         amounts,
       });
       await ledger.update(step.idempotencyKey, { status: "simulated", receipt, dryRun: true });

@@ -118,6 +118,19 @@ describe.skipIf(!db)("vault routing: plan", () => {
     expect(await takeStatus()).toBe("armed");
   });
 
+  it("dry run: an unfunded vault is named (insufficient_balance on the vault), not excused as a dependency of vault:open", async () => {
+    const t = build(false, { dryRunDependentReverts: true });
+    await t.executor.upsertLegs(TAKE_ID, [leg()]);
+    const asked: string[] = [];
+    t.mirror.simulate = (req) => (req.data.startsWith("0x") && t.mirror.calls.length === 1 ? { ok: true, result: "0x", gasEstimate: 1n } : { ok: false, error: "CONTRACT_REVERT_EXECUTED", detail: "Safe token transfer failed!" });
+    t.mirror.getTokenBalance = async (account) => (asked.push(account), 0n);
+    const step = swapStep({ id: "s1", preconditions: [{ kind: "balanceAtLeast", description: "needs USDC", params: { asset: "USDC", amount: "10000000" } }] });
+    const report = await t.executor.executePlan(TAKE_ID, planOf([step]));
+    expect(report.steps.map((s) => [s.stepId, s.status])).toEqual([["vault:open", "simulated"], ["s1", "simulated"]]);
+    expect(asked).toEqual([VAULT]);
+    expect(String((report.steps[1]?.receipt as { simulationUnverified?: string }).simulationUnverified)).toMatch(new RegExp(`^insufficient_balance: ${VAULT} holds 0 base units of USDC`));
+  });
+
   it("live: sends openTake, then execute, in that order, and opens the take", async () => {
     const t = build(true);
     t.sender.onEvm = swapOk;
