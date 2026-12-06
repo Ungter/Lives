@@ -229,7 +229,7 @@ function seed(): DemoState {
       preferredVenues: ["saucerswap_v2", "stader", "sodax"],
       tauTrim: 0.4,
       tauExit: 0.2,
-      trimPct: 0.5,
+      trimPct: 25,
       caps: { perTxUsd: 100, perDayUsd: 500, perTakeUsd: 250, maxSlippageBps: 100, maxPriceImpactBps: 200, maxLegWeight: 0.6, maxVenueWeight: 0.8, reserveHbar: 5, dataPerRequestUsd: 0.05, dataPerTakeUsd: 1, dataPerDayUsd: 5 },
       autonomyThresholdUsd: 100,
       maxDrawdownBps: 2000,
