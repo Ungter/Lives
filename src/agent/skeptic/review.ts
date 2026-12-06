@@ -3,7 +3,7 @@
 import { systemClock } from "../../lib/clock.js";
 import { hashJson } from "../../lib/hash.js";
 import { createLogger, type Logger } from "../../lib/log.js";
-import type { Clock, LlmClient } from "../../shared/ports.js";
+import type { AgentTool, Clock, LlmClient } from "../../shared/ports.js";
 import { objectionMemories, proposerPrompt, skepticPrompt, clean, PROPOSER_SYSTEM, SKEPTIC_SYSTEM } from "./prompt.js";
 import {
   ResponseOutputSchema,
@@ -21,6 +21,8 @@ export interface SkepticDeps {
   llm: LlmClient;
   clock?: Clock;
   logger?: Logger;
+  /** Research tools the Skeptic may call (market_snapshot, web_search, fetch_page). */
+  tools?: readonly AgentTool[];
 }
 
 export interface ReviewTakeResult {
@@ -69,6 +71,8 @@ export async function reviewTake(input: ReviewTakeInput, deps: SkepticDeps): Pro
       prompt: skepticPrompt(input),
       tier: "agent",
       temperature: 0.2,
+      activity: "Skeptic reviewing the proposal",
+      ...(deps.tools?.length ? { tools: deps.tools, maxSteps: 6 } : {}),
     });
     modelObjections = sanitizeObjections(out.objections, legIds);
   } catch (err) {
@@ -97,6 +101,7 @@ export async function respondToObjections(input: ReviewTakeInput, objections: re
       prompt: proposerPrompt(input, objections),
       tier: "agent",
       temperature: 0.2,
+      activity: "Answering the Skeptic's objections",
     });
     return objections.map((_, index) => {
       const found = out.responses.find((r) => r.index === index);

@@ -63,6 +63,9 @@ export const EnvSchema = z.object({
   SMALL_EFFORT: withDefault(effort, "high"),
   SODAX_API_KEY: optional(z.string().min(1)),
   PYTH_API_KEY: optional(z.string().min(1)),
+  /** Agent web search (src/agent/tools/search.ts): Brave, else Tavily, else Anthropic's server-side web search with ANTHROPIC_API_KEY. */
+  BRAVE_SEARCH_API_KEY: optional(z.string().min(1)),
+  TAVILY_API_KEY: optional(z.string().min(1)),
 
   EMBEDDINGS_PROVIDER: withDefault(z.enum(["openrouter"]), "openrouter"),
   OPENROUTER_API_KEY: optional(z.string().min(1)),
@@ -259,6 +262,8 @@ export function loadEnv(): Env {
     cached.OPENROUTER_API_KEY,
     cached.SODAX_API_KEY,
     cached.PYTH_API_KEY,
+    cached.BRAVE_SEARCH_API_KEY,
+    cached.TAVILY_API_KEY,
     cached.SAUCERSWAP_API_KEY,
       cached.X_BEARER_TOKEN,
     cached.X_CLIENT_SECRET,

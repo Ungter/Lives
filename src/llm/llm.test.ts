@@ -4,6 +4,12 @@ import { z } from "zod";
 import { EnvError, parseEnv } from "../config/env.js";
 import { createFakeEmbeddings, createOpenRouterEmbeddings } from "./embeddings.js";
 import { LlmSchemaError, agentModel, createLlmClient, createMockLlm, smallModel } from "./models.js";
+import { timeContext, withTimeContext } from "./context.js";
+import { createActivity, withActivity } from "../agent/activity.js";
+import type { AgentTool } from "../shared/ports.js";
+import type { AgentStep } from "../shared/schemas.js";
+
+const NOW = Date.UTC(2026, 11, 6, 14, 13, 5);
 
 const env = parseEnv({ ANTHROPIC_API_KEY: "sk-ant-test-key-not-real-0000", OPENROUTER_API_KEY: "or-test-key-not-real" });
 const Schema = z.object({ answer: z.number() });
@@ -36,11 +42,72 @@ describe("createLlmClient (mocked AI SDK)", () => {
   it("returns the validated object and routes tier to the right model", async () => {
     const fn = sdkFn();
     fn.mockResolvedValue({ output: { answer: 42 } });
-    const llm = createLlmClient({ env, generateTextFn: asTextFn(fn) });
+    const llm = createLlmClient({ env, generateTextFn: asTextFn(fn), clock: { now: () => NOW } });
     expect(await llm.generateObject({ schema: Schema, system: "s", prompt: "p", tier: "small" })).toEqual({ answer: 42 });
     const call = fn.mock.calls[0]?.[0];
     expect(call?.providerOptions).toEqual({ anthropic: { effort: "high" } });
-    expect(call?.system).toBe("s");
+    expect(call?.system).toBe(`${timeContext(NOW)}\n\ns`);
+    expect(call?.tools).toBeUndefined();
+  });
+
+  it("stamps every system prompt with the current date and time (New York and UTC)", async () => {
+    const fn = sdkFn();
+    fn.mockResolvedValue({ text: "ok" });
+    await createLlmClient({ env, generateTextFn: asTextFn(fn), clock: { now: () => NOW } }).generateText({ system: "sys", prompt: "p" });
+    const system = String(fn.mock.calls[0]?.[0]?.system);
+    expect(system).toContain("Sunday, December 6, 2026");
+    expect(system).toContain("EST");
+    expect(system).toContain("2026-12-06T14:13:05Z UTC");
+    expect(system).toContain(`unix ${Math.floor(NOW / 1000)}`);
+    expect(system.endsWith("\n\nsys")).toBe(true);
+    expect(withTimeContext(withTimeContext("sys", { now: () => NOW }), { now: () => NOW + 1000 })).toBe(withTimeContext("sys", { now: () => NOW + 1000 }));
+  });
+
+  it("runs tools in a bounded loop and records the call and every tool run as activity steps", async () => {
+    const fn = sdkFn();
+    const lookup: AgentTool<{ q: string }, { hits: number }> = {
+      name: "lookup",
+      description: "looks things up",
+      input: z.object({ q: z.string() }),
+      title: (i) => `Looking up ${i.q}`,
+      run: async (i) => {
+        if (i.q === "boom") throw new Error("lookup down");
+        return { hits: i.q.length };
+      },
+      summarize: (o) => `${o.hits} hits`,
+    };
+    fn.mockImplementation(async (options) => {
+      const tools = options.tools as Record<string, { execute: (input: unknown) => Promise<unknown> }>;
+      expect(Object.keys(tools)).toEqual(["lookup"]);
+      expect(options.stopWhen).toBeDefined();
+      expect(await tools.lookup!.execute({ q: "abc" })).toEqual({ hits: 3 });
+      expect(await tools.lookup!.execute({ q: "boom" })).toEqual({ error: "lookup down" });
+      (options.onStepEnd as (s: unknown) => void)({ text: "checking two sources", toolCalls: [{}] });
+      return { output: { answer: 1 } };
+    });
+    const steps = new Map<string, AgentStep>();
+    const activity = createActivity({ sinks: [(s) => steps.set(s.id, s)] });
+    const llm = createLlmClient({ env, generateTextFn: asTextFn(fn), clock: { now: () => NOW } });
+    await withActivity(activity, () => llm.generateObject({ schema: Schema, system: "s", prompt: "p", tools: [lookup], activity: "Thinking it over" }));
+    const all = [...steps.values()].sort((a, b) => a.seq - b.seq);
+    expect(all.map((s) => [s.kind, s.title, s.status])).toEqual([
+      ["thinking", "Thinking it over", "done"],
+      ["tool", "Looking up abc", "done"],
+      ["tool", "Looking up boom", "error"],
+    ]);
+    expect(all[0]?.summary).toBe("checking two sources");
+    expect(all[1]?.summary).toBe("3 hits");
+    expect(all[2]?.summary).toBe("lookup down");
+  });
+
+  it("marks the activity step failed when the call fails", async () => {
+    const fn = sdkFn();
+    fn.mockRejectedValue(new Error("overloaded"));
+    const steps: AgentStep[] = [];
+    const activity = createActivity({ sinks: [(s) => steps.push(s)] });
+    const llm = createLlmClient({ env, generateTextFn: asTextFn(fn) });
+    await expect(withActivity(activity, () => llm.generateText({ system: "s", prompt: "p", activity: "Writing" }))).rejects.toThrow("overloaded");
+    expect(steps.at(-1)).toMatchObject({ kind: "thinking", status: "error", summary: "overloaded" });
   });
 
   it("retries schema violations with the error fed back, then succeeds", async () => {

@@ -4,7 +4,7 @@
 import { createBm25 } from "../../catalog/bm25.js";
 import { systemClock } from "../../lib/clock.js";
 import { createLogger } from "../../lib/log.js";
-import type { Clock, LlmClient } from "../../shared/ports.js";
+import type { AgentTool, Clock, LlmClient } from "../../shared/ports.js";
 import { CompileThesisInputSchema, type Catalog, type CatalogAsset, type CompileThesisInput, type ThesisResult } from "../../shared/schemas.js";
 import { createDraftSchema } from "./draft.js";
 import { fadeDraft } from "./fade.js";
@@ -24,6 +24,8 @@ export interface ThesisDeps {
   /** Active network's allowlist; the LLM may only pick from it. */
   catalog: Catalog;
   clock?: Clock;
+  /** Research tools (src/agent/tools): web search, page fetch, prices, for takes that depend on current facts. */
+  tools?: readonly AgentTool[];
 }
 
 export interface CompileThesisOptions {
@@ -83,6 +85,8 @@ export async function compileThesis(input: CompileThesisInput, deps: ThesisDeps,
       tier: "agent",
       // One retry with the validation error fed back, then reject.
       maxRetries: 1,
+      activity: "Turning your hunch into a thesis",
+      ...(deps.tools?.length ? { tools: deps.tools, maxSteps: 6 } : {}),
     });
   } catch (error) {
     if (isSchemaError(error)) {

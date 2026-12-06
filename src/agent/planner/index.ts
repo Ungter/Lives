@@ -456,7 +456,7 @@ async function proposeWeights(
     ...lines,
   ].join("\n");
   try {
-    const out = await llm.generateObject({ schema: WeightsOutput(ids), schemaName: "BasketWeights", system, prompt, tier: "agent", maxRetries: 1 });
+    const out = await llm.generateObject({ schema: WeightsOutput(ids), schemaName: "BasketWeights", system, prompt, tier: "agent", maxRetries: 1, activity: "Weighing the legs" });
     const weights: Record<string, number> = {};
     const rationale: Record<string, string> = {};
     for (const leg of out.legs) {

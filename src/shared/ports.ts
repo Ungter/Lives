@@ -38,7 +38,35 @@ export interface Stoppable {
 /** "agent" = AGENT_MODEL (thesis, planning, labelling); "small" = SMALL_MODEL (mentions, news relevance, fold summaries). */
 export type ModelTier = "agent" | "small";
 
-export interface GenerateObjectOptions<T> {
+/**
+ * A tool the model may call during a generation (src/agent/tools). The harness runs `run`, records an activity step titled
+ * `title(input)` with `summarize(output)`, and hands the model `toModel(output)` (default: the output). A thrown error goes back to
+ * the model as `{ error }` instead of ending the generation.
+ */
+export interface AgentTool<I = any, O = any> {
+  name: string;
+  description: string;
+  input: z.ZodType<I, z.ZodTypeDef, unknown>;
+  /** Activity title of one call, e.g. `Searching the web for "hbar etf"`. */
+  title(input: I): string;
+  run(input: I): Promise<O>;
+  /** One-line activity summary of the result. */
+  summarize?(output: O): string;
+  /** What the model sees. Text fetched from the web must come back fenced as untrusted data. */
+  toModel?(output: O): unknown;
+}
+
+/** Options shared by both generation kinds: tools, the step budget and the activity label. */
+export interface GenerationTooling {
+  /** Tools for this call; with tools the model may take several steps (call tools, read results) before answering. */
+  tools?: readonly AgentTool[];
+  /** Upper bound of model steps when tools are given. Default 6. */
+  maxSteps?: number;
+  /** Activity title of the call (a "thinking" step), e.g. "Skeptic reviewing the proposal". No step without it. */
+  activity?: string;
+}
+
+export interface GenerateObjectOptions<T> extends GenerationTooling {
   /** Output schema; invalid output is retried (maxRetries) and then rejected with an error. */
   schema: z.ZodType<T, z.ZodTypeDef, unknown>;
   schemaName?: string;
@@ -50,7 +78,7 @@ export interface GenerateObjectOptions<T> {
   temperature?: number;
 }
 
-export interface GenerateTextOptions {
+export interface GenerateTextOptions extends GenerationTooling {
   system: string;
   prompt: string;
   tier?: ModelTier;

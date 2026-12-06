@@ -5,7 +5,7 @@
 // Consequences (verdict.ts): high wrong_sign_leg / missing_kill_condition blocks; medium needs owner confirmation; low is a note.
 import type { Db } from "../../db/client.js";
 import { createLogger, type Logger } from "../../lib/log.js";
-import type { Clock, GraphEvents, HcsPublisher, LlmClient, PriceSource } from "../../shared/ports.js";
+import type { AgentTool, Clock, GraphEvents, HcsPublisher, LlmClient, PriceSource } from "../../shared/ports.js";
 import type { MarketSnapshot, PricePair, Thesis } from "../../shared/schemas.js";
 import { createMemoryFadeStore, openFade, type FadeStore, type SkepticIdentity } from "./fade.js";
 import { recordReviewGraph } from "./record.js";
@@ -35,6 +35,8 @@ export interface CreateSkepticOptions {
   events?: GraphEvents;
   /** Prices for the market snapshot the Skeptic sees (best effort). */
   prices?: PriceSource;
+  /** Research tools the Skeptic may call to check current facts (src/agent/tools). */
+  tools?: readonly AgentTool[];
   /** SKEPTIC_FADE=1 (needs `hcs`). */
   fade?: boolean;
   fadeStore?: FadeStore;
@@ -62,7 +64,11 @@ export function createSkeptic(options: CreateSkepticOptions): SkepticPort {
       let snapshot = input.snapshot;
       if (!snapshot && options.prices) snapshot = await snapshotFor(options.prices, input.thesis, options.clock).catch(() => undefined);
       snapshots.set(input.take.id, snapshot);
-      return runReview({ ...input, ...(snapshot ? { snapshot } : {}) }, { llm: options.llm, ...(options.clock ? { clock: options.clock } : {}), logger }, revise);
+      return runReview(
+        { ...input, ...(snapshot ? { snapshot } : {}) },
+        { llm: options.llm, ...(options.clock ? { clock: options.clock } : {}), logger, ...(options.tools?.length ? { tools: options.tools } : {}) },
+        revise,
+      );
     },
 
     async afterReview({ userId, take, run }) {

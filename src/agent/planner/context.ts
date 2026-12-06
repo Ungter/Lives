@@ -2,6 +2,7 @@
 import { findAsset } from "../../catalog/index.js";
 import { hederaIdToEvmAddress } from "../../lib/rpc.js";
 import type { Clock, PolicyEngine, VenueAdapter } from "../../shared/ports.js";
+import { activityStep } from "../activity.js";
 import { idempotencyKey } from "../../shared/ids.js";
 import {
   PlanStepSchema,
@@ -127,8 +128,15 @@ export interface QuoteResult {
 export async function quoteWith(ctx: PlanCtx, adapter: VenueAdapter, request: Omit<QuoteRequest, "network" | "slippageBps"> & { slippageBps?: number }): Promise<QuoteResult> {
   const full: QuoteRequest = { network: ctx.network, slippageBps: ctx.profile.caps.maxSlippageBps, ...request };
   ctx.quoteCalls++;
-  const quote = await adapter.quote(full);
-  return { adapter, request: full, quote };
+  const step = activityStep({ kind: "tool", title: `Quoting ${full.action} ${full.assetIn ?? ""}${full.assetOut ? ` -> ${full.assetOut}` : ""} on ${adapter.id}`, tool: { name: "quote", input: JSON.stringify({ venue: adapter.id, action: full.action, assetIn: full.assetIn, assetOut: full.assetOut, amountIn: full.amountIn }) } });
+  try {
+    const quote = await adapter.quote(full);
+    step.done({ summary: `${adapter.id}: route ${quote.route.join(" -> ")}, price impact ${quote.priceImpactBps.toFixed(1)} bps` });
+    return { adapter, request: full, quote };
+  } catch (err) {
+    step.fail(err);
+    throw err;
+  }
 }
 
 /** Best swap quote across the allowed venues (highest minAmountOut); a preferred venue wins when within 0.5% of the best. */
