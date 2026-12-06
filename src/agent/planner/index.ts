@@ -126,6 +126,15 @@ function describeError(error: unknown): string {
 }
 
 /** Thesis -> legs (with exit routes) and a DAG Plan of steps (6.3). Weights are normalized deterministically. */
+/**
+ * Errors that reject one leg instead of failing the whole plan: planning errors, venue errors, a reverting quote (no pool, paused) and a
+ * rate-limited read (the public mainnet mirror node throttles /contracts/call, which the SaucerSwap V2 quoter needs because Hashio
+ * blacklists the mainnet QuoterV2). Anything else (bugs, the model) still propagates.
+ */
+export function isLegRejection(error: unknown): boolean {
+  return error instanceof PlanningError || (error instanceof Error && /^(VenueError|NoRouteError|VenueUnavailableError|VenueRevertError|VenueRateLimitedError)$/.test(error.name));
+}
+
 export async function planBasket(input: PlanBasketInput & PlanBasketExtras, deps: PlannerDeps): Promise<PlanBasketResult> {
   const parsed = PlanBasketInputSchema.parse(input);
   const clock = deps.clock ?? systemClock;
@@ -211,7 +220,7 @@ export async function planBasket(input: PlanBasketInput & PlanBasketExtras, deps
       }
       evaluated.push({ cand, build, exitRoute, ...(policy.outcome === "needs_approval" ? { policyNote: policy.reasons.join("; ") } : {}) });
     } catch (error) {
-      if (error instanceof PlanningError || (error instanceof Error && /^(VenueError|NoRouteError|VenueUnavailableError)$/.test(error.name))) {
+      if (isLegRejection(error)) {
         rejected.push({ id: cand.id, reason: describeError(error) });
         continue;
       }
@@ -329,7 +338,7 @@ export async function planBasket(input: PlanBasketInput & PlanBasketExtras, deps
       });
       steps.push(...legSteps);
     } catch (error) {
-      if (error instanceof PlanningError || (error instanceof Error && /^(VenueError|NoRouteError|VenueUnavailableError)$/.test(error.name))) {
+      if (isLegRejection(error)) {
         rejected.push({ id: e.cand.id, reason: `dropped at final size: ${describeError(error)}` });
         continue;
       }

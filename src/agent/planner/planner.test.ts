@@ -21,6 +21,7 @@ import {
   type RiskDial,
 } from "../../shared/schemas.js";
 import { getVenueAdapters } from "../../venues/index.js";
+import { VenueRateLimitedError, VenueRevertError } from "../../venues/common.js";
 import { STADER_MAINNET } from "../../venues/stader/abi.js";
 import { createFakeChain, pool, type FakePool } from "../../venues/testing.js";
 import type { SodaxGateway } from "../../venues/sodax/gateway.js";
@@ -31,6 +32,7 @@ import {
   allowedInstruments,
   enumerateCandidates,
   heuristicWeights,
+  isLegRejection,
   micros,
   normalizeWeights,
   planBasket,
@@ -622,6 +624,19 @@ describe("tokenized stock legs (N2)", () => {
 });
 
 describe("planBasket on mainnet", () => {
+  it("a rate-limited or reverting venue read rejects only that leg (public mainnet mirror throttles the V2 quoter)", async () => {
+    for (const error of [new VenueRateLimitedError("mirror node /contracts/call is rate-limited on mainnet"), new VenueRevertError("no pool")]) {
+      const w = mainnetWorld([weights([["spot:HBAR", 0.4]])]);
+      const venues = w.venues.map((a) => (a.id === "saucerswap_v2" ? { ...a, quote: async () => Promise.reject(error) } : a));
+      const r = await planBasket(inputFor("mainnet", 1, [{ factor: "HBAR price", sign: 1, assets: ["HBAR"] }], {}, 100), { llm: w.llm, catalog: w.catalog, venues, clock: w.clock });
+      expect(r.legs.map((l) => l.asset)).toContain("HBAR");
+      expect(r.legs.every((l) => l.venue !== "saucerswap_v2")).toBe(true);
+      expect(r.diagnostics.rejected.some((x) => x.reason.includes(error.message))).toBe(true);
+    }
+    expect(isLegRejection(new VenueRateLimitedError("x"))).toBe(true);
+    expect(isLegRejection(new TypeError("x"))).toBe(false);
+  });
+
   it("liquid staking leg (dial 1): swap USDC -> HBAR then Stader stake, exit through Stader", async () => {
     const w = mainnetWorld([weights([["liquidStaking:HBARX", 0.5]])]);
     const r = await planBasket(inputFor("mainnet", 1, [{ factor: "HBAR", sign: 1, assets: ["HBAR"] }]), { llm: w.llm, catalog: w.catalog, venues: w.venues, clock: w.clock });
