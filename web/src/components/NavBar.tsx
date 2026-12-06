@@ -32,7 +32,7 @@ export function NavBar() {
     <header className="nav">
       <Link href="/" className="brand">
         <span className="brand-mark" aria-hidden />
-        Living Takes
+        Hunch <span className="brand-sub">(on Hedera)</span>
       </Link>
       <nav>
         {LINKS.map((l) => {

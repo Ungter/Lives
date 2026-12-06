@@ -61,7 +61,7 @@ export default function Landing() {
       <header className={`${s.wrap} ${s.nav}`}>
         <Link href="/" className={s.brand}>
           <span className={s.brandDot} aria-hidden />
-          Living Takes
+          Hunch <span className={s.brandSub}>(on Hedera)</span>
         </Link>
         <nav className={s.navLinks}>
           <a href="#how">How it works</a>
@@ -285,7 +285,7 @@ export default function Landing() {
 
       <section className={`${s.wrap} ${s.cta}`}>
         <h2 className={s.ctaTitle}>
-          Got a <em className={s.accent}>take?</em>
+          Got a <em className={s.accent}>hunch?</em>
         </h2>
         <div className={s.ctaAction}>
           {/* the flipped coin melts straight into the button */}
@@ -299,7 +299,7 @@ export default function Landing() {
       <footer className={`${s.wrap} ${s.footer}`}>
         <span className={s.brand}>
           <span className={s.brandDot} aria-hidden />
-          Living Takes
+          Hunch <span className={s.brandSub}>(on Hedera)</span>
         </span>
         <span>Built on Hedera</span>
         <a href={REPO_URL} target="_blank" rel="noreferrer">

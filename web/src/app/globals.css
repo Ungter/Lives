@@ -90,6 +90,11 @@ code,
 .brand:hover {
   text-decoration: none;
 }
+.brand-sub {
+  font-size: 0.75em;
+  font-weight: 400;
+  color: var(--muted);
+}
 .brand-mark {
   width: 18px;
   height: 18px;

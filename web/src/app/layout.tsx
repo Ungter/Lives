@@ -8,7 +8,7 @@ const sans = Geist({ subsets: ["latin"], variable: "--font-sans", display: "swap
 const mono = Geist_Mono({ subsets: ["latin"], variable: "--font-mono", display: "swap" });
 
 export const metadata: Metadata = {
-  title: "Living Takes",
+  title: "Hunch (on Hedera)",
   description: "Type a market opinion. An AI agent buys a basket that wins if you are right, and sells it the moment you are proven wrong.",
 };
 
