@@ -250,6 +250,28 @@ describe("registration file", () => {
     const service = createIdentityService({ env, store: createMemoryIdentityStore(), hcs: createMockHcsPublisher() });
     await expect(service.describe("agent")).rejects.toMatchObject({ code: "no_operator" });
   });
+
+  it("on mainnet (no ERC-8004 registries) rests on an HCS UAID anchored by the signed IDENTITY record", async () => {
+    const env = parseEnv({ NETWORK: "mainnet", HEDERA_MAINNET_OPERATOR_ID: "0.0.2002", HEDERA_MAINNET_OPERATOR_KEY: OPERATOR_KEY, HCS_AGENT_TOPIC_ID_MAINNET: "0.0.7007" });
+    const hcs = createMockHcsPublisher();
+    const service = createIdentityService({ env, store: createMemoryIdentityStore(), hcs });
+    const view = await service.describe("agent");
+    const input = { registry: "hcs", name: AGENT_PROFILE.name, version: AGENT_PROFILE.version, protocol: "living-takes-v1", nativeId: "hedera:mainnet:0.0.2002", skills: AGENT_PROFILE.skills };
+    expect(view).toMatchObject({ network: "mainnet", chainId: 295, registered: false });
+    expect(view.registries).toBeUndefined();
+    expect(view.uaid).toBe(createUaid(input, { uid: "agent" }));
+    expect(verifyUaid(view.uaid, input)).toBe(true);
+    expect(parseUaid(view.uaid).params).toMatchObject({ uid: "agent", registry: "hcs", proto: "living-takes-v1", nativeId: "hedera:mainnet:0.0.2002" });
+    expect(view.registration.registrations).toEqual([]);
+    expect(view.registration.services).toContainEqual(expect.objectContaining({ name: "DID", endpoint: view.uaid, version: "HCS-14" }));
+    expect(RegistrationFileSchema.safeParse(view.registration).success).toBe(true);
+    await expect(service.register("agent")).rejects.toMatchObject({ code: "no_registry" });
+    const published = await service.publishIdentity("agent");
+    expect(published).toMatchObject({ published: true, topicId: "0.0.7007" });
+    expect(published.record).toMatchObject({ network: "mainnet", chainId: 295, uaid: view.uaid, operatorAccount: "0.0.2002", signature: { signer: OPERATOR } });
+    expect(published.record).not.toHaveProperty("agentRegistry");
+    expect(await service.verify(hcs.ofType("IDENTITY")[0], { expectedSigner: OPERATOR })).toEqual({ ok: true, signer: OPERATOR });
+  });
 });
 
 describe("calldata", () => {

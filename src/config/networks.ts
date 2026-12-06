@@ -87,10 +87,12 @@ export const NETWORKS: Readonly<Record<Network, NetworkInfo>> = {
         axelar: true, // Gateway 0xe432...8E31 + ITS 0xB5FB...e3C
       },
       oracles: { pythHermes: true, pythOnchain: false, chainlink: true, supra: false },
-      erc8004: false, // [verify]
+      // No ERC-8004 deployment on Hedera mainnet (checked 2026-12-06: the 8004 team lists Hedera testnet only, and the mainnet and testnet
+      // singleton addresses hold no code on mainnet). Identity there rests on the HCS-14 UAID + the signed IDENTITY record on HCS.
+      erc8004: false,
       x402: true,
     },
-    unverified: ["oracles.supra", "erc8004"],
+    unverified: ["oracles.supra"],
   },
 };
 

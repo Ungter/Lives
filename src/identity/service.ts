@@ -35,6 +35,11 @@ import { identityRecordHash, signIdentityRecord, toJsonObject, verifyIdentityRec
 import type { IdentityRow, IdentityStore } from "./store.js";
 import { createUaid, type AgentDataInput } from "./uaid.js";
 
+/** HCS-14 registry namespace where no ERC-8004 registry exists: the identity is anchored by its signed IDENTITY record on HCS. */
+export const UAID_REGISTRY_HCS = "hcs";
+/** HCS-14 protocol of the agent's own API (the registration file's "api" service version). */
+export const UAID_PROTOCOL = "living-takes-v1";
+
 export class IdentityError extends Error {
   constructor(
     readonly code: "unknown_identity" | "no_operator" | "no_registry" | "not_registered" | "send_refused" | "invalid",
@@ -177,10 +182,16 @@ export function createIdentityService(deps: IdentityServiceDeps) {
     return undefined;
   };
 
-  /** UAID of an identity: the AID of {erc-8004, name, version, erc-8004, CAIP-10 of the operator account, skills}; uid = identity key. */
+  /**
+   * UAID of an identity (HCS-14 uaid:aid; uid = identity key). Where the ERC-8004 registries exist (testnet) it is the AID of
+   * {erc-8004, name, version, erc-8004, eip155 CAIP-10 of the operator, skills}. Hedera mainnet has no ERC-8004 deployment (checked
+   * 2026-12-06), so there the identity rests on the UAID alone: {hcs, name, version, living-takes-v1, hedera CAIP-10 of the operator
+   * account, skills}, anchored by the operator-signed IDENTITY record on the agent topic (publishIdentity) instead of a registry entry.
+   */
   function uaidInput(profile: AgentIdentityProfile): AgentDataInput {
     const operator = needOperator();
-    return { registry: "erc-8004", name: profile.name, version: profile.version, protocol: "erc-8004", nativeId: `eip155:${chainId}:${operator.address}`, skills: profile.skills };
+    if (registries) return { registry: "erc-8004", name: profile.name, version: profile.version, protocol: "erc-8004", nativeId: `eip155:${chainId}:${operator.address}`, skills: profile.skills };
+    return { registry: UAID_REGISTRY_HCS, name: profile.name, version: profile.version, protocol: UAID_PROTOCOL, nativeId: `hedera:${network}:${operator.accountId}`, skills: profile.skills };
   }
   const uaidFor = (profile: AgentIdentityProfile): string => createUaid(uaidInput(profile), { uid: profile.key });
 

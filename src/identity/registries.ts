@@ -4,7 +4,9 @@
 // (GET /api/v1/contracts/{evm address}; both exist, not deleted):
 //   IdentityRegistry   0x8004A818BFB912233c491871b3d84c89A494BD9e = contract 0.0.7919997
 //   ReputationRegistry 0x8004B663056A597Dffe9eCcC1965A193B7388713 = contract 0.0.7919998 (initialised with the IdentityRegistry above)
-// Hedera mainnet: no deployment is listed by the 8004 team, so `capabilities.erc8004` stays false and nothing resolves there.
+// Hedera mainnet: no deployment (checked 2026-12-06: not in the 8004 team's list, and 0x8004A169… / 0x8004BAa1… / the testnet addresses
+// hold no code on mainnet), so `capabilities.erc8004` stays false and nothing resolves there; the identity service falls back to an HCS
+// UAID (service.ts uaidInput) anchored by the signed IDENTITY record, and reputation is the REPUTATION envelopes on HCS.
 // Because official deployments exist, the reference contracts are NOT vendored into contracts/ (nothing to deploy).
 import { getAddress, type Address } from "viem";
 import type { Env } from "../config/env.js";
