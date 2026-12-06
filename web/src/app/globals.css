@@ -1,7 +1,19 @@
-/* app shell: same tokens, type and objects as the landing page (src/app/(site)/landing.module.css) */
+/* app shell: same tokens, type and objects as the landing page (src/app/(site)/landing.module.css).
+   Tailwind v4 runs without its preflight so the landing page keeps its own base; the app's base and objects live in
+   layers so utilities (beUI components) always win over them. */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+/* dark: variant follows <html data-theme="dark"> (set before paint by the script in app/layout.tsx) */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* ---- palette --------------------------------------------------------------------------------------------------------
+   Public tokens: anything (the morph renderer included) can read these and follows light/dark automatically. */
 :root {
   --bg: #f4f2ee;
   --panel: #fffdf9;
+  --surface: #ece8e1;
   --ink: #161513;
   --ink-2: #4b4842;
   --muted: #8b877e;
@@ -10,23 +22,219 @@
   --brand: #f0461b;
   --brand-dark: #d93a12;
   --brand-ink: #ffffff;
+  --brand-soft: #fde3d9;
   --good: #1d7a4c;
   --good-bg: #e4f1e8;
+  --good-line: #a9d3b8;
+  --good-ink: #14482e;
   --warn: #9a5a00;
   --warn-bg: #f7ecd8;
+  --warn-line: #e7c993;
+  --warn-ink: #5e3900;
   --bad: #c2361a;
   --bad-bg: #fbe4dc;
+  --bad-line: #efb7a7;
+  --bad-ink: #7a2410;
   --info: #2d5b86;
   --info-bg: #e4ecf3;
+  --info-line: #c4d3e1;
+  --info-ink: #1f3f5e;
+  --dot: #d9d3c7;
+  --node-goal: #161513;
+  --node-subgoal: #4b4842;
   --radius: 0px;
   --shadow: 0 1px 2px rgba(22, 21, 19, 0.04), 0 24px 60px -24px rgba(22, 21, 19, 0.18);
   --display: var(--font-display), ui-sans-serif, system-ui, sans-serif;
   --mono: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* shadcn / beUI semantic tokens, mapped onto the palette above */
+  --background: var(--bg);
+  --foreground: var(--ink);
+  --card: var(--panel);
+  --card-foreground: var(--ink);
+  --popover: var(--panel);
+  --popover-foreground: var(--ink);
+  --primary: var(--brand);
+  --primary-foreground: var(--brand-ink);
+  --secondary: var(--surface);
+  --secondary-foreground: var(--ink);
+  --muted-bg: var(--surface);
+  --muted-foreground: var(--muted);
+  --accent: var(--surface);
+  --accent-foreground: var(--ink);
+  --destructive: var(--bad);
+  --border: var(--line);
+  --input: var(--line-2);
+  --ring: var(--brand);
+  --border-strong: var(--line-2);
+  --success: var(--good);
+  --warning: var(--warn);
+  --neon: var(--brand);
+  --glass-bg: color-mix(in srgb, var(--panel) 70%, transparent);
+  --glass-border: var(--line);
+  --glass-strong-bg: color-mix(in srgb, var(--panel) 80%, transparent);
+  --glass-thin-bg: color-mix(in srgb, var(--panel) 55%, transparent);
   color-scheme: light;
+}
+
+/* the same paper-and-vermilion theme at night: warm charcoal paper, cream ink, a slightly brighter vermilion */
+:root[data-theme="dark"] {
+  --bg: #141311;
+  --panel: #1c1b18;
+  --surface: #262420;
+  --ink: #f1eee8;
+  --ink-2: #c9c4ba;
+  --muted: #8f8a80;
+  --line: #2d2b27;
+  --line-2: #3b3934;
+  --brand: #f4572d;
+  --brand-dark: #ff6c44;
+  --brand-ink: #ffffff;
+  --brand-soft: #3a1d14;
+  --good: #52c48d;
+  --good-bg: #13281d;
+  --good-line: #24543b;
+  --good-ink: #a6e3c3;
+  --warn: #e5a94f;
+  --warn-bg: #2b2214;
+  --warn-line: #5e4520;
+  --warn-ink: #f1d3a3;
+  --bad: #f37a60;
+  --bad-bg: #321a13;
+  --bad-line: #6b3020;
+  --bad-ink: #f8c2b4;
+  --info: #86b6e4;
+  --info-bg: #15212d;
+  --info-line: #2c4660;
+  --info-ink: #c3dbf2;
+  --dot: #34322d;
+  --node-goal: #7d776c;
+  --node-subgoal: #615c53;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 24px 60px -24px rgba(0, 0, 0, 0.7);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted-bg);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-border-strong: var(--border-strong);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-neon: var(--neon);
+  /* palette names, for app code */
+  --color-paper: var(--bg);
+  --color-panel: var(--panel);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-line: var(--line);
+  --color-line-2: var(--line-2);
+  --color-brand: var(--brand);
+  --color-brand-dark: var(--brand-dark);
+  --color-brand-soft: var(--brand-soft);
+  --color-good: var(--good);
+  --color-good-bg: var(--good-bg);
+  --color-warn: var(--warn);
+  --color-warn-bg: var(--warn-bg);
+  --color-bad: var(--bad);
+  --color-bad-bg: var(--bad-bg);
+  --color-info: var(--info);
+  --color-info-bg: var(--info-bg);
+  --font-heading: var(--display);
+  /* the theme is square: beUI's rounded-* become hairline corners; rounded-full (dots, pills) stays round */
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 1px;
+  --radius-lg: 2px;
+  --radius-xl: 2px;
+  --radius-2xl: 3px;
+  --radius-3xl: 3px;
+  --radius-4xl: 4px;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-shimmer: shimmer 2.5s linear infinite;
+  --color-glass-thin-bg: var(--glass-thin-bg);
+  --color-glass-strong-bg: var(--glass-strong-bg);
+  --color-glass-border: var(--glass-border);
+  --color-glass-bg: var(--glass-bg);
+  @keyframes shimmer {
+  from {
+    background-position: 200% 0;
+    }
+  to {
+    background-position: -200% 0;
+    }
+  }
+}
+
+@utility scrollbar-hide {
+  &::-webkit-scrollbar {
+    display: none;
+  }
+    scrollbar-width: none;
+}
+@utility press {
+    transition: transform 120ms var(--ease-out);
+  &:active {
+    transform: scale(0.97);
+  }
+}
+@utility glass {
+    background: var(--glass-bg);
+    backdrop-filter: blur(20px) saturate(160%);
+    border: 1px solid var(--glass-border);
+    box-shadow: 0 1px 0 0 rgb(255 255 255 / 0.06) inset, 0 24px 60px -24px rgb(0 0 0 / 0.45);
 }
 
 * {
   box-sizing: border-box;
+}
+
+@layer base {
+/* the app shell gets the bits of a preflight beUI components expect (the landing page has its own base) */
+.app-shell :where(button) {
+  background: transparent;
+  border: 0 solid;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.app-shell :where(input, textarea, select) {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+  background: transparent;
+  border: 0 solid;
+  border-radius: 0;
+}
+.app-shell :where(img, svg, video) {
+  display: block;
+}
+.app-shell :where(svg) {
+  display: inline-block;
+}
+.app-shell :where(ol, ul)[role="list"] {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 
 html,
@@ -64,7 +272,8 @@ h2 {
   margin: 0;
 }
 /* small section labels read like the landing's [ bracket ] labels */
-h3 {
+/* element rules skip anything styled with utility classes (beUI components bring their own type) */
+h3:not([class]) {
   font-family: var(--mono);
   font-weight: 500;
   font-size: 11.5px;
@@ -351,10 +560,10 @@ code,
 }
 .banner {
   padding: 12px 14px;
-  border: 1px solid #c4d3e1;
+  border: 1px solid var(--info-line);
   border-left-width: 3px;
   background: var(--info-bg);
-  color: #1f3f5e;
+  color: var(--info-ink);
 }
 .banner ul {
   margin: 0.3rem 0 0;
@@ -362,18 +571,18 @@ code,
 }
 .banner-error {
   background: var(--bad-bg);
-  border-color: #efb7a7;
-  color: #7a2410;
+  border-color: var(--bad-line);
+  color: var(--bad-ink);
 }
 .banner-warn {
   background: var(--warn-bg);
-  border-color: #e7c993;
-  color: #5e3900;
+  border-color: var(--warn-line);
+  color: var(--warn-ink);
 }
 .banner-good {
   background: var(--good-bg);
-  border-color: #a9d3b8;
-  color: #14482e;
+  border-color: var(--good-line);
+  color: var(--good-ink);
 }
 .btn {
   display: inline-flex;
@@ -470,9 +679,7 @@ code,
   color: var(--muted);
   padding: 0;
 }
-input,
-textarea,
-select {
+:is(input, textarea, select):not([class]) {
   font: inherit;
   color: inherit;
   padding: 10px 12px;
@@ -481,9 +688,7 @@ select {
   background: var(--panel);
   width: 100%;
 }
-input:focus,
-textarea:focus,
-select:focus {
+:is(input, textarea, select):not([class]):focus {
   outline: 2px solid color-mix(in srgb, var(--brand) 30%, transparent);
   border-color: var(--brand);
 }
@@ -556,7 +761,7 @@ textarea {
 }
 .graph-canvas .react-flow {
   --xy-background-color: var(--bg);
-  --xy-background-pattern-dots-color-default: #d9d3c7;
+  --xy-background-pattern-dots-color-default: var(--dot);
   --xy-controls-button-background-color: var(--panel);
   --xy-controls-button-color: var(--ink);
   background: var(--bg);
@@ -575,14 +780,14 @@ textarea {
   cursor: pointer;
 }
 .gnode.disproved {
-  background: #fef2f2;
+  background: var(--bad-bg);
 }
 .gnode.disproved .gnode-body {
   text-decoration: line-through;
-  text-decoration-color: #dc2626aa;
+  text-decoration-color: color-mix(in srgb, var(--bad) 70%, transparent);
 }
 .gnode.supported {
-  box-shadow: 0 0 0 3px #16a34a33, var(--shadow);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 20%, transparent), var(--shadow);
 }
 .gnode.dimmed {
   opacity: 0.28;
@@ -612,10 +817,10 @@ textarea {
   font-weight: 700;
 }
 .gnode-pol.pos {
-  color: #15803d;
+  color: var(--good);
 }
 .gnode-pol.neg {
-  color: #b91c1c;
+  color: var(--bad);
 }
 .gnode-status {
   margin-left: auto;
@@ -625,10 +830,10 @@ textarea {
   color: var(--muted);
 }
 .gnode-status.s-disproved {
-  color: #b91c1c;
+  color: var(--bad);
 }
 .gnode-status.s-supported {
-  color: #15803d;
+  color: var(--good);
 }
 .gnode-body {
   overflow-wrap: anywhere;
@@ -644,6 +849,26 @@ textarea {
 .ghandle {
   width: 7px !important;
   height: 7px !important;
-  background: #94a3b8 !important;
+  background: var(--muted) !important;
   border: none !important;
+}
+} /* @layer base */
+
+@utility mask-radial-fade {
+    mask-image: radial-gradient(ellipse at center, black 40%, transparent 75%);
+}
+
+@utility mask-b-fade {
+    mask-image: linear-gradient(to bottom, black 60%, transparent);
+}
+
+@utility glass-strong {
+    background: var(--glass-strong-bg);
+    backdrop-filter: blur(16px);
+}
+
+@utility glass-thin {
+    background: var(--glass-thin-bg);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--glass-border);
 }

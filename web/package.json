@@ -12,18 +12,25 @@
     "test": "node --import tsx --test src/lib/graph.test.ts"
   },
   "dependencies": {
+    "@floating-ui/dom": "^1.8.0",
     "@xyflow/react": "^13.0.3",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.88.0",
     "motion": "^15.0.1",
     "next": "^16.5.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^22.10.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "eslint": "^9.0.0",
     "eslint-config-next": "^16.5.0",
+    "postcss": "^8.5.34",
+    "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
     "typescript": "^5.9.0"
   }
