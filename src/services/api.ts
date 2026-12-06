@@ -55,10 +55,6 @@ export function buildMorphs(rt: Runtime, executor: MorphExecutor): MorphPanel {
   });
 }
 
-/**
- * ApiDeps over the runtime. `executor` may be a wrapped executor (see agent.ts: seeds the evidence graph when a take opens).
- * The planner gets the policy engine, so a leg the engine would deny is noted and dropped at proposal time, not at execution time.
- */
 /** What one scheduled on-chain check costs at today's gas price, and the HBAR a module must hold to run one (for /meta). */
 export async function checkCostFor(rt: Pick<Runtime, "rpc" | "prices">): Promise<{ hbarPerCheck: number; reserveHbar: number; usdPerHbar?: number }> {
   const gasPriceWeibar = await rt.rpc.getGasPrice().catch(() => FALLBACK_GAS_PRICE_TINYBAR * 10_000_000_000n);
@@ -70,6 +66,10 @@ export async function checkCostFor(rt: Pick<Runtime, "rpc" | "prices">): Promise
   return { hbarPerCheck: cost.hbarPerCheck, reserveHbar: Math.max(MIN_RESERVE_HBAR, cost.upfrontHbar), ...(usdPerHbar ? { usdPerHbar } : {}) };
 }
 
+/**
+ * ApiDeps over the runtime. `executor` may be a wrapped executor (see agent.ts: seeds the evidence graph when a take opens).
+ * The planner gets the policy engine, so a leg the engine would deny is noted and dropped at proposal time, not at execution time.
+ */
 export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort; agent?: ApiDeps["agent"]; skeptic?: ApiDeps["skeptic"] } = {}): ApiDeps {
   const identity = buildIdentity(rt);
   // Research tools for the thesis compiler and the Skeptic: web search (when a provider is configured), page fetch, oracle prices.
