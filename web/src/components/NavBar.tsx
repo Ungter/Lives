@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Fragment, useEffect, useState } from "react";
 import { api, onDemoChange, type Meta } from "@/lib/api";
+import { ThemeToggle } from "./motion/theme-toggle";
 import { Badge } from "./ui";
 
 const LINKS = [
@@ -65,6 +66,13 @@ export function NavBar() {
             {meta.dryRun ? "dry-run" : "live"}
           </Badge>
         )}
+        <ThemeToggle
+          variant="circle"
+          start="top-right"
+          className="ml-1 size-[30px] shrink-0 border border-line-2 text-ink-2 transition-colors hover:border-ink hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+          iconClassName="size-4"
+          labels={{ switchToDark: "Switch to dark mode", switchToLight: "Switch to light mode" }}
+        />
       </div>
     </header>
   );

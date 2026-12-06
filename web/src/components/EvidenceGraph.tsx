@@ -21,8 +21,9 @@ import { ancestorsOf, visibleEdges, type GraphState } from "@/lib/graphState";
 import { layoutGraph, nodeHeight, NODE_WIDTH } from "@/lib/layout";
 
 export const NODE_COLORS: Record<GraphNodeType, string> = {
-  goal: "#161513",
-  subgoal: "#4b4842",
+  // palette variables so the graph follows light/dark (globals.css)
+  goal: "var(--node-goal)",
+  subgoal: "var(--node-subgoal)",
   hypothesis: "#9a5a00",
   finding: "#1d7a4c",
   dead_end: "#8b877e",

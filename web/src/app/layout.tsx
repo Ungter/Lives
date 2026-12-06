@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Bricolage_Grotesque, Geist, Geist_Mono } from "next/font/google";
 import type { ReactNode } from "react";
+import { THEME_SCRIPT } from "@/lib/theme-script";
 import "./globals.css";
 
 // display face for headlines; the optical-size axis keeps big type tight and small type open
@@ -15,7 +16,12 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={`${display.variable} ${sans.variable} ${mono.variable}`}>
+    // data-theme is set by THEME_SCRIPT before hydration, so the server markup cannot match it
+    <html lang="en" className={`${display.variable} ${sans.variable} ${mono.variable}`} suppressHydrationWarning>
+      <head>
+        {/* light/dark before first paint: the stored choice, else prefers-color-scheme */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body>{children}</body>
     </html>
   );
