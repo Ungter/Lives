@@ -23,7 +23,6 @@ export interface Exposure {
 export interface Thesis {
   direction: "long" | "short" | "relative";
   exposures: Exposure[];
-  events?: { question: string; side: "yes" | "no" }[];
   horizonDays: number;
   confidence: number;
   assumptions: string[];
