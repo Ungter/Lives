@@ -353,12 +353,15 @@ Testnet steps 1 and 5 (contracts) were done on 2026-12-06; the rest needs an ope
   back to Chainlink on Hedera (polled every 15 s, the deviation band as confidence). SAUCE has no feed on either, so kill conditions on it are
   undecidable and USD normalization falls back to declared values; HBARX/USD is derived from Chainlink on mainnet only. The demo uses a
   manual price source.
-- **SODAX:** the default gateway has no wallet, so intents cannot be submitted even with `LIVE_TX=1`; bridge-in/out are planned and quoted
-  only. The per-asset minimum notional is a planning floor, not the solver's value; the bridge fee is assumed 0.
-- **Testnet funding:** the operator holds HBAR only, so testnet takes are funded in HBAR (`Runtime.fundingAsset`). The planner builds no leg
+- **SODAX:** on mainnet with `LIVE_TX=1` the gateway signs with the operator's wallet (`src/venues/sodax/wallet.ts`); live HBAR→USDC and
+  USDC→AAPL intents were delivered on 2026-12-06. The recipient must be associated with the output token first (auto-association runs out of
+  gas on delivery), SOLVED is not delivered, and the wallet signs operator steps only, so SODAX legs cannot spend from the vault. Bridge-in/out
+  are planned and quoted only. The solver's floor is about $1; the per-asset minimum notional is our planning floor; the bridge fee is assumed 0.
+- **Funding:** takes are funded in `FUNDING_ASSET` (default HBAR on both networks; `USDC` is the alternative, and a SODAX bridge-in needs it).
+  The mainnet vault holds 100 HBAR since 2026-12-06. On testnet the planner builds no leg
   for the funding asset itself, and testnet has no V2 HBAR/USDC pool to add liquidity to, so a bullish HBAR take on testnet builds no basket;
   a bullish SAUCE take buys SAUCE (whose exit route then fails on-chain for lack of a feed), and a bearish take needs risk dial 3 and Bonzo
-  borrowing (broken on testnet). Mainnet takes are funded in USDC.
+  borrowing (broken on testnet).
 - **Dry-run fidelity:** dependent steps cannot be simulated honestly without the earlier steps' effects; with `dryRunDependentReverts` (set by
   the services) their revert is recorded as `simulationUnverified`. Independent steps always gate.
 - **Mainnet V2 quotes** go through the mirror node (Hashio blacklists the mainnet QuoterV2) and the public mirror rate-limits

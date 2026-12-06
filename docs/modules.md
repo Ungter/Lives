@@ -12,7 +12,9 @@ The shared contract for the Must-have tier (M1–M11, PROPOSAL.md §12). Lanes r
 - **Config** comes from `loadEnv()` (`src/config/env.ts`), which loads `.env` once and caches. In tests use `parseEnv({...})`.
   Never log values; `registerSecrets` makes `lib/log.ts` mask key material by value. `.env` is never committed.
 - **Network capability matrix** (`src/config/networks.ts`, PROPOSAL §11): `venueAvailable(network, venue)`, `venuesOn(network)`,
-  `resolveNetwork(env, network)` for RPC/mirror URLs. Stader testnet, Supra and mainnet ERC-8004 are `false` (unverified).
+  `resolveNetwork(env, network)` for RPC/mirror URLs. Stader testnet and Supra are `false` (unverified); mainnet ERC-8004 is `false`
+  because it does not exist there (checked 2026-12-06), so the mainnet identity is the HCS-14 UAID (`registry=hcs`,
+  `nativeId=hedera:mainnet:<operator>`) anchored by the signed IDENTITY record on the agent topic.
 - **Units** (`src/lib/rpc.ts`, PROPOSAL §10): `TxRequest.value` and every `*Tinybar` value is **tinybars (8 dp)**; JSON-RPC sends
   need weibar (`tinybarToWeibar`, ×10^10); WHBAR is 8 dp (`parseWhbar`/`formatWhbar`). Token amounts in schemas are
   `Amount` = non-negative integer **strings in base units** (no floats, no bigint in JSON).
