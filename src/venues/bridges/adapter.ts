@@ -294,7 +294,7 @@ export function createBridgeAdapter(impl: ProtocolImpl, deps: VenueDeps): Bridge
       const req = BuildTxRequestSchema.parse(request);
       if (!impl.remoteTx) throw new VenueError(id, "unsupported_direction", `bridge-in with ${id} is not supported`);
       const { quote, token, chain } = await quoteFor(req, "in");
-      const sender = paramString(req.params, "sender");
+      const sender = paramString(req.params, "sender") ?? deps.bridges?.remoteSender;
       if (!sender || !isAddress(sender, { strict: false })) throw new VenueError(id, "bad_request", "bridge-in needs params.sender: the funding wallet address on the source chain");
       return impl.remoteTx(ctx, { network: req.network, token, src: chain, amount: BigInt(quote.amountIn), recipient: evmRecipient(paramString(req.params, "recipient"), req.account, id), sender: getAddress(sender) as EvmAddress, details: detailsOf(quote) });
     },

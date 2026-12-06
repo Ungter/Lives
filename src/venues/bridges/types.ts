@@ -133,6 +133,8 @@ export interface BridgeOptions {
   remoteRead?: RemoteReader;
   /** Signs and sends a bridge-in transaction with the user's wallet on the remote chain. Absent: bridge-in stops at the built transaction. */
   remoteSigner?: RemoteSigner;
+  /** The remote signer's address: the default bridge-in `sender` (refund address on the source chain) when the request names none. */
+  remoteSender?: EvmAddress;
   /** Public-API overrides (tests). */
   fetchImpl?: typeof fetch;
 }

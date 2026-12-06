@@ -25,7 +25,7 @@ import type { FlashPort, PolymarketToolPort } from "../tools/index.js";
 import { createBonzoAdapter } from "../tools/index.js";
 import { createSodaxStockQuoter, stockFeedIds, stockGateFromEnv, withStockPrices } from "../stocks/index.js";
 import { endpointOrigins, parseEndpoints } from "../x402/news.js";
-import { bridgeContracts, bridgePolicyFromEnv, createBridgeDecoders, withBridgeAssets } from "../venues/bridges/index.js";
+import { bridgeContracts, bridgeOptionsFromEnv, bridgePolicyFromEnv, createBridgeDecoders, withBridgeAssets } from "../venues/bridges/index.js";
 import { polymarketBaseFromEnv, createPolymarketAdapter, type PolymarketBase, type PolymarketService } from "../polymarket/index.js";
 import { getVenueAdapters, saucerSwapAddresses, STADER_MAINNET } from "../venues/index.js";
 import { createChainlinkPriceSource, createFallbackPriceSource, createPythPriceSource, pythOptionsFromEnv, type HealthFactorReader } from "../watcher/index.js";
@@ -168,6 +168,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
 
   const operator = operatorFor(env, network);
   const account = operator ? evmAddressFromPrivateKey(operator.privateKeyHex) : undefined;
+  const bridgeOptions = bridgeOptionsFromEnv(env, network);
 
   const polymarket: Runtime["polymarket"] = options.polymarket ?? polymarketBaseFromEnv(env, network, db);
   const venues = getVenueAdapters(network, {
@@ -175,6 +176,8 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     mirror,
     rpc,
     clock: options.clock,
+    // Bridge-in (N10): BRIDGE_REMOTE_SIGNER=operator lets the operator's ECDSA key sign the source-chain transaction (LIVE_TX still gates it).
+    ...(bridgeOptions ? { bridges: bridgeOptions } : {}),
     extraAdapters: [
       ...(network === "testnet" ? [createBonzoAdapter({ env, catalog })] : []),
       ...(options.extraAdapters ?? []),

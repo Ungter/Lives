@@ -14,6 +14,7 @@ export { bridgePolicyFromEnv, createBridgeDecoders, evaluateBridgeCall, type Bri
 export { trackLayerZero, trackCcip, trackAxelar, mapLayerZeroStatus, mapCcipStatus, mapAxelarStatus, estimateAxelarItsFeeWei, BridgeApiError } from "./status.js";
 export { weiToTinybar, TINYBAR_PER_WEI_DIVISOR } from "./adapter.js";
 export * from "./types.js";
+export { bridgeOptionsFromEnv, createLocalRemoteSigner, RemoteSignerError, type RemoteChainClient } from "./signer.js";
 
 export function createBridgeAdapters(deps: VenueDeps): BridgeAdapter[] {
   return [createLayerZeroAdapter(deps), createCcipAdapter(deps), createAxelarAdapter(deps)];
