@@ -208,7 +208,7 @@ The lanes only touch through `src/shared/schemas.ts` (zod), `src/shared/ports.ts
 | `npm run demo:fork` | M11 on a local fork of Hedera testnet (below); `-- --drop=12` sets the HBAR drop, `--keep` leaves anvil running |
 | `npm run demo:vault` | S1 on a local fork: vault legs within limits, on-chain denials (`PerTxLimit`, `PerDayLimit`, `AdapterNotAllowed`, `NotOwner`, `NotAuthorized`), committed exit |
 | `npm run demo:deleverage` | S7 on a local fork: HBAR drops, one rule-module `poke()` flashes the vault's Bonzo position back to the target health factor |
-| `npm run dev:xbot` / `xbot:once` / `xbot:parse -- "<text>"` | N1 X bot loop, one poll, offline grammar check (`dev` starts it when `X_BEARER_TOKEN` and `X_BOT_USER_ID` are set) |
+| `npm run dev:xbot` / `xbot:once` / `xbot:parse -- "<text>"` / `xbot:auth` | N1 X bot loop, one poll, offline grammar check, bot-account login that writes `X_USER_ACCESS_TOKEN`/`X_USER_REFRESH_TOKEN` to `.env` (`dev` starts the bot when `X_BEARER_TOKEN` and `X_BOT_USER_ID` are set) |
 | `npm run takes:arm` / `takes:armed` / `takes:cancel` | N3 conditional takes |
 | `npm run rules` | S2/S4/S7 rule modules: `compile`, `hashes`, `install`, `check`, `poke`, `schedule` (`-- --help`) |
 | `npm run factory` | S3 contract factory jobs (`strength` subcommand; `--audit` or `FACTORY_AUDIT=1` for the paid audit) |

@@ -328,7 +328,7 @@ export function createXClient(options: XClientOptions): XClient {
 
 const round = (n: number): number => Math.round(n * 1e6) / 1e6;
 
-// --- OAuth 2.0 (authorization code + PKCE) used by the handle binding (src/xbot/binding.ts) ------------------------------------
+// --- OAuth 2.0 (authorization code + PKCE) used by the handle binding (binding.ts) and the bot login (auth.ts) ------------------
 
 export interface OAuthApp {
   clientId: string;
@@ -337,8 +337,18 @@ export interface OAuthApp {
   fetchImpl?: typeof fetch;
 }
 
-/** Exchanges an authorization code for a user access token. */
-export async function exchangeAuthorizationCode(app: OAuthApp, input: { code: string; codeVerifier: string; redirectUri: string }): Promise<{ accessToken: string }> {
+export interface AuthorizationTokens {
+  accessToken: string;
+  /** Present when the `offline.access` scope was granted. */
+  refreshToken?: string;
+  /** Seconds until the access token expires. */
+  expiresIn?: number;
+  /** Space-separated scopes X granted. */
+  scope?: string;
+}
+
+/** Exchanges an authorization code for a user token (and, with `offline.access`, a refresh token). */
+export async function exchangeAuthorizationCode(app: OAuthApp, input: { code: string; codeVerifier: string; redirectUri: string }): Promise<AuthorizationTokens> {
   const base = (app.baseUrl ?? X_API_BASE).replace(/\/+$/, "");
   const body = new URLSearchParams({ grant_type: "authorization_code", code: input.code, redirect_uri: input.redirectUri, code_verifier: input.codeVerifier, client_id: app.clientId });
   const headers: Record<string, string> = { "content-type": "application/x-www-form-urlencoded" };
@@ -350,7 +360,12 @@ export async function exchangeAuthorizationCode(app: OAuthApp, input: { code: st
     throw new XApiError(0, "oauth2/token", err instanceof Error ? err.message : String(err));
   }
   const out = await json(res, "oauth2/token", TokenResponseSchema);
-  return { accessToken: out.access_token };
+  return {
+    accessToken: out.access_token,
+    ...(out.refresh_token ? { refreshToken: out.refresh_token } : {}),
+    ...(out.expires_in ? { expiresIn: out.expires_in } : {}),
+    ...(out.scope ? { scope: out.scope } : {}),
+  };
 }
 
 /** The user the access token belongs to (GET /2/users/me). */

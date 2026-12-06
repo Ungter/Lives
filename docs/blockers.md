@@ -38,7 +38,7 @@ Owner and operator of every contract below: the testnet operator `0.0.11706336` 
 
 | Action | Env var / command | Gates |
 | --- | --- | --- |
-| X developer account (pay-per-use credits): `X_BEARER_TOKEN`, `X_BOT_USER_ID`, `X_CLIENT_ID`, `X_CLIENT_SECRET`; complete OAuth 2.0 (`tweet.read tweet.write users.read offline.access`) for `X_USER_ACCESS_TOKEN`, `X_USER_REFRESH_TOKEN`; register the redirect URI as `X_REDIRECT_URI`; then `X_POSTING_ENABLED=1` and `LIVE_TX=1` | X bot polling and replies | N1 |
+| X developer account (pay-per-use credits): `X_BEARER_TOKEN`, `X_BOT_USER_ID`, `X_CLIENT_ID`, `X_CLIENT_SECRET`; register the redirect URI as `X_REDIRECT_URI`; `npm run xbot:auth` (log in as the bot account) for `X_USER_ACCESS_TOKEN`, `X_USER_REFRESH_TOKEN`; then `X_POSTING_ENABLED=1` and `LIVE_TX=1` | X bot polling and replies | N1 |
 | Pick an x402 facilitator (`X402_FACILITATOR_URL`), a real news endpoint (`X402_NEWS_ENDPOINTS`); for selling a public `AGENT_PUBLIC_URL` and a payee associated with the sell token | paid news, paid evidence feed | N4 |
 | Public HTTPS `AGENT_PUBLIC_URL`; `LIVE_TX=1 npm run identity -- register`, then `sync`, `publish` | ERC-8004 registration card and reputation records; Hedera DID issuance for the UAID is documented only | N5 |
 | `SKEPTIC_IDENTITY` (or the ERC-8004 id from N5); funded operator and `LIVE_TX=1` for a live `SKEPTIC_HCS_TOPIC_ID` | Skeptic attribution and its own topic | N6 |
