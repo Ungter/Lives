@@ -50,7 +50,8 @@ LayerZero OFT token and no Axelar ITS catalog token (only the test token AXE), s
   the quoted fee unchanged; quote and send must be close in time (`QUOTE_TTL_MS`).
 - Axelar's fee API (`POST api.axelarscan.io/gmp/estimateITSFee {sourceChain, destinationChain, event: "InterchainTransfer"}`) answers a bare integer in an
   18-dp wei-style unit (58.4e18 for Hedera -> Ethereum); Axelar's chain config has `gasScalingFactor: 10`, so the tinybar value is `ceil(wei / 10^10)`.
-  **[verify]** the scaling on the first live send (an under-paid message shows `insufficient_fee` on Axelarscan and can be topped up).
+  Verified against a real Hedera ITS send (2026-12-06): mainnet tx `0xff25…2b92ec` attached 77,444,426 tinybar (mirror node) and Axelarscan reports
+  `gasFeeAmount` 774,444,260,000,000,000 (an under-paid message still shows `insufficient_fee` on Axelarscan and can be topped up).
 - Delivery estimates are heuristics (`estimatedSeconds`: LayerZero 5 min, CCIP 10 min / 20 min to Ethereum, Axelar 5 min out); the CCIP lane-latency API returns
   `INSUFFICIENT_DATA` for Hedera lanes today. `npm run bridges -- status <protocol> <hash>` shows the real state.
 
@@ -76,11 +77,43 @@ LayerZero OFT token and no Axelar ITS catalog token (only the test token AXE), s
   token is bridgeable, the amount is within `BRIDGE_MAX_PER_TX_USD`; the Hedera-side refund address is checked against `allowedRecipients`. Bridge-only tokens (USDT0,
   FRNT, xGold, CCIP-BnM, axlUSDC) are added to the policy/tool catalog only (`withBridgeAssets`), never to the planner or thesis catalog.
 
+## Live mainnet quotes (2026-12-06, `NETWORK=mainnet npm run bridges -- quote|list|verify`, nothing sent)
+
+`verify`: 33 checks, no problems. Every route quotes. Fees in HBAR (tinybar / 1e8; CCIP also in LINK), for the amount shown:
+
+| Protocol | Token, amount | ethereum | arbitrum | optimism | polygon | base | avalanche | bsc |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| LayerZero | USDT0 1 | 32.62 | 5.25 | **4.81** | 4.98 | no peer | no peer | no peer |
+| CCIP (HBAR) | FRNT 1 | 36.45 | 5.78 | **5.18** | 5.38 | **5.18** | 5.58 | — |
+| CCIP (LINK) | FRNT 1 | 0.226 LINK | 0.036 | 0.032 | 0.033 | 0.032 | 0.034 | — |
+| CCIP (HBAR / LINK) | XGOLD 0.001 | 35.85 / 0.222 LINK | — | — | — | — | — | — |
+| Axelar | SAUCE 10 | — | — | **0.20** (0.12 an hour later) | — | 0.23 | 0.79 | 0.40 |
+| Axelar | HBARX 1, BONZO 10, DOVU 100, PACK 10 | — | — | — | — | 0.22–0.23 | — | — |
+| Axelar | AXLUSDC 1 | 6.14 | — | — | — | — | — | — |
+
+Fees do not depend on the amount (OFT shared decimals 6 = no dust for USDT0). Add ~1 HBAR of Hedera gas per send for the `approve` and the bridge call.
+`build` (dry run) on the three cheapest routes encodes the transaction and passes the bridge policy (recipient = operator EVM address).
+
+### Cheapest viable first send per protocol
+
+| Protocol | Route | Token on Hedera needed | HBAR needed | How to get the token | Destination chain needs |
+| --- | --- | --- | --- | --- | --- |
+| Axelar | 10 SAUCE -> OP Mainnet (or Base) | 10 SAUCE (~$0.08) | ~0.3 fee + ~1 gas | SaucerSwap V2 SAUCE/HBAR (deep) | nothing to receive; to bridge back: ETH on OP for gas + the Axelar fee (paid in ETH) |
+| LayerZero | 1 USDT0 -> OP Mainnet | 1 USDT0 | ~4.9 fee + ~1 gas | SaucerSwap V2 USDC/USDT0 (0.05%, deep) or HBAR/USDT0 | nothing to receive; to bridge back: ETH on OP for gas + the LayerZero fee (ETH) |
+| CCIP | 1 FRNT -> Base or OP (HBAR fee) | 1 FRNT | ~5.2 fee + ~1 gas | none on Hedera DEXes (no SaucerSwap pool): Frontier issuance or bridge FRNT in first | nothing to receive; to bridge back: ETH on Base/OP + CCIP fee |
+
+The operator account (0.0.10976106, ECDSA, EVM `0x0e8a…e3e7`) has unlimited auto-association, so it can receive SAUCE / USDT0 without an extra step.
+
+## Bridge-in signer (opt-in)
+
+`BRIDGE_REMOTE_SIGNER=operator` (process env, default off) makes the runtime pass `BridgeOptions.remoteSigner` = a viem signer over the network's operator key on
+the source chain's public RPC (`signer.ts`), and `remoteSender` = its address as the default bridge-in `sender`. It approves only when the allowance is short,
+waits for both receipts, refuses chains outside the registry and refuses every send unless `LIVE_TX=1`. Destination recipients already default to the operator's
+EVM address (`BRIDGE_DEST_ADDRESSES` unset). The same ECDSA key owns that address on every EVM chain, so no extra wallet is needed, only native gas there.
+
 ## BLOCKERS (manual)
 
-- Mainnet funding: HBAR for the messaging fees (6 to 170 HBAR per send, quoted live) and a balance of the token to bridge; a testnet CCIP-BnM balance (CCIP faucet).
-- Destination-chain wallets: bridge-in is a transaction signed by the user's wallet on the source chain (`BridgeOptions.remoteSigner`; without one `intent.submit`
-  fails with `BridgeSignerRequiredError` carrying the exact transaction). `BRIDGE_DEST_ADDRESSES` must list the destination addresses the owner controls if they
-  differ from the operator's EVM address.
-- First live send per protocol, to validate: the Axelar fee scaling, HTS allowances to the OFT / router / token manager (approvals are plan preconditions, as for
-  SaucerSwap, and there is no automatic approve step yet), CCIP `extraArgs` V2 on a live lane (fee quotes work on all six lanes).
+- Mainnet funding: HBAR for the fees (table above) and a balance of the token to bridge (none held yet); a testnet CCIP-BnM balance (CCIP faucet).
+- Bridge-in / bridging back: native gas (ETH, ...) on the source chain for the operator's EVM address, and `BRIDGE_REMOTE_SIGNER=operator`.
+- First live send per protocol, to validate: HTS allowances to the OFT / router / token manager (approvals are plan preconditions, as for SaucerSwap, and there is
+  no automatic approve step yet: `build` prints the approval tx), CCIP `extraArgs` V2 on a live lane (fee quotes work on all six lanes).
