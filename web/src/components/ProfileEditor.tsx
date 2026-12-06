@@ -11,7 +11,7 @@ import { CheckIntervalPicker } from "./CheckInterval";
 import { Panel } from "./ProposalReview";
 import { ErrorBanner, Notice, Spinner } from "./ui";
 
-const VENUES = ["saucerswap_v1", "saucerswap_v2", "stader", "sodax", "bonzo", "polymarket", "hliquity"] as const;
+const VENUES = ["saucerswap_v1", "saucerswap_v2", "stader", "sodax", "bonzo", "hliquity"] as const;
 
 // stored units: usd, bps (100 = 1%), fraction (0.5 = 50%), pct (already 0-100), times, hbar; shown as $, %, × and ℏ
 type Unit = "usd" | "bps" | "fraction" | "pct" | "times" | "hbar";

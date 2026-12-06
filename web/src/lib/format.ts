@@ -59,7 +59,7 @@ export function statusTone(status: TakeStatus | string): Tone {
 export const RISK_DIAL = [
   { value: 0, name: "Spot only", allows: "Spot swaps only." },
   { value: 1, name: "Staking + LP", allows: "Adds liquid staking and liquidity provision." },
-  { value: 2, name: "Lending + events", allows: "Adds lending yield and Polymarket legs (mainnet)." },
+  { value: 2, name: "Lending", allows: "Adds lending yield." },
   { value: 3, name: "Borrowing", allows: "Adds borrowing: shorts and leverage, capped by your profile's max leverage." },
 ] as const;
 

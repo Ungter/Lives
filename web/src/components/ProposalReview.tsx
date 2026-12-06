@@ -158,18 +158,6 @@ export function ThesisStrip({ take }: { take: TakeView }) {
           </li>
         ))}
       </ul>
-      {t.events && t.events.length > 0 && (
-        <>
-          <h3 className={cn(label, "m-0 mb-1.5 mt-4")}>Events</h3>
-          <ul className="m-0 list-none p-0 text-[14.5px]">
-            {t.events.map((ev, i) => (
-              <li key={i}>
-                {ev.question} <span className="font-mono text-xs uppercase text-muted-foreground">({ev.side})</span>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
     </Panel>
   );
 }
