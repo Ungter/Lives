@@ -4,7 +4,8 @@ import { createTestDb } from "../../db/testing.js";
 import { createMockHcsPublisher } from "../../hcs/mock.js";
 import { fakePrices } from "../../policy/fixtures.js";
 import { createX402Client, type X402ClientDeps } from "../../x402/client.js";
-import { endpointFor } from "../../x402/news.js";
+import type { Db } from "../../db/client.js";
+import { createPaidNewsSource, endpointFor } from "../../x402/news.js";
 import { listPayments } from "../../x402/store.js";
 import { NEWS_URL, TESTNET_USDC, createFakeSeller, offlineSigner, policyKit, x402Env, type SellerOptions } from "../../x402/testkit.js";
 import { buyNewsTool, createResearchTools, formatPrice, newsAssetOf } from "./index.js";
@@ -89,6 +90,22 @@ describe("buy_news", () => {
     expect((await t.tool.run({ asset: "SAUCE" })).purchases.map((p) => p.endpoint)).toEqual([NEWS_URL]);
     expect((await t.tool.run({ asset: "HBAR", source: "nowhere.example" })).purchases).toEqual([]);
     expect(t.tool.summarize!({ asset: "HBAR", live: false, purchases: [] })).toBe("No x402 seller covers HBAR");
+  });
+});
+
+describe("paid news for open takes (sampler source)", () => {
+  it("a take without HBAR still gets the HBAR signal from a seller pinned to HBAR-USDC", async () => {
+    const t = setup({ live: true });
+    const seen: string[] = [];
+    const client = { fetch: (url: string, o?: Parameters<typeof t.client.fetch>[1]) => (seen.push(url), t.client.fetch(url.replace("/signal/HBAR-USDC", "/news"), o)) };
+    const db = { query: async () => ({ rows: [] }) } as unknown as Db;
+    const source = createPaidNewsSource({ client, endpoints: ["http://localhost/signal/HBAR-USDC"], db, clock: t.clock });
+    const items = await source.poll({ id: "take-sauce", assets: ["SAUCE"] });
+    expect(seen).toEqual(["http://localhost/signal/HBAR-USDC"]);
+    expect(items[0]).toMatchObject({ sourceType: "x402", label: "localhost", costUsd: 0.01 });
+    const none = createPaidNewsSource({ client, endpoints: ["http://localhost/signal/HBAR-USDC"], db, clock: t.clock, context: [] });
+    expect(await none.poll({ id: "take-sauce-2", assets: ["SAUCE"] })).toEqual([]);
+    expect(seen).toHaveLength(1);
   });
 });
 

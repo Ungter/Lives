@@ -43,6 +43,11 @@ export interface PaidNewsDeps {
   intervalMs?: number;
   /** Items taken from one response. Default 5. */
   maxItems?: number;
+  /**
+   * Assets every take is also asked about, after its own. Default ["HBAR"]: on Hedera, HBAR sentiment and the HBAR pool's regime move
+   * every ecosystem token, so a SAUCE take still gets the HBAR signal (an endpoint pinned to HBAR-USDC would otherwise never be asked).
+   */
+  context?: readonly string[];
 }
 
 const ITEM_ARRAYS = ["items", "articles", "news", "results", "data"] as const;
@@ -125,6 +130,7 @@ export function createPaidNewsSource(deps: PaidNewsDeps): PaidNewsSource {
   const logger = deps.logger ?? createLogger("x402:news");
   const interval = deps.intervalMs ?? 15 * 60_000;
   const maxItems = deps.maxItems ?? 5;
+  const context = deps.context ?? ["HBAR"];
 
   async function loadState(takeId: string): Promise<{ ts: number; seen: string[] }> {
     const res = await deps.db.query<{ value: { ts?: number; seen?: string[] } }>("SELECT value FROM watcher_state WHERE key = $1", [`x402:news:${takeId}`]);
@@ -150,7 +156,7 @@ export function createPaidNewsSource(deps: PaidNewsDeps): PaidNewsSource {
       const seen = new Set(state.seen);
       const out: NewsEvidence[] = [];
       for (const endpoint of deps.endpoints) {
-        const bought = await buyFromEndpoint({ client: deps.client, logger, maxItems }, endpoint, { assets: take.assets, takeId: take.id });
+        const bought = await buyFromEndpoint({ client: deps.client, logger, maxItems }, endpoint, { assets: [...take.assets, ...context], takeId: take.id });
         if (!bought) continue;
         let costPending = bought.cost;
         for (const item of bought.items) {
