@@ -10,7 +10,7 @@
   <a href="https://hunch-on-hedera.vercel.app">Live app</a> ·
   <a href="docs/engineering.md">Engineering doc</a> ·
   <a href="contracts/README.md">Contracts</a> ·
-  <a href="https://hashscan.io/testnet/topic/0.0.11722570">Agent audit log on HashScan</a>
+  <a href="https://hashscan.io/mainnet/topic/0.0.10979613">Agent audit log on HashScan</a>
 </p>
 
 ---
@@ -88,9 +88,22 @@ Letting an AI move money is only reasonable if the dangerous parts are not up to
 
 Venues: SaucerSwap V1 and V2, Stader (HBARX), Bonzo (lending and flash loans), SODAX (cross-chain swaps). Prices come from Pyth (Hermes) and Chainlink feeds on Hedera.
 
-## Live on Hedera testnet
+## Deployed on Hedera
 
-All contracts are verified on Sourcify and visible on HashScan.
+Every contract is verified on Sourcify, so the source shows on HashScan.
+
+**Mainnet.** The vault holds HBAR, the agent writes to its mainnet topic, and swaps through SODAX sign with the operator wallet (HBAR to USDC and USDC to tokenized AAPL, both delivered).
+
+| What | Address |
+| --- | --- |
+| TakeVault | [`0.0.10979607`](https://hashscan.io/mainnet/contract/0.0.10979607) |
+| RuleModuleFactory | [`0.0.10979611`](https://hashscan.io/mainnet/contract/0.0.10979611) |
+| SaucerSwap V1 / V2 adapters | [`0.0.10979608`](https://hashscan.io/mainnet/contract/0.0.10979608) · [`0.0.10979609`](https://hashscan.io/mainnet/contract/0.0.10979609) |
+| Stader adapter | [`0.0.10979610`](https://hashscan.io/mainnet/contract/0.0.10979610) |
+| Agent HCS topic | [`0.0.10979613`](https://hashscan.io/mainnet/topic/0.0.10979613) |
+| Operator account | [`0.0.10976106`](https://hashscan.io/mainnet/account/0.0.10976106) |
+
+**Testnet.** Here the full loop has run live: a hunch bought through the vault, and its rule module booked and ran its own scheduled check.
 
 | What | Address |
 | --- | --- |
