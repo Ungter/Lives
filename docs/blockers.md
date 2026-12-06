@@ -2,12 +2,32 @@
 
 Everything below needs a human (funding, accounts, credentials, eligibility, signatures, deploy approval). The code for each item is built and tested with mocks, a local anvil fork or dry-run; `LIVE_TX` stays `0` until the relevant step is done. Feature IDs: M11 (flash), S1-S7 (should), N1-N12 (nice), see [PROPOSAL.md](../PROPOSAL.md) section 12 and the [README](../README.md) status table.
 
+## Cleared on testnet (2026-12-06)
+
+Owner and operator of every contract below: the testnet operator `0.0.11706336` (`0x1178f263b564927705cCdB1eAB9966f7CA9B8a99`). All are verified on Sourcify (HashScan shows them).
+
+| Contract | Address | Env |
+| --- | --- | --- |
+| TakeVault | `0x54c09549ED92Cc15919164Cd5C3d518Fe0DB8ff5` | `TAKE_VAULT_TESTNET` |
+| SaucerSwapV1Adapter / V2Adapter / BonzoAdapter | `0x0EF499b79839862800F808Ac59B44B1b4c0D7B51` / `0xC2De48F4F4C7d606e480C44a8f1aBAc7805775aD` / `0xC78607Eb3c460Fa7152a5F4f609333621f53b8a0` | `TAKE_VAULT_ADAPTERS_TESTNET=saucerswap_v1=…,saucerswap_v2=…,bonzo=…` |
+| RuleModuleFactory (module codehash `0x1499…7a5d`, approved) | `0xb213729d1766538fd3e4516ba8788AB7fb8a2c9B` | `RULE_FACTORY_TESTNET` |
+| DeleverageRuleModuleFactory (codehash `0x321b…e824`, approved twice) | `0xde0A90743ca819B0fb26dCD8c5419c4c81CC4F5a` | `DELEVERAGE_RULE_FACTORY_TESTNET` |
+| FlashExecutor (`setup()` done, `setVault` + `setFlashExecutor` bound) | `0x5D3C047EE934D2092d52F82BF6370706cF48d56f` | `FLASH_EXECUTOR_TESTNET` |
+
+- Vault owner setup: feeds for native HBAR, WHBAR and aWHBAR (Chainlink HBAR/USD, max age 6 h) and USDC (USDC/USD, 25 h; its testnet heartbeat is about a day); limits HBAR/WHBAR/aWHBAR 500 per tx, 1,000 per day, USDC 50/100; associated with WHBAR, USDC, SAUCE; funded with 200 HBAR. aWHBAR is not an HTS token (association reverts, not needed).
+- pashov audit of the vault surface (TakeVault, FlashExecutor, adapters, libraries): 0 high, 8 medium (mostly operator trust: route slippage up to 99.99%, operator-called `deleverage`, unrevocable registered modules). Report hash `sha256:09da7220…cd4ed1e` published as `POLICY_SET` (kind `vault`) on the agent topic `0.0.11722570`, seq 2-3.
+- First live take (`0x482ae854…`, SAUCE via saucerswap_v1 through the vault): `openTake` and `vault.execute` settled; rule module `0x7Db6Cf4DfF07Ceea5a1ccde892615C22aF68872B` (HBAR/USD < 0.04 or time ≥ expiry) registered, 5 HBAR reserve sent, `arm()` booked its first HSS schedule.
+- HSS (S4): schedule `0.0.11762964` ran at its booked second but the inner call failed with `INSUFFICIENT_PAYER_BALANCE` (4.96 HBAR against 4M gas at 181 tinybars); the keeper's fallback poke re-armed it; after a top-up to 11 HBAR, schedule `0.0.11763183` ran at its booked second (`wait_for_expiry`), `poke()` succeeded from the module's own frame and booked the next one. Charged 2.58 HBAR. CREATE2 module addresses match the prediction on Hedera.
+- First live factory ship (take `0xf433fcd9…`): module `0xe22670AE71069091b5BFB703688e3ffbf5C9e70A` deployed, registered, Sourcify `exact_match`. That take is a debugging leftover: `rejected` in the database (its swap failed the mirror-lag simulation), open on the vault with the SAUCE of a manual retry of the same swap; its module has no reserve.
+- Found and fixed on the way: mirror-node lag after a live send (executor simulation, rule and schedule read-backs), drawdown kept off-chain when a route token has no vault feed, FlashExecutor `setup()` split from its script, HashScan verification moved to Sourcify's v2 API.
+- Still open on testnet: SAUCE has no Chainlink feed, so the vault cannot compute a SAUCE route's `minOut`: that route fails at exit (`ExitRouteFailed`) and the take stays open; the owner can `withdraw`. Long takes funded with HBAR can only buy SAUCE, and a short (USDC) needs risk dial 3 and Bonzo borrowing (blocked below).
+
 ## 1. Funding
 
 | Action | Unlocks | Gates |
 | --- | --- | --- |
-| Fund the testnet operator (HBAR) and keep `LIVE_TX=1` for one run at a time; fund the mainnet operator with a small float only | any live send: executor, HCS, vault calls, flash runs | all |
-| Send HBAR to each rule module's address (reserve for self-scheduling, `MIN_RESERVE` 2 HBAR; `reclaim()` returns it) | HSS self-booked `poke()` | S4, S7 |
+| Fund the mainnet operator with a small float only (`0.0.10976106` has 0 HBAR; the testnet operator and borrower are funded) | any mainnet live send | all mainnet |
+| Send HBAR to each new rule module's address: at least `POKE_GAS_LIMIT` at today's gas price (about 7.3 HBAR) plus about 2.6 HBAR per scheduled poke; `reclaim()` returns the rest; the schedule keeper reports an underfunded module | HSS self-booked `poke()` | S4, S7 |
 | Mainnet HBAR for LayerZero/CCIP/Axelar messaging fees (about 6-170 HBAR per send) plus the token balance to bridge; testnet CCIP-BnM for CCIP | `npm run bridges` sends | N10 |
 | About $25-40 on mainnet: HBAR for gas and Hedera USDC `0.0.456858`; the Polymarket pUSD float lives in the Deposit Wallet | Polymarket orders, float refill | N12 |
 | x402: HBAR, or testnet USDC `0.0.429274` with association, on the operator | paid news purchases | N4 |
@@ -18,13 +38,10 @@ Everything below needs a human (funding, accounts, credentials, eligibility, sig
 
 | Action | Env var / command | Gates |
 | --- | --- | --- |
-| `OPENROUTER_API_KEY` (embeddings) | applying consolidated memory writes (S5), hybrid retrieval | S5, M9 |
-| `ANTHROPIC_API_KEY` and a token budget (needs bash and awk, Git for Windows, for the auditor skill) | free-form factory generation, `FACTORY_AUDIT=1`; model calls generally | S3 |
 | X developer account (pay-per-use credits): `X_BEARER_TOKEN`, `X_BOT_USER_ID`, `X_CLIENT_ID`, `X_CLIENT_SECRET`; complete OAuth 2.0 (`tweet.read tweet.write users.read offline.access`) for `X_USER_ACCESS_TOKEN`, `X_USER_REFRESH_TOKEN`; register the redirect URI as `X_REDIRECT_URI`; then `X_POSTING_ENABLED=1` and `LIVE_TX=1` | X bot polling and replies | N1 |
 | Pick an x402 facilitator (`X402_FACILITATOR_URL`), a real news endpoint (`X402_NEWS_ENDPOINTS`); for selling a public `AGENT_PUBLIC_URL` and a payee associated with the sell token | paid news, paid evidence feed | N4 |
 | Public HTTPS `AGENT_PUBLIC_URL`; `LIVE_TX=1 npm run identity -- register`, then `sync`, `publish` | ERC-8004 registration card and reputation records; Hedera DID issuance for the UAID is documented only | N5 |
 | `SKEPTIC_IDENTITY` (or the ERC-8004 id from N5); funded operator and `LIVE_TX=1` for a live `SKEPTIC_HCS_TOPIC_ID` | Skeptic attribution and its own topic | N6 |
-| `HCS_AGENT_TOPIC_ID` (`npm run setup:hcs`), operator credentials, `LIVE_TX=1` | live `MEMORY_DIFF`, `SKILL_SAVED`, `SCHEDULE_ARMED` and other agent-topic publishing | S4, S5, N9, N5 |
 | `POLYMARKET_DEPOSIT_WALLET`, `POLYMARKET_SESSION_KEY` (never committed), `POLY_SODAX_ROUTE`, `POLY_POLYGON_ADDRESS` | Polymarket trading and float | N12 |
 | Key holders supply their public keys (`multisig create --keys ...`) | threshold vault owner | N8 |
 | A wallet-bound SODAX gateway (injected `SodaxGateway`; the default has no wallet); on mainnet, small float only | SODAX intent submission, native limit orders, Polymarket funding route | N3, N12, M3 |
@@ -37,13 +54,11 @@ Everything below needs a human (funding, accounts, credentials, eligibility, sig
 | --- | --- |
 | Bonzo testnet: oracle has no asset sources (`UnsupportedAsset()`), incentives controller rejects deposits (`CALLER_NOT_AUTHORIZED`); needs Bonzo or the owner to repoint the oracle at Chainlink's Hedera feeds | live testnet flash/liquidation (M11), vault-owned Bonzo position and deleverage (S7), Bonzo vault adapter (S1) |
 | SODAX: confirm intents can be created from a contract (until then SODAX legs stay on the operator account); confirm third-party recipient for Polymarket (open question 11); which hash `getStatus` keys on for limit orders; real solver minimum (the $5 floor is a planning value) | S1, N2, N3, N12 |
-| Hedera Schedule Service testnet run: a schedule booked from the module's own frame executes; gas is charged for use not limit; real booking and deployment fees; whether `MIN_RESERVE` is right; CREATE2 behaviour on Hedera | S2, S4 |
-| HashScan verifier accepts the Sourcify request the factory builds (never sent) | S3 |
+| HSS cost (measured on testnet, see the top): a scheduled poke costs about 2.6 HBAR and the module must hold the whole `POKE_GAS_LIMIT` (4M gas, about 7.3 HBAR) to run it, so `MIN_RESERVE` (2 HBAR) is too low and a 15-minute `POKE_INTERVAL` burns about 250 HBAR a day per open take. Raising `MIN_RESERVE`, lowering the gas limit or lengthening the interval changes the module code hash: a new factory and a new `approveRuleTemplate` | S4 |
 | Facilitator supports Hedera fee-payer and HBAR (`0.0.0`) | N4 |
 | First live send per bridge protocol to confirm Axelar fee scaling, HTS allowances and CCIP `extraArgs` V2 | N10 |
 | Polymarket deposit-wallet signature type POLY_1271; `RedeemPort` and `WithdrawPort` implementations (the Session Key cannot withdraw or redeem) | N12 |
-| Chainlink feeds for every token on a committed exit route (testnet only has HBAR/USD and USDC/USD); owner `setFeed` per token | S1, S2, S7 |
-| Adapter HTS behaviour (association, transfers) on a real network (tested on the fork only) | S1 |
+| Chainlink feeds for every token on a committed exit route: testnet has HBAR/USD and USDC/USD (both set on the vault), none for SAUCE | S1, S2, S7 |
 
 ## 4. Eligibility and legal
 
@@ -65,9 +80,11 @@ Everything below needs a human (funding, accounts, credentials, eligibility, sig
 
 ## 6. Deploy approvals (order matters)
 
-1. `contracts/script/DeployTakeVault.s.sol` (funded key, `LIVE_TX=1`, `--broadcast`); set `TAKE_VAULT_<NETWORK>`. Run the pashov audit first and put the report hash on HCS. (S1)
+Testnet: done (see the top). Mainnet, in this order:
+
+1. `contracts/script/DeployTakeVault.s.sol` (funded key, `LIVE_TX=1`, `--broadcast --legacy --slow`); set `VAULT_OPERATOR` (or call `setOperator` after); set `TAKE_VAULT_<NETWORK>`. Audit report hash on HCS. (S1)
 2. Owner setup on the vault: per-token limits (`setLimits`, via N8 when threshold-owned), feeds (`setFeed`), `setAdapter` per venue, HTS association of the vault, funding, `approveBorrowDelegation`; set `TAKE_VAULT_ADAPTERS_<NETWORK>`. (S1)
 3. `DeployRuleModuleFactory.s.sol`; set `RULE_FACTORY_<NETWORK>`; the vault owner runs `approveRuleTemplate(moduleCodehash())` (check with `npm run rules -- hashes --factory <addr> --verify`). For free-form factory output the new code hash needs its own approval. (S2, S3, S4)
-4. Deploy `FlashExecutor` and call `setVault(vault)` from the operator; deploy the deleverage factory; set `DELEVERAGE_RULE_FACTORY_<NETWORK>`; owner calls `setFlashExecutor(executor)`, `approveRuleTemplate` and `approveDeleverageTemplate` for its `moduleCodehash()`, `setFeed` for the debt asset, the collateral asset and the collateral aToken; set `FLASH_EXECUTOR_TESTNET`. (S7, M11)
+4. Flash (Bonzo; testnet only while Bonzo mainnet is paused): `DeployFlashExecutor.s.sol`, then `setup()` with `cast send` (the script cannot run it, see its header) and `setVault(vault)` from the operator, before the owner's `setFlashExecutor(executor)`; `DeployDeleverageRuleModuleFactory.s.sol`; set `DELEVERAGE_RULE_FACTORY_<NETWORK>`; owner calls `approveRuleTemplate` and `approveDeleverageTemplate` for its `moduleCodehash()`, `setFeed` for the debt asset, the collateral asset and the collateral aToken; set `FLASH_EXECUTOR_TESTNET`. (S7, M11)
 5. Live ship of a factory module: operator ECDSA key and `LIVE_TX=1` (ship is dry unless the job is not a dry run). (S3)
 6. Only then set `LIVE_TX=1` for a single supervised run of `npm run dev`.

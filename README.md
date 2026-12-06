@@ -25,10 +25,10 @@ covers the must-have tier M1–M11 and, backend and CLI only, the should/nice ti
 | M9 | Profile and hybrid-retrieval memory | implemented | `src/memory` |
 | M10 | This README | done | `README.md`, `docs/modules.md` |
 | M11 | Flash executor on Bonzo testnet + liquidation monitor | implemented; all four strategies and a monitor-driven liquidation run end to end on a local testnet fork (`npm run demo:fork`); live testnet **blocked** by Bonzo's oracle and incentives controller | `contracts/`, `src/flash`, `src/watcher/liquidation` |
-| S1 | TakeVault: on-chain caps, adapter allowlist, committed exit routes | implemented; Foundry + Halmos (6 invariants, `ExitMath`), fork demo `npm run demo:vault`; **never deployed**, no audit | `contracts/src/TakeVault.sol`, `contracts/src/adapters`, `src/vault` |
-| S2 | Rule modules: on-chain kill conditions anyone can `poke()` | implemented; Halmos 20/20, strength check; factory **never deployed**, dry-run installs | `contracts/src/rules`, `src/rules`, `scripts/dev/strength-check.mjs` |
-| S3 | Contract factory: per-take Halmos gate, optional free-form + audit | implemented; composition run end to end locally; free-form and audit **never run (paid)**, ship dry-run | `src/factory`, `tools/factory-agent` |
-| S4 | HSS self-scheduling of rule modules (HIP-1215) | implemented against a mock HSS and anvil; **needs a live testnet step** (module-frame schedule, HBAR reserve) | `contracts/src/rules/RuleSchedule.sol`, `src/rules/schedule.ts`, cron `rule-schedule` |
+| S1 | TakeVault: on-chain caps, adapter allowlist, committed exit routes | implemented; Foundry + Halmos (6 invariants, `ExitMath`), fork demo `npm run demo:vault`; **deployed on testnet** (addresses in `docs/blockers.md`), pashov audit 0 high / 8 medium, first live take swapped through it | `contracts/src/TakeVault.sol`, `contracts/src/adapters`, `src/vault` |
+| S2 | Rule modules: on-chain kill conditions anyone can `poke()` | implemented; Halmos 20/20, strength check; factory deployed on testnet, first module registered live | `contracts/src/rules`, `src/rules`, `scripts/dev/strength-check.mjs` |
+| S3 | Contract factory: per-take Halmos gate, optional free-form + audit | implemented; first live composition ship on testnet (Sourcify `exact_match`); free-form generation **never run (paid)** | `src/factory`, `tools/factory-agent` |
+| S4 | HSS self-scheduling of rule modules (HIP-1215) | implemented; **ran on testnet**: a module-frame schedule fired at its booked second and the poke re-booked itself; about 2.6 HBAR per scheduled poke, and the module must hold the 4M gas limit up front (about 7.3 HBAR), so `MIN_RESERVE` is too low | `contracts/src/rules/RuleSchedule.sol`, `src/rules/schedule.ts`, cron `rule-schedule` |
 | S5 | Nightly memory consolidation + `MEMORY_DIFF` | implemented; diffs need `ownerSig` (presence-checked), HCS dry-run, memory writes need embeddings; no UI | `src/memory/consolidate.ts`, `src/api/memory-routes.ts`, `npm run memory:consolidate` |
 | S6 | Conviction trims/exits with guards and owner approval | implemented; `GET/POST /takes/:id/pending*`; auth is the dev-user seam; sends dry-run | `src/agent/evidence/guards.ts`, `src/services/agent.ts`, `src/api/pending-routes.ts` |
 | S7 | Rule-triggered flash deleverage from the vault | implemented; fork demo `npm run demo:deleverage` (HF 1.08 to 1.56); **testnet blocked** by Bonzo | `contracts/src/rules/DeleverageRuleModule.sol`, `src/flash/deleverage.ts`, `src/rules/deleverage.ts` |
@@ -324,18 +324,19 @@ None of this has been done; each item needs an operator.
 
 - **No live transaction has ever been sent.** The send paths (`createSdkSender`, HCS transport, flash executor, SODAX submit) are unit-tested
   with mocks; the first live run is the real test.
-- **HSS self-scheduling (S4) was never run on a network.** The mock schedule service cannot reproduce the testnet bug where a schedule booked from a
-  DELEGATECALL frame fails with `INVALID_PAYER_SIGNATURE` (hiero-consensus-node#27263); the module avoids it by being a full contract that calls `0x16b`
-  from its own frame, which only a testnet run can confirm. Also **[verify]**: that the scheduled call is charged for gas used (not the limit), the
-  real fee of a booking and of a full module deployment, and `MIN_RESERVE` (2 HBAR). A module needs an HBAR reserve sent to its address (no code path
+- **HSS self-scheduling (S4) ran once on testnet (2026-12-06).** A schedule booked from the module's own frame (a full contract, which avoids
+  hiero-consensus-node#27263) executed at its booked second and the poke booked the next one. Measured: the scheduled call cost 2.58 HBAR, less than the
+  4M gas limit (about 7.3 HBAR at 181 tinybars a gas), but the module must hold the whole limit or the call fails with `INSUFFICIENT_PAYER_BALANCE`, so
+  `MIN_RESERVE` (2 HBAR) is too low and a 15-minute interval costs about 250 HBAR a day per open take; the keeper flags a reserve below the priced gas
+  limit. A module needs an HBAR reserve sent to its address (no code path
   funds it from the vault); a rule that fired but left the take open (a route failed) is not re-scheduled on-chain, the off-chain keeper retries it.
   HSS throttling under many open takes is the PROPOSAL's open question 4: one schedule per module, spread by a jittered back-off; the keeper-module
   alternative is described in `contracts/README.md` and not built.
-- **The contract factory (S3) has never made a paid call or a live send.** The Claude Agent SDK subprocess (`tools/factory-agent`) and the pashov auditor are exercised only through
-  mocks and the sandbox policy tests; generation quality, the fix loop's convergence and the audit's findings are untested against the real model. The audit skill expects
+- **The contract factory (S3) has shipped one composition live (testnet) and run one paid audit (the vault surface, $4.79).** Free-form generation and the
+  fix loop are exercised only through mocks and the sandbox policy tests; generation quality and the fix loop's convergence are untested against the real model. The audit skill expects
   bash and awk (Git for Windows on Windows). The gate proves the module against mocks of the feeds, the pool and the vault; Hedera behaviour (HTS, the Schedule Service, the
-  real oracles) stays with testnet runs. The Sourcify/HashScan verification request is built from the forge metadata and was never submitted **[verify]** that HashScan's
-  verifier takes it as built. Slither's High/Medium findings in the approved library (`src/rules`) are recorded, not blocking: they were audited with the code hash.
+  real oracles) stays with testnet runs. The verification request goes to Sourcify's v2 metadata endpoint (HashScan shows Sourcify's matches; server-verify.hashscan.io now
+  redirects there); the first live module verified as `exact_match`. Slither's High/Medium findings in the approved library (`src/rules`) are recorded, not blocking: they were audited with the code hash.
   A rule the templates have no property for (an `allOf` root, nested combinators, a `<` level of 1, a deadline before 1970-01-24) is rejected and the take stays off-chain.
 - **Rule-triggered deleverage (S7) was only run on a local fork.** The vault's whole path (committed route, module poke, flash loan, repay, aToken
   pull, SaucerSwap sale, health factor check) ran against the real Bonzo pool and SaucerSwap router state through anvil, with the oracle feeds,
