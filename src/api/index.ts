@@ -565,7 +565,9 @@ export async function startApi(deps: ApiDeps, options: { port?: number } = {}): 
   const repo = deps.repo ?? createPgTakeRepo(deps.db);
   // Seed the single dev user so takes (FK users.id) can be inserted.
   await repo.ensureUser(deps.userId ?? "default");
-  const app = createApi({ ...deps, repo });
+  // `deps` goes through unchanged: createApi reads an injected repo as "test wiring" and then keeps conditional triggers and agent
+  // steps in memory, so handing it the pg repo built here put both in memory in production.
+  const app = createApi(deps);
   const logger = deps.logger ?? createLogger("api");
 
   return new Promise<ApiServer>((resolve, reject) => {
