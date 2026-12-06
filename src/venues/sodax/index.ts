@@ -35,7 +35,7 @@ import { SODAX_HEDERA_CHAIN, createSdkSodaxGateway, type SodaxGateway } from "./
 import type { Env } from "../../config/env.js";
 import { createLogger } from "../../lib/log.js";
 import type { Network } from "../../shared/schemas.js";
-import { hederaMainnetWalletFromEnv } from "./wallet.js";
+import { hederaMainnetWalletFromEnv, mirrorAssociationCheck } from "./wallet.js";
 
 const VENUE = "sodax" as const;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
@@ -259,10 +259,10 @@ export function createSodaxAdapter(deps: VenueDeps): VenueAdapter {
  * with LIVE_TX=1 and HEDERA_MAINNET_OPERATOR_KEY set; read-only (quotes and status) otherwise. The adapter re-checks LIVE_TX on every submit.
  */
 export function defaultSodaxGateway(env: Env, network: Network): SodaxGateway {
-  if (network === "mainnet" && env.LIVE_TX) {
-    const logger = createLogger("sodax");
-    const wallet = hederaMainnetWalletFromEnv(env, { logger });
-    if (wallet) return createSdkSodaxGateway(env, { walletProvider: wallet, logger });
-  }
-  return createSdkSodaxGateway(env);
+      if (network === "mainnet" && env.LIVE_TX) {
+        const logger = createLogger("sodax");
+        const wallet = hederaMainnetWalletFromEnv(env, { logger });
+        if (wallet) return createSdkSodaxGateway(env, { walletProvider: wallet, isAssociated: mirrorAssociationCheck(env.HEDERA_MAINNET_MIRROR_URL), logger });
+      }
+      return createSdkSodaxGateway(env);
 }

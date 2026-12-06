@@ -270,6 +270,36 @@ describe("wallet-bound SODAX gateway", () => {
     expect(String((err as Error).message)).toContain("solver code -4");
   });
 
+  it("refuses a Hedera-bound HTS output when the recipient is not associated (the delivery would run out of gas)", async () => {
+    const sdk = fakeSdk();
+    const isAssociated = vi.fn(async () => false as boolean | undefined);
+    const gw = createSdkSodaxGateway(env, { sdk, walletProvider: fakeWallet(), isAssociated });
+    await expect(gw.submit(swapRequest())).rejects.toMatchObject({ code: "not_associated" });
+    expect(isAssociated).toHaveBeenCalledWith(ADDRESS, USDC);
+    isAssociated.mockResolvedValueOnce(undefined);
+    await expect(gw.submit(swapRequest())).rejects.toMatchObject({ code: "association_unknown" });
+    expect(sdk.swaps.swap).not.toHaveBeenCalled();
+    isAssociated.mockResolvedValue(true);
+    await gw.submit(swapRequest());
+    // native HBAR output needs no association
+    isAssociated.mockClear();
+    await gw.submit(swapRequest({ quote: quote(USDC, ZERO, "2000000") }));
+    expect(isAssociated).not.toHaveBeenCalled();
+  });
+
+  it("SOLVED is settled only once the fill's relay packets are executed on the destination chain", async () => {
+    const packets: { status: string; conn_sn: number; dst_chain_id: number; dst_tx_hash?: string }[] = [{ status: "executing", conn_sn: 1, dst_chain_id: 18501 }];
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ success: true, data: packets })));
+    const sdk = fakeSdk({ getStatus: vi.fn(async () => ({ ok: true as const, value: { status: 3, fill_tx_hash: "0xfill" } })) });
+    const gw = createSdkSodaxGateway(env, { sdk: { swaps: { ...sdk.swaps, relayerApiEndpoint: "https://relay.test" } }, fetchImpl });
+    expect(await gw.status(HUB_TX)).toMatchObject({ state: "pending", detail: expect.stringContaining("conn_sn 1 to chain 18501 executing") });
+    expect(JSON.parse(String((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({ action: "get_transaction_packets", params: { chain_id: "146", tx_hash: "0xfill" } });
+    packets[0] = { status: "executed", conn_sn: 1, dst_chain_id: 18501, dst_tx_hash: "0xdelivered" };
+    expect(await gw.status(HUB_TX)).toEqual({ state: "settled", txHashes: ["0xfill", "0xdelivered"] });
+    fetchImpl.mockRejectedValueOnce(new Error("down"));
+    expect(await gw.status(HUB_TX)).toMatchObject({ state: "settled", detail: expect.stringContaining("not verified") });
+  });
+
   it("cancel reads the intent from its hub tx and cancels it from Hedera with the wallet", async () => {
     const sdk = fakeSdk();
     const wallet = fakeWallet();

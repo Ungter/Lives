@@ -16,6 +16,7 @@ import { hedera } from "viem/chains";
 import type { Env } from "../../config/env.js";
 import type { Logger } from "../../lib/log.js";
 import { VenueError } from "../common.js";
+import { evmAddressToHederaId } from "../../lib/rpc.js";
 
 export const HEDERA_MAINNET_CHAIN_ID = 295;
 /** 1 tinybar in weibar: JSON-RPC values must be whole multiples of it. */
@@ -186,4 +187,28 @@ export function receiptSucceeded(receipt: EvmRawTransactionReceipt): boolean {
 export function hederaMainnetWalletFromEnv(env: Env, overrides: Partial<HederaEvmWalletOptions> = {}): HederaEvmWallet | undefined {
   if (!env.HEDERA_MAINNET_OPERATOR_KEY) return undefined;
   return createHederaEvmWallet({ privateKeyHex: env.HEDERA_MAINNET_OPERATOR_KEY, rpcUrl: env.HEDERA_MAINNET_RPC_URL, ...overrides });
+}
+/**
+ * Mirror-node association check for a Hedera recipient and an HTS token given by its long-zero address: true / false, undefined when the
+ * mirror cannot answer. Used to refuse Hedera-bound SODAX intents whose recipient is not associated (see `SdkSodaxGatewayOptions.isAssociated`).
+ */
+export function mirrorAssociationCheck(mirrorUrl: string, fetchImpl: typeof fetch = fetch): (account: string, tokenAddress: string) => Promise<boolean | undefined> {
+  const root = mirrorUrl.replace(/\/+$/, "");
+  return async (account, tokenAddress) => {
+    let tokenId: string;
+    try {
+      tokenId = evmAddressToHederaId(tokenAddress);
+    } catch {
+      return undefined;
+    }
+    try {
+      const res = await fetchImpl(`${root}/api/v1/accounts/${encodeURIComponent(account)}/tokens?token.id=${encodeURIComponent(tokenId)}`);
+      if (res.status === 404) return false;
+      if (!res.ok) return undefined;
+      const body = (await res.json()) as { tokens?: { token_id?: string }[] };
+      return (body.tokens ?? []).some((t) => t.token_id === tokenId);
+    } catch {
+      return undefined;
+    }
+  };
 }

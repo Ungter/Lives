@@ -170,6 +170,8 @@ type IntentParams = SodaxSwapIntentParams | SodaxLimitOrderParams;
 /** The slice of `new Sodax()` used here (see node_modules/@sodax/sdk/dist/index.d.ts: SwapService). */
 export interface SodaxSdkLike {
   swaps: {
+    /** Relay API (`SwapService.relayerApiEndpoint`); used to confirm a fill was delivered to the destination chain. */
+    relayerApiEndpoint?: string;
     getQuote(payload: {
       token_src: string;
       token_src_blockchain_id: string;
@@ -261,6 +263,14 @@ export interface SdkSodaxGatewayOptions {
   timeoutMs?: number;
   /** Plain-swap deadline offset in seconds (default 15 min). */
   deadlineSeconds?: number;
+  /**
+   * Is the Hedera recipient associated with the output HTS token? (undefined = unknown). When set, a Hedera-bound intent whose recipient is
+   * not associated is refused before the deposit: SODAX's delivery transaction on Hedera runs out of gas on auto-association
+   * (INSUFFICIENT_GAS inside the asset manager's transfer, observed live), so the output would sit in the relay.
+   */
+  isAssociated?: (account: string, tokenAddress: string) => Promise<boolean | undefined>;
+  /** Fetch for the relay API (delivery check in `status`). */
+  fetchImpl?: typeof fetch;
   logger?: Logger;
 }
 
@@ -285,6 +295,40 @@ export function createSdkSodaxGateway(env: Env, options: SdkSodaxGatewayOptions 
       throw new VenueError("sodax", "account_mismatch", `${what} is from ${request.account}, but the SODAX wallet signs for ${address}`);
     }
     return wallet;
+  }
+
+  /** Hedera-bound HTS output: the recipient must already be associated (see `isAssociated`). */
+  async function ensureRecipientAssociated(params: IntentParams): Promise<void> {
+    if (!options.isAssociated || params.dstChainKey !== SODAX_HEDERA_CHAIN || params.outputToken.toLowerCase() === ZERO_ADDRESS) return;
+    const associated = await options.isAssociated(params.dstAddress, params.outputToken);
+    if (associated === true) return;
+    throw new VenueError(
+      "sodax",
+      associated === false ? "not_associated" : "association_unknown",
+      `${params.dstAddress} ${associated === false ? "is not associated with" : "could not be checked for an association with"} ${params.outputToken}: associate the token first (SODAX's Hedera delivery cannot afford the auto-association gas)`,
+    );
+  }
+
+  /**
+   * SOLVED means filled on the hub; the output still has to be relayed to the destination spoke. Settled only once every relay packet of
+   * the fill tx is executed (observed live: a Hedera delivery stuck in `executing` for minutes after SOLVED).
+   */
+  async function withDelivery(s: SodaxSdkLike, st: IntentStatus): Promise<IntentStatus> {
+    const fill = st.txHashes?.[0];
+    const endpoint = s.swaps.relayerApiEndpoint;
+    if (st.state !== "settled" || !fill || !endpoint) return st;
+    let packets: RelayPacket[];
+    try {
+      packets = await relayPackets(options.fetchImpl ?? fetch, endpoint, fill);
+    } catch (error) {
+      return { ...st, detail: `filled on the hub; delivery not verified (${describeError(error)})` };
+    }
+    if (packets.length === 0) return { state: "pending", detail: `filled on the hub (${fill}); delivery not relayed yet` };
+    const open = packets.filter((p) => p.status !== "executed");
+    if (open.length > 0) {
+      return { state: "pending", detail: `filled on the hub (${fill}); delivery ${open.map((p) => `conn_sn ${p.conn_sn} to chain ${p.dst_chain_id} ${p.status}`).join(", ")}` };
+    }
+    return { state: "settled", txHashes: [fill, ...packets.flatMap((p) => (p.dst_tx_hash ? [p.dst_tx_hash] : []))] };
   }
 
   /** HTS/ERC-20 input: approve the spoke asset manager when the allowance is short and wait for it; native HBAR needs nothing. */
@@ -368,6 +412,7 @@ export function createSdkSodaxGateway(env: Env, options: SdkSodaxGatewayOptions 
         const wallet = await walletFor(request, "submitting a limit order");
         const s = await getSdk();
         if (!s.swaps.createLimitOrder) throw new VenueError("sodax", "unsupported", "installed @sodax/sdk has no createLimitOrder");
+        await ensureRecipientAssociated(params);
         await ensureAllowance(s, params, wallet);
         return settle(await s.swaps.createLimitOrder({ params, walletProvider: wallet, ...timeout }), params.srcChainKey, "limit_order");
       }
@@ -387,6 +432,7 @@ export function createSdkSodaxGateway(env: Env, options: SdkSodaxGatewayOptions 
         deadline = BigInt(Math.floor(Date.now() / 1000)) + offset;
       }
       const params = encodeSwapIntent(request, deadline);
+      await ensureRecipientAssociated(params);
       await ensureAllowance(s, params, wallet);
       return settle(await s.swaps.swap({ params, walletProvider: wallet, ...timeout }), params.srcChainKey, "swap");
     },
@@ -411,11 +457,34 @@ export function createSdkSodaxGateway(env: Env, options: SdkSodaxGatewayOptions 
         if (!s.swaps.getDetailedStatus) return { state: "pending", detail: "installed @sodax/sdk has no getDetailedStatus" };
         const res = await s.swaps.getDetailedStatus(key);
         if (!res.ok) return { state: "pending", detail: describeError(res.error) };
-        return mapDetailedStatus(res.value);
+        return withDelivery(s, mapDetailedStatus(res.value));
       }
       const res = await s.swaps.getStatus({ intent_tx_hash: intentId });
       if (!res.ok) return { state: "pending", detail: describeError(res.error) };
-      return mapSolverStatus(res.value.status, res.value.fill_tx_hash);
+      return withDelivery(s, mapSolverStatus(res.value.status, res.value.fill_tx_hash));
     },
   };
+}
+/** One relay packet (relay API `get_transaction_packets`). */
+export interface RelayPacket {
+  status: string;
+  conn_sn: number;
+  dst_chain_id: number;
+  dst_tx_hash?: string;
+}
+
+/** SODAX hub (Sonic) chain id on the relay. */
+export const SODAX_HUB_RELAY_CHAIN_ID = "146";
+
+/** Relay packets emitted by a hub transaction (e.g. the solver's fill): one per cross-chain delivery. */
+export async function relayPackets(fetchImpl: typeof fetch, endpoint: string, hubTxHash: string): Promise<RelayPacket[]> {
+  const res = await fetchImpl(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "get_transaction_packets", params: { chain_id: SODAX_HUB_RELAY_CHAIN_ID, tx_hash: hubTxHash } }),
+  });
+  if (!res.ok) throw new Error(`relay HTTP ${res.status}`);
+  const body = (await res.json()) as { success?: boolean; data?: RelayPacket[]; message?: string };
+  if (body.success === false) throw new Error(body.message ?? "relay error");
+  return Array.isArray(body.data) ? body.data : [];
 }
