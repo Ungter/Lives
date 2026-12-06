@@ -97,6 +97,8 @@ export interface ScheduleKeeperDeps {
   logger?: Logger;
   /** Seconds past `nextPokeAt` before a schedule counts as missed (default RULE_SCHEDULE_GRACE_SEC). */
   graceSec?: number;
+  /** Read-back after a live send (the JSON-RPC relay reads from the mirror node, which trails consensus). Default 8 attempts, 2 s apart. */
+  readRetry?: { attempts?: number; delayMs?: number };
 }
 
 export interface ScheduleKeeper {
@@ -121,6 +123,7 @@ export function createScheduleKeeper(deps: ScheduleKeeperDeps): ScheduleKeeper {
   const vault: VaultClient = createVaultClient({ env, network, rpc: deps.rpc as HederaPublicClient, address: deps.vault });
   const vaultAddress = getAddress(deps.vault);
   const graceMs = (deps.graceSec ?? env.RULE_SCHEDULE_GRACE_SEC) * 1000;
+  const readRetry = { attempts: 8, delayMs: 2_000, ...deps.readRetry };
 
   const isLive = (options: { dryRun?: boolean }): boolean => env.LIVE_TX && options.dryRun !== true && deps.sender !== undefined;
 
@@ -249,11 +252,20 @@ export function createScheduleKeeper(deps: ScheduleKeeperDeps): ScheduleKeeper {
     try {
       const sent = await send(tx, FALLBACK_GAS[action], sim.gas);
       if (!sent.success) return { ...result, status: "failed", txId: sent.txId, detail: `transaction ${sent.status}` };
-      if (action === "poke" && (await vault.take(row.takeId)).state === "exited") {
+      // testnet: an arm() that booked (PokeScheduled in its receipt) read back as unbooked a second later, so re-read until the change shows
+      let view = { exited: false, after: undefined as ModuleState | undefined };
+      for (let i = 0; i < readRetry.attempts; i++) {
+        if (i > 0) await new Promise((r) => setTimeout(r, readRetry.delayMs));
+        view = { exited: action === "poke" && (await vault.take(row.takeId)).state === "exited", after: undefined };
+        if (view.exited) break;
+        view.after = await readState(module);
+        if (view.after.nextPokeAt > nowSec) break;
+      }
+      if (view.exited) {
         await store.recordSchedule(module, { next: null, status: "exited", lastPokeAt: clock.now(), checkedAt: clock.now() });
         return { ...result, status: "exited", txId: sent.txId, detail: "the poke found the rule fired and exited the take" };
       }
-      const after = await readState(module);
+      const after = view.after!;
       await store.recordSchedule(module, { next: after.nextPokeAt > 0 ? after.nextPokeAt * 1000 : null, scheduleAddress: after.schedule === ZERO ? null : after.schedule, count: after.count, status: after.nextPokeAt > nowSec ? "pending" : "missed", checkedAt: clock.now(), ...(action === "poke" ? { lastPokeAt: clock.now() } : {}) });
       return { ...result, status: after.nextPokeAt > nowSec ? "armed" : "failed", txId: sent.txId, nextPokeAt: after.nextPokeAt, ...(after.nextPokeAt > nowSec ? {} : { detail: "the call succeeded but the module did not book a schedule (the take may have exited, or HSS had no capacity)" }) };
     } catch (err) {

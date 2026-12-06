@@ -43,6 +43,9 @@ function fakeWorld(options: { state?: VaultState; rule?: Address | null; nextPok
     sent: [] as { tx: TxRequest; gas: number }[],
     failSend: undefined as undefined | "revert" | "throw",
     noBookingOnSend: false,
+    /** nextPokeAt reads that still show the state before a settled booking (the mirror node trails consensus). */
+    lag: 0,
+    stale: 0,
   };
   const nowSec = () => Math.floor(clock.now() / 1000);
   const rpc = {
@@ -58,6 +61,10 @@ function fakeWorld(options: { state?: VaultState; rule?: Address | null; nextPok
       if (target === MODULE.toLowerCase()) {
         switch (request.functionName) {
           case "nextPokeAt":
+            if (chain.lag > 0) {
+              chain.lag--;
+              return BigInt(chain.stale);
+            }
             return BigInt(chain.nextPokeAt);
           case "schedule":
             return chain.schedule;
@@ -82,6 +89,7 @@ function fakeWorld(options: { state?: VaultState; rule?: Address | null; nextPok
       if (fn === "arm" || fn === "poke") {
         if (fn === "poke" && chain.triggered) chain.state = "exited"; // the poke exits and does not re-arm
         else if (!chain.noBookingOnSend) {
+          chain.stale = chain.nextPokeAt;
           chain.nextPokeAt = nowSec() + 900;
           chain.count += 1;
           chain.schedule = SCHEDULE_ADDR;
@@ -118,6 +126,7 @@ function setup(
     from: OPERATOR,
     hcs,
     graceSec: options.graceSec ?? 120,
+    readRetry: { delayMs: 0 },
     ...(options.policy ? { policy: options.policy } : {}),
     ...(options.scheduleLookup ? { scheduleLookup: options.scheduleLookup } : {}),
     ...(options.mirror ? { mirror: options.mirror } : {}),
@@ -215,6 +224,19 @@ describe("rule schedule keeper: recovering a schedule that never fired", () => {
     const pass = await t.keeper.pass();
     expect(pass.recovered).toEqual([]);
     expect(pass.failed[0]?.error).toContain("did not book");
+  });
+
+  it("a booking the relay does not show yet is re-read until it does", async () => {
+    const t = setup({ live: true });
+    const sendEvm = t.sender.sendEvm.bind(t.sender);
+    t.sender.sendEvm = async (tx, o) => {
+      const r = await sendEvm(tx, o);
+      t.chain.lag = 3;
+      return r;
+    };
+    const armed = await t.keeper.arm(TAKE);
+    expect(armed.status).toBe("armed");
+    expect(armed.nextPokeAt).toBe(t.nowSec() + 900);
   });
 
   it("send failures are reported per module and never throw out of the pass", async () => {
