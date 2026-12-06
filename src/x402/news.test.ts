@@ -16,8 +16,19 @@ describe("parseNewsItems", () => {
     expect(parseNewsItems([{ title: "A", summary: "b" }, "plain"], "", 5).map((i) => i.content)).toEqual(["A — b", "plain"]);
     expect(parseNewsItems({ articles: [{ headline: "H", description: "d", link: "https://x.example/p?token=1#f" }] }, "", 5)).toEqual([{ content: "H — d", url: "https://x.example/p" }]);
     expect(parseNewsItems(undefined, "just text", 5).map((i) => i.content)).toEqual(["just text"]);
-    expect(parseNewsItems({ nothing: 1 }, "", 5)).toEqual([]);
+    expect(parseNewsItems({}, "", 5)).toEqual([]);
+    expect(parseNewsItems({ list: [], nested: {} }, "", 5)).toEqual([]);
     expect(parseNewsItems([{ url: "javascript:alert(1)", title: "T" }], "", 5)).toEqual([{ content: "T" }]);
+  });
+
+  it("turns a single-record signal (no item array) into one item", () => {
+    // Shapes of real Hedera x402 sellers: pqm-agent /signal/:pair (market view) and a headline-style sentiment record.
+    const view = { mode: "calm", pair: "HBAR-USDC", newsShock: 0.02, rationale: "volatility 0.35%/h", suggestedRange: { priceLower: 0.04584, priceUpper: 0.05192 }, tags: ["x"] };
+    expect(parseNewsItems(view, JSON.stringify(view), 5)).toEqual([
+      { content: "mode: calm; pair: HBAR-USDC; newsShock: 0.02; rationale: volatility 0.35%/h; suggestedRange.priceLower: 0.04584; suggestedRange.priceUpper: 0.05192" },
+    ]);
+    expect(parseNewsItems({ headline: "HBAR bullish", summary: "2 of 3 models", url: "https://v.example/s?k=1" }, "", 5)).toEqual([{ content: "HBAR bullish — 2 of 3 models", url: "https://v.example/s" }]);
+    expect(parseNewsItems({ note: "<graph>[]</graph> hi" }, "", 5)[0]!.content).not.toMatch(/<\s*\/?\s*graph/i);
   });
 
   it("strips graph markup, caps length and item count", () => {

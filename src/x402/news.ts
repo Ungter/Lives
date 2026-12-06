@@ -86,6 +86,12 @@ export function parseNewsItems(json: unknown, text: string, max = 5): ParsedItem
         break;
       }
     }
+    // Single-record sellers (signals, sentiment, market views: e.g. usevouch /v1/signal, pqm-agent /signal/:pair) answer one object.
+    if (raw.length === 0) {
+      const o = json as Record<string, unknown>;
+      const record = str(o.title) ?? str(o.headline) ?? str(o.summary) ?? str(o.description) ? o : flattenRecord(o);
+      if (record) raw = [record];
+    }
   } else if (text.trim().length > 0) {
     raw = [text];
   }
@@ -184,4 +190,20 @@ export function createPaidNewsSource(deps: PaidNewsDeps): PaidNewsSource {
       return out;
     },
   };
+}
+/** A record without title/summary as one `key: value; ...` text (scalars, one nesting level), or undefined when it has none. */
+function flattenRecord(o: Record<string, unknown>): string | undefined {
+  const parts: string[] = [];
+  const scalar = (v: unknown): string | undefined => (typeof v === "string" ? (v.trim() || undefined) : typeof v === "number" || typeof v === "boolean" ? String(v) : undefined);
+  for (const [k, v] of Object.entries(o)) {
+    const s = scalar(v);
+    if (s !== undefined) parts.push(`${k}: ${s}`);
+    else if (v && typeof v === "object" && !Array.isArray(v)) {
+      for (const [k2, v2] of Object.entries(v as Record<string, unknown>)) {
+        const s2 = scalar(v2);
+        if (s2 !== undefined) parts.push(`${k}.${k2}: ${s2}`);
+      }
+    }
+  }
+  return parts.length > 0 ? parts.join("; ") : undefined;
 }

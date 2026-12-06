@@ -108,7 +108,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   } catch {
     // no .env: use the process environment
   }
-  main().catch((err: unknown) => {
+  // Exit explicitly: with LIVE_TX=1 the runtime's HCS publisher keeps a Hedera SDK client (gRPC channels) open that rt.close() does not own.
+  main().then(() => process.exit(process.exitCode ?? 0), (err: unknown) => {
     process.stderr.write(`x402 failed: ${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(1);
   });
