@@ -32,12 +32,12 @@ export const RULES = [
 // example findings; deltas add up to +22, which moves conviction from 50% to 72%.
 // x/y place a card on the board (percent); mx/my are the two-column phone layout
 export const EVIDENCE = [
-  { id: "e1", delta: 6, text: "Quantum stocks up 4.1% this week", source: "Price · Pyth", x: 6, y: 14, rot: -4, mx: 3, my: 3 },
-  { id: "e2", delta: 3, text: "New government quantum funding", source: "News · x402", x: 38, y: 6, rot: 3, mx: 51, my: 8 },
-  { id: "e3", delta: -4, text: "Rate-cut odds fell", source: "News · x402", x: 68, y: 18, rot: -2, mx: 3, my: 36 },
-  { id: "e4", delta: 5, text: "Big cloud deal for quantum compute", source: "News · x402", x: 14, y: 56, rot: 2, mx: 51, my: 41 },
-  { id: "e5", delta: 8, text: "Analysts raise 2027 revenue forecasts", source: "News · x402", x: 46, y: 50, rot: -3, mx: 3, my: 69 },
-  { id: "e6", delta: 4, text: "Short interest down 12%", source: "News · x402", x: 72, y: 62, rot: 4, mx: 51, my: 74 },
+  { id: "e1", delta: 6, text: "Quantum stocks up 4.1% this week", source: "Price · Pyth", x: 5, y: 10, rot: -4, mx: 3, my: 3 },
+  { id: "e2", delta: 3, text: "New government quantum funding", source: "News · x402", x: 37, y: 5, rot: 3, mx: 51, my: 8 },
+  { id: "e3", delta: -4, text: "Rate-cut odds fell", source: "News · x402", x: 67, y: 14, rot: -2, mx: 3, my: 36 },
+  { id: "e4", delta: 5, text: "Big cloud deal for quantum compute", source: "News · x402", x: 8, y: 56, rot: 2, mx: 51, my: 41 },
+  { id: "e5", delta: 8, text: "Analysts raise 2027 revenue forecasts", source: "News · x402", x: 36, y: 48, rot: -3, mx: 3, my: 69 },
+  { id: "e6", delta: 4, text: "Short interest down 12%", source: "News · x402", x: 67, y: 62, rot: 4, mx: 51, my: 74 },
 ];
 
 export const LOG = [

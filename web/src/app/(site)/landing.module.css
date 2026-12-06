@@ -1,5 +1,5 @@
 /* Hunch landing: halftone objects that melt into rainbow, each one doing a job on the page.
-   type: Anybody (width axis 50-150) for display, Geist for text, Geist Mono for labels and data */
+   type: Bricolage Grotesque for display, Geist for text, Geist Mono for labels and data */
 
 .page {
   --paper: #f4f2ee;
@@ -15,7 +15,12 @@
   --sans: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
   --mono: var(--font-mono), ui-monospace, monospace;
   --gutter: clamp(20px, 4.5vw, 64px);
-  --section: clamp(96px, 12vw, 176px);
+  /* every section fits one screen: sizes below scale with the viewport height too.
+     --chrome is the announcement bar + nav, --peek is how much of the vermilion section shows under the hero */
+  --chrome: 115px;
+  --peek: 56px;
+  --pad-y: clamp(28px, 7svh, 96px);
+  --inset: max(var(--gutter), calc((100vw - 1320px) / 2 + var(--gutter)));
   --shadow: 0 1px 2px rgba(22, 21, 19, 0.04), 0 24px 60px -24px rgba(22, 21, 19, 0.18);
 
   background: var(--paper);
@@ -77,11 +82,10 @@
 
 .sectionTitle {
   font-family: var(--display);
-  font-variation-settings: "wdth" 66, "wght" 900;
-  text-transform: uppercase;
-  font-size: clamp(48px, 6.4vw, 104px);
-  line-height: 0.86;
-  letter-spacing: -0.01em;
+  font-weight: 600;
+  font-size: clamp(36px, min(5.2vw, 9svh), 92px);
+  line-height: 0.92;
+  letter-spacing: -0.03em;
   margin: 0;
 }
 
@@ -113,9 +117,9 @@
   transform: translateY(1px);
 }
 .btn:focus-visible,
-.example:focus-visible,
-.amountField input:focus-visible,
-.coin:focus-visible {
+.coin:focus-visible,
+.navLinks a:focus-visible,
+.brand:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
@@ -147,8 +151,12 @@
   text-align: center;
   font-family: var(--mono);
   font-size: 12.5px;
+  line-height: 19px;
   letter-spacing: 0.04em;
   padding: 10px var(--gutter);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .announce:hover {
   color: #fff !important;
@@ -166,29 +174,35 @@
 .brand {
   display: inline-flex;
   align-items: baseline;
-  gap: 10px;
+  gap: 8px;
   font-family: var(--display);
-  font-variation-settings: "wdth" 70, "wght" 900;
-  text-transform: uppercase;
-  font-size: 30px;
-  letter-spacing: 0;
+  font-weight: 600;
+  font-size: 28px;
+  letter-spacing: -0.03em;
   line-height: 1;
+}
+.brandWord {
+  position: relative;
+  padding-right: 13px;
 }
 .brandSub {
   font-family: var(--mono);
-  font-variation-settings: normal;
   text-transform: none;
   font-size: 12px;
   font-weight: 500;
   color: var(--muted);
 }
+/* the mark: a drop of the rainbow melt, sitting at the top right of the word */
 .brandDot {
-  align-self: center;
-  width: 16px;
-  height: 16px;
+  position: absolute;
+  right: 0;
+  top: -1px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
-  background: var(--accent);
-  flex: none;
+  background: url("/rainbow-ink.webp") center / 260% auto;
+  box-shadow: inset 0 0 0 0.5px rgba(22, 21, 19, 0.25);
+  animation: shimmer 5s ease-in-out infinite alternate;
 }
 
 .navLinks {
@@ -213,12 +227,14 @@
 
 /* hero: giant squeezed headline, the hand in front of it, the ticket is the input */
 
+/* the hero ends --peek above the fold, so the drip landing on the next section's liquid edge is on the first screen */
 .hero {
+  --hero-h: max(440px, calc(100svh - var(--chrome) - var(--peek)));
+  --form-h: 290px;
   position: relative;
   display: flex;
   flex-direction: column;
-  min-height: min(max(calc(100svh - 112px), 56vw), 1100px);
-  max-height: 1100px;
+  height: var(--hero-h);
 }
 
 .heroTitle {
@@ -226,98 +242,75 @@
   z-index: 1;
   display: flex;
   flex-direction: column;
-  margin: 0;
-  padding: clamp(8px, 2vw, 32px) var(--gutter) 0;
+  /* the headline sits on the lede, the free space goes above it */
+  margin: auto 0 0;
+  padding: clamp(4px, 2svh, 28px) var(--inset) 0;
   font-family: var(--display);
-  font-variation-settings: "wdth" 54, "wght" 900;
-  text-transform: uppercase;
-  font-size: clamp(72px, 14vw, 230px);
-  line-height: 0.8;
-  letter-spacing: -0.012em;
+  font-weight: 560;
+  /* as wide as the screen allows, as tall as the space above the lede allows */
+  font-size: clamp(44px, min(7.4vw, (var(--hero-h) - var(--form-h)) / 2.1), 142px);
+  line-height: 0.92;
+  letter-spacing: -0.04em;
   white-space: nowrap;
+}
+/* a line of display type that rises out of its own mask; the padding keeps descenders inside the mask */
+.line {
+  display: block;
+  overflow: hidden;
+  padding-bottom: 0.1em;
+  margin-bottom: -0.1em;
+}
+.line > span {
+  display: inline-block;
+}
+.heroTitle .line > span {
+  animation: rise 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) 0.1s both;
+}
+.heroTitle .line + .line > span {
+  animation-delay: 0.2s;
+}
+@keyframes rise {
+  from {
+    transform: translateY(120%);
+  }
 }
 
 .heroBelow {
   position: relative;
   z-index: 3;
-  margin-top: auto;
-  padding-bottom: clamp(56px, 7vw, 104px);
+  padding-top: clamp(18px, 3.4svh, 36px);
+  /* the liquid edge of the next section rises 62px into the hero */
+  padding-bottom: calc(62px + clamp(24px, 7svh, 88px));
   max-width: 1320px;
 }
-.heroForm {
-  max-width: 470px;
-}
 .lede {
-  font-size: clamp(18px, 1.35vw, 20px);
+  max-width: 30em;
+  font-size: clamp(16px, 1.35vw, 20px);
   line-height: 1.5;
   color: var(--ink-2);
   margin: 0;
 }
-.heroRow {
-  display: flex;
-  gap: 8px;
-  margin-top: 28px;
-}
-.amountField {
-  display: flex;
-  align-items: center;
-  width: 110px;
-  height: 52px;
-  padding-left: 16px;
-  border: 1px solid var(--ink);
-  background: var(--card);
-  font-size: 16px;
-}
-.amountField input {
-  width: 100%;
-  height: 100%;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  color: var(--ink);
-  padding: 0 12px 0 4px;
-}
-.heroRow .btn {
-  flex: 1;
-}
-.examples {
+.heroActions {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 16px;
-}
-.examplesLabel {
-  font-family: var(--mono);
-  font-size: 11.5px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
-  margin-right: 2px;
-}
-.example {
-  border: 1px solid var(--line);
-  background: var(--paper);
-  border-radius: 999px;
-  padding: 6px 13px;
-  font: inherit;
-  font-size: 13.5px;
-  color: var(--ink-2);
-  cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
-}
-.example:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-  transform: rotate(-2deg);
+  gap: 10px;
+  margin-top: clamp(18px, 3.5svh, 32px);
 }
 
-.heroArt {
+/* the stage is the space the hand may fill; the hand takes the hero's full height unless the width runs out */
+.heroStage {
   position: absolute;
   z-index: 2;
-  right: 0;
+  inset: 0;
+  pointer-events: none;
+  container-type: size;
+}
+.heroArt {
+  position: absolute;
+  /* pulled in from the edge on wide screens; the cut wrist stays hidden under the liquid edge */
+  right: clamp(0px, calc(10vw - 96px), 120px);
   bottom: 0;
-  width: min(44vw, 680px);
+  width: min(80cqh, 46cqw);
   container-type: inline-size;
 }
 .heroArt > img:first-child {
@@ -336,14 +329,9 @@
   transform: rotate(-10.37deg) translateY(-5.95cqw);
   transform-origin: 0 0;
 }
-.ticket textarea {
-  display: block;
-  width: 100%;
+.ticketText {
+  margin: 0;
   height: 27.66cqw;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  resize: none;
   overflow: hidden;
   font-family: var(--mono);
   font-weight: 600;
@@ -351,12 +339,7 @@
   line-height: 9.22cqw;
   letter-spacing: -0.02em;
   color: #1b1a17;
-  caret-color: var(--accent);
   mix-blend-mode: multiply;
-  outline: none;
-}
-.ticket textarea.ticketSmall {
-  font-size: 2.05cqw;
 }
 .ticketHead {
   position: absolute;
@@ -369,54 +352,6 @@
   text-transform: uppercase;
   color: var(--accent);
 }
-.ticketHint {
-  position: absolute;
-  z-index: 3;
-  left: -21cqw;
-  top: 8cqw;
-  padding: 4px 8px;
-  background: var(--paper);
-  transform: rotate(-8deg);
-  font-family: var(--mono);
-  font-size: 13px;
-  letter-spacing: 0.04em;
-  color: var(--accent);
-  white-space: nowrap;
-  animation: nudge 2.2s ease-in-out infinite;
-}
-@keyframes nudge {
-  50% {
-    transform: rotate(-8deg) translate(4px, -4px);
-  }
-}
-
-/* build pressed: the ticket shakes, the hunch dissolves into the drip */
-.melting .heroArt > img:first-child {
-  animation: shake 0.28s linear 3;
-}
-.melting .ticket textarea {
-  animation: dissolve 0.8s ease-in forwards;
-}
-.melting .streams {
-  animation-duration: 2.4s, 0.35s, 7s;
-}
-@keyframes shake {
-  25% {
-    transform: translate(-3px, 1px) rotate(-0.4deg);
-  }
-  75% {
-    transform: translate(3px, -1px) rotate(0.4deg);
-  }
-}
-@keyframes dissolve {
-  to {
-    opacity: 0;
-    filter: blur(6px) hue-rotate(90deg);
-    transform: translateY(12cqw) scaleY(1.6);
-    color: var(--accent);
-  }
-}
-
 /* drip spill: geometry is in % of the hand image so it stays glued to the ticket's drip;
    it falls to the hero's bottom edge, where the liquid top of the next section starts */
 .streams,
@@ -501,6 +436,10 @@
 
 .bleed {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 100svh;
   background: var(--accent);
   color: #fff;
 }
@@ -523,30 +462,30 @@
   }
 }
 .bleedInner {
-  padding-block: clamp(120px, 12vw, 180px) var(--section);
+  /* the liquid edge reaches 77px into the section */
+  padding-block: calc(77px + clamp(8px, 2svh, 32px)) clamp(24px, 5svh, 72px);
 }
 .bleed .label {
   color: rgba(255, 255, 255, 0.8);
 }
 .bleedTitle {
   font-family: var(--display);
-  font-variation-settings: "wdth" 62, "wght" 900;
-  text-transform: uppercase;
-  font-size: clamp(56px, 10.4vw, 176px);
-  line-height: 0.82;
-  letter-spacing: -0.01em;
+  font-weight: 580;
+  font-size: clamp(40px, min(8vw, 13svh), 160px);
+  line-height: 0.9;
+  letter-spacing: -0.04em;
   margin: 0;
-  max-width: 11ch;
+  white-space: nowrap;
 }
 .bleedBody {
-  font-size: 19px;
+  font-size: clamp(15px, 2.1svh, 19px);
   color: rgba(255, 255, 255, 0.92);
   max-width: 33em;
-  margin: 28px 0 0;
+  margin: clamp(10px, 2.4svh, 28px) 0 0;
 }
 .ruleRows {
   list-style: none;
-  margin: clamp(56px, 7vw, 96px) 0 0;
+  margin: clamp(18px, 5svh, 96px) 0 0;
   padding: 0;
 }
 .ruleRows li {
@@ -554,7 +493,7 @@
   grid-template-columns: 120px minmax(0, 1.1fr) minmax(0, 0.9fr) minmax(0, 1.4fr);
   align-items: center;
   gap: clamp(16px, 2.4vw, 40px);
-  padding: clamp(20px, 2.4vw, 32px) 0;
+  padding: clamp(8px, 1.8svh, 32px) 0;
   border-top: 1px solid rgba(255, 255, 255, 0.35);
 }
 .ruleRows li:last-child {
@@ -570,9 +509,9 @@
 .ruleBig {
   display: block;
   font-family: var(--display);
-  font-variation-settings: "wdth" 70, "wght" 900;
-  text-transform: uppercase;
-  font-size: clamp(48px, 6.6vw, 112px);
+  font-weight: 580;
+  font-size: clamp(32px, min(6vw, 8.5svh), 104px);
+  letter-spacing: -0.03em;
   line-height: 0.9;
   white-space: nowrap;
 }
@@ -615,80 +554,11 @@
   color: rgba(255, 255, 255, 0.9);
 }
 
-/* crossing tapes */
-
-.tapes {
-  position: relative;
-  z-index: 2;
-  padding: 44px 0 56px;
-  overflow: hidden;
-}
-.tape {
-  width: 112vw;
-  margin-left: -6vw;
-  transform: rotate(-2.4deg);
-  overflow: hidden;
-}
-.tapeInk {
-  position: relative;
-  z-index: 2;
-  background: var(--ink);
-  color: var(--paper);
-}
-.tapeAccent {
-  margin-top: -22px;
-  transform: rotate(1.8deg);
-  background: var(--accent);
-  color: #fff;
-}
-.tapeTrack {
-  display: flex;
-  width: max-content;
-  animation: marquee 48s linear infinite;
-}
-.tapeReverse {
-  animation-direction: reverse;
-  animation-duration: 36s;
-}
-.tapeRun {
-  display: flex;
-  align-items: center;
-  padding: 16px 0;
-  font-family: var(--display);
-  font-variation-settings: "wdth" 78, "wght" 800;
-  text-transform: uppercase;
-  font-size: clamp(22px, 2.6vw, 38px);
-  line-height: 1;
-  white-space: nowrap;
-}
-.tapeRun > span {
-  display: inline-flex;
-  align-items: center;
-}
-.tapeDot {
-  display: inline-block;
-  width: 0.42em;
-  height: 0.42em;
-  margin: 0 0.9em;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.tapeStar {
-  font-style: normal;
-  margin: 0 0.8em;
-  font-size: 0.7em;
-}
-@keyframes marquee {
-  to {
-    transform: translateX(-50%);
-  }
-}
-
 /* how it works: pinned, three scenes slide sideways */
 
 .how {
   position: relative;
-  height: 380vh;
+  height: 320vh;
 }
 .howSticky {
   position: sticky;
@@ -735,21 +605,21 @@
 .sceneNum {
   display: block;
   font-family: var(--display);
-  font-variation-settings: "wdth" 56, "wght" 900;
-  font-size: clamp(120px, 19vw, 320px);
+  font-weight: 700;
+  font-size: clamp(80px, min(17vw, 28svh), 300px);
   line-height: 0.78;
   color: transparent;
   -webkit-text-stroke: 2px var(--ink);
 }
 .sceneTitle {
   font-family: var(--display);
-  font-variation-settings: "wdth" 70, "wght" 900;
-  text-transform: uppercase;
-  font-size: clamp(40px, 5vw, 84px);
-  line-height: 0.88;
-  letter-spacing: 0;
+  font-weight: 600;
+  text-transform: none;
+  font-size: clamp(30px, min(4.6vw, 8svh), 80px);
+  line-height: 0.92;
+  letter-spacing: -0.03em;
   color: var(--ink);
-  margin: 20px 0 16px;
+  margin: clamp(10px, 2svh, 20px) 0 clamp(8px, 1.6svh, 16px);
 }
 .sceneBody {
   font-size: 19px;
@@ -759,7 +629,7 @@
 
 .penStage {
   position: relative;
-  height: clamp(360px, 58vh, 540px);
+  height: clamp(240px, 58svh, 540px);
 }
 .penLines {
   position: absolute;
@@ -770,7 +640,7 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 0.35em;
-  font-size: clamp(30px, 4.4vw, 76px);
+  font-size: clamp(24px, 2.9vw, 52px);
 }
 .penText {
   position: relative;
@@ -778,9 +648,9 @@
   padding-bottom: 0.08em;
   border-bottom: 2px solid var(--ink);
   font-family: var(--display);
-  font-variation-settings: "wdth" 56, "wght" 850;
-  text-transform: uppercase;
-  line-height: 1;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
   white-space: nowrap;
 }
 .penGhost {
@@ -816,7 +686,7 @@
 
 .basketStage {
   position: relative;
-  height: clamp(360px, 62vh, 580px);
+  height: clamp(240px, 62svh, 580px);
 }
 .basketImg {
   position: absolute;
@@ -840,14 +710,14 @@
 }
 .chip b {
   font-family: var(--display);
-  font-variation-settings: "wdth" 80, "wght" 900;
+  font-weight: 700;
   font-size: 18px;
   margin-right: 4px;
 }
 
 .lockStage {
   position: relative;
-  height: clamp(360px, 62vh, 580px);
+  height: clamp(240px, 62svh, 580px);
 }
 .lockImgs {
   position: absolute;
@@ -884,7 +754,7 @@
   border: 3px solid var(--accent);
   color: var(--accent);
   font-family: var(--display);
-  font-variation-settings: "wdth" 80, "wght" 900;
+  font-weight: 700;
   text-transform: uppercase;
   font-size: 28px;
   transform: rotate(8deg);
@@ -897,10 +767,12 @@
   grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
   gap: clamp(32px, 5vw, 80px);
   align-items: center;
-  padding-block: var(--section);
+  align-content: center;
+  min-height: 100svh;
+  padding-block: var(--pad-y);
 }
 .meter {
-  margin-top: 40px;
+  margin-top: clamp(16px, 4svh, 40px);
 }
 .meterLabel {
   display: block;
@@ -913,8 +785,9 @@
 .meterValue {
   display: inline-block;
   font-family: var(--display);
-  font-variation-settings: "wdth" 64, "wght" 900;
-  font-size: clamp(80px, 9vw, 140px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  font-size: clamp(52px, min(9vw, 13svh), 140px);
   line-height: 0.9;
   transform-origin: left bottom;
 }
@@ -952,7 +825,7 @@
 }
 .meterHint {
   display: block;
-  margin-top: 36px;
+  margin-top: 34px;
   font-family: var(--mono);
   font-size: 12.5px;
   color: var(--muted);
@@ -960,7 +833,7 @@
 
 .board {
   position: relative;
-  height: clamp(480px, 44vw, 640px);
+  height: clamp(340px, min(44vw, 100svh - 2 * var(--pad-y)), 640px);
   background: radial-gradient(#d9d3c7 1.1px, transparent 1.4px) 0 0 / 14px 14px;
   border: 1px solid var(--line);
   cursor: none;
@@ -1001,7 +874,7 @@
   top: 10px;
   right: 12px;
   font-family: var(--display);
-  font-variation-settings: "wdth" 70, "wght" 900;
+  font-weight: 700;
   font-size: 26px;
   line-height: 1;
   color: #cfc9bd;
@@ -1044,10 +917,12 @@
   grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
   gap: clamp(40px, 6vw, 96px);
   align-items: center;
-  padding-block: var(--section);
+  align-content: center;
+  min-height: 100svh;
+  padding-block: var(--pad-y);
 }
 .proofHead .btn {
-  margin-top: 32px;
+  margin-top: clamp(16px, 3.5svh, 32px);
 }
 .receipt {
   position: relative;
@@ -1094,7 +969,7 @@
   display: grid;
   grid-template-columns: 120px 1fr 132px;
   align-items: center;
-  min-height: 72px;
+  min-height: clamp(50px, 8svh, 72px);
   border-bottom: 1px dashed #cfc9bd;
 }
 .log time {
@@ -1132,7 +1007,9 @@
   justify-content: space-between;
   align-items: flex-end;
   gap: 32px;
-  padding-block: clamp(220px, 20vw, 300px) clamp(72px, 9vw, 128px);
+  /* closing + footer fill the last screen; the empty space above is the coin's flight path */
+  min-height: calc(76svh - 104px);
+  padding-block: clamp(120px, 26svh, 300px) clamp(48px, 9svh, 128px);
 }
 .cta::before,
 .footer::before {
@@ -1148,11 +1025,10 @@
 }
 .ctaTitle {
   font-family: var(--display);
-  font-variation-settings: "wdth" 60, "wght" 900;
-  text-transform: uppercase;
-  font-size: clamp(64px, 11vw, 200px);
-  line-height: 0.8;
-  letter-spacing: -0.01em;
+  font-weight: 580;
+  font-size: clamp(56px, min(10vw, 18svh), 190px);
+  line-height: 0.9;
+  letter-spacing: -0.04em;
   margin: 0;
 }
 .ctaAction {
@@ -1224,9 +1100,12 @@
   color: var(--ink);
   margin-right: auto;
 }
+.footer .brandWord {
+  padding-right: 11px;
+}
 .footer .brandDot {
-  width: 12px;
-  height: 12px;
+  width: 9px;
+  height: 9px;
 }
 .footer a:hover {
   color: var(--accent);
@@ -1236,16 +1115,21 @@
   .streams,
   .puddle,
   .liquid,
-  .tapeTrack,
-  .ticketHint {
+  .brandDot,
+  .heroTitle .line > span {
     animation: none;
     mask-image: none;
   }
 }
 
-/* responsive */
+/* responsive. short screens first: drop the extras so each section still fits one screen */
 
 @media (max-width: 960px) {
+  .page {
+    --chrome: 103px;
+    --peek: 48px;
+    --pad-y: clamp(20px, 4svh, 40px);
+  }
   .nav {
     grid-template-columns: 1fr auto;
     height: 64px;
@@ -1254,68 +1138,81 @@
   .navActions .btnGhost {
     display: none;
   }
-  .hero {
-    min-height: 0;
-    max-height: none;
-  }
+
+  /* hero stacks: headline, form, then the hand fills what is left and drips onto the next section */
   .heroTitle {
-    font-size: 17.5vw;
+    font-size: clamp(40px, min(12.5vw, 7.5svh), 96px);
   }
   .heroBelow {
-    margin-top: 28px;
-    padding-bottom: 0;
+    margin-top: clamp(12px, 2.4svh, 24px);
+    padding-block: 0;
+  }
+  .heroActions .btn {
+    flex: 1;
+    height: 52px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+  .heroStage {
+    position: relative;
+    inset: auto;
+    flex: 1 1 0;
+    min-height: 0;
+    margin-top: 8px;
   }
   .heroArt {
-    position: relative;
-    width: min(100%, 560px);
-    margin: 12px 0 0 auto;
+    width: min(80cqh, 100cqw);
   }
-  .ticketHint {
-    left: 2cqw;
-    top: 4cqw;
+
+  .bleedTitle {
+    font-size: clamp(36px, min(12.5vw, 9svh), 96px);
   }
   .ruleRows li {
-    grid-template-columns: 1fr;
-    gap: 10px;
+    grid-template-columns: clamp(96px, 30vw, 170px) minmax(0, 1fr);
+    grid-template-areas: "big text" "big gauge";
+    gap: 6px 14px;
+    padding: clamp(8px, 1.4svh, 14px) 0;
   }
+  .ruleTag {
+    display: none;
+  }
+  .ruleBig {
+    grid-area: big;
+    font-size: clamp(28px, min(8.6vw, 6svh), 56px);
+  }
+  .ruleText {
+    grid-area: text;
+    font-size: 15px;
+  }
+  .ruleGauge {
+    grid-area: gauge;
+  }
+  .ruleMeta {
+    margin-top: 8px;
+    font-size: 11.5px;
+  }
+
   .scene {
     grid-template-columns: 1fr;
     align-content: center;
-    gap: 24px;
+    gap: clamp(12px, 3svh, 24px);
   }
   .sceneNum {
-    font-size: 96px;
+    font-size: clamp(52px, 9svh, 96px);
   }
   .sceneTitle {
-    margin: 10px 0 8px;
+    font-size: clamp(28px, 4.4svh, 40px);
+  }
+  .sceneBody {
+    font-size: 16px;
   }
   .penStage,
   .basketStage,
   .lockStage {
-    height: 320px;
+    height: clamp(200px, 40svh, 340px);
   }
   .penLines {
-    font-size: 7.4vw;
-  }
-  .cta {
-    flex-wrap: wrap;
-  }
-  .evidence,
-  .proof {
-    grid-template-columns: 1fr;
-  }
-  .board {
-    height: 640px;
-    cursor: auto;
-  }
-  .clip {
-    left: var(--mx);
-    top: var(--my);
-    width: 46%;
-    padding: 12px;
-  }
-  .clipText {
-    font-size: 14px;
+    font-size: 6vw;
   }
   .pen {
     width: 150px;
@@ -1331,6 +1228,51 @@
     font-size: 20px;
     top: 0;
   }
+
+  .evidence,
+  .proof {
+    grid-template-columns: 1fr;
+    gap: clamp(16px, 3svh, 32px);
+  }
+  .meterValue {
+    font-size: clamp(48px, 8svh, 80px);
+  }
+  /* touch screens have no cursor to move: the lens tours by itself, so the hint goes */
+  .meterHint {
+    display: none;
+  }
+  .meterTrack {
+    margin-bottom: 26px;
+  }
+  .board {
+    height: clamp(260px, 40svh, 440px);
+    cursor: auto;
+  }
+  .clip {
+    left: var(--mx);
+    top: var(--my);
+    width: 46%;
+    padding: 10px 12px;
+    gap: 4px;
+  }
+  .clipText {
+    font-size: 13.5px;
+    padding-right: 26px;
+  }
+  .clipScore,
+  .clipUp,
+  .clipDown {
+    font-size: 21px;
+    right: 8px;
+  }
+
+  .cta {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-end;
+    gap: 0;
+    padding-top: 120px;
+  }
   .ctaAction {
     margin-top: 190px;
   }
@@ -1338,15 +1280,30 @@
 
 @media (max-width: 600px) {
   .page {
+    --chrome: 64px;
     font-size: 16px;
+  }
+  /* the nav already has the app link; the bar would cost the hero 39px */
+  .announce {
+    display: none;
   }
   .brand {
     font-size: 24px;
   }
+  .lede {
+    font-size: 15px;
+  }
+  .sectionTitle {
+    font-size: clamp(34px, min(10.5vw, 6.4svh), 52px);
+  }
+  .body,
+  .bleedBody {
+    font-size: 15px;
+  }
   .log li {
     grid-template-columns: 1fr 96px;
     grid-template-areas: "time imprint" "text imprint";
-    padding: 10px 0;
+    padding: 8px 0;
   }
   .log time {
     grid-area: time;
@@ -1358,10 +1315,47 @@
     grid-area: imprint;
     width: 96px;
   }
-  .receipt {
-    padding: 22px 18px 30px;
+  /* narrow cards: the source line goes so each finding stays two or three lines */
+  .clip {
+    width: 47%;
+    padding: 9px 10px;
   }
-  .cta {
-    padding-top: 260px;
+  .clipSource {
+    display: none;
+  }
+  .clipText {
+    font-size: 13px;
+    line-height: 1.3;
+    padding-right: 22px;
+  }
+  .clipScore,
+  .clipUp,
+  .clipDown {
+    top: 8px;
+    right: 7px;
+    font-size: 19px;
+  }
+  .meterValue {
+    margin-top: 4px;
+  }
+  .receipt {
+    padding: 20px 18px 28px;
+  }
+  .proofHead .btn {
+    height: 44px;
+  }
+}
+
+@media (max-width: 960px) and (max-height: 720px) {
+  .lede,
+  .bleedBody {
+    font-size: 14px;
+  }
+  .bleedTitle {
+    font-size: clamp(34px, 8svh, 96px);
+  }
+  .evidence .body,
+  .proof .body {
+    display: none;
   }
 }

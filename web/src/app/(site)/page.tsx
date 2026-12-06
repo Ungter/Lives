@@ -5,15 +5,17 @@ import { EvidenceLens } from "@/components/landing/EvidenceLens";
 import { ExitRules } from "@/components/landing/ExitRules";
 import { Hero } from "@/components/landing/Hero";
 import { HowItWorks } from "@/components/landing/HowItWorks";
-import { Marquee } from "@/components/landing/Marquee";
 import { ProofStamp } from "@/components/landing/ProofStamp";
 import s from "./landing.module.css";
 
 function Brand() {
   return (
     <>
-      <span className={s.brandDot} aria-hidden />
-      Hunch <span className={s.brandSub}>(on Hedera)</span>
+      <span className={s.brandWord}>
+        Hunch
+        <span className={s.brandDot} aria-hidden />
+      </span>
+      <span className={s.brandSub}>(on Hedera)</span>
     </>
   );
 }
@@ -32,12 +34,11 @@ export default function Landing() {
         <nav className={s.navLinks}>
           <a href="#how">How it works</a>
           <span aria-hidden>{"//"}</span>
+          <a href="#proof">Proof</a>
+          <span aria-hidden>{"//"}</span>
           <Link href="/takes">Live hunches</Link>
         </nav>
         <div className={s.navActions}>
-          <a href="#proof" className={`${s.btn} ${s.btnSm} ${s.btnGhost}`}>
-            [ Proof ]
-          </a>
           <Link href="/new" className={`${s.btn} ${s.btnSm}`}>
             [ Open app ]
           </Link>
@@ -46,7 +47,6 @@ export default function Landing() {
 
       <Hero />
       <ExitRules />
-      <Marquee />
       <HowItWorks />
       <EvidenceLens />
       <ProofStamp />

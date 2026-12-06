@@ -7,12 +7,9 @@ import type React from "react";
 import s from "@/app/(site)/landing.module.css";
 import { EVIDENCE, EXAMPLE } from "./data";
 
-// lens centre and radius in obj-glass-lens.webp (fractions of its width/height, measured)
-const GLASS_W = 300;
-const GLASS_H = (GLASS_W * 900) / 841;
-const LENS_X = 0.2937 * GLASS_W;
-const LENS_Y = 0.3033 * GLASS_H;
-const LENS_R = 0.2366 * GLASS_W * 0.95;
+// lens centre and radius in obj-glass-lens.webp (fractions of its width/height, measured).
+// the glass scales with the board so it stays the same size relative to the cards on small screens
+const glass = (w: number) => ({ w, x: 0.2937 * w, y: 0.3033 * ((w * 900) / 841), r: 0.2366 * w * 0.95 });
 
 export function EvidenceLens() {
   const reduce = useReducedMotion();
@@ -25,9 +22,27 @@ export function EvidenceLens() {
   const my = useMotionValue(160);
   const x = useSpring(mx, { stiffness: 260, damping: 28 });
   const y = useSpring(my, { stiffness: 260, damping: 28 });
-  const mask = useMotionTemplate`radial-gradient(circle ${LENS_R}px at ${x}px ${y}px, #000 98%, transparent 100%)`;
-  const glassX = useTransform(x, (v) => v - LENS_X);
-  const glassY = useTransform(y, (v) => v - LENS_Y);
+  const [g, setG] = useState(() => glass(300));
+  const lensR = useMotionValue(g.r);
+  const offX = useMotionValue(g.x);
+  const offY = useMotionValue(g.y);
+  const mask = useMotionTemplate`radial-gradient(circle ${lensR}px at ${x}px ${y}px, #000 98%, transparent 100%)`;
+  const glassX = useTransform(() => x.get() - offX.get());
+  const glassY = useTransform(() => y.get() - offY.get());
+
+  useEffect(() => {
+    const fit = () => {
+      const w = board.current?.offsetWidth ?? 600;
+      const next = glass(Math.round(Math.min(300, w * 0.5)));
+      setG(next);
+      lensR.set(next.r);
+      offX.set(next.x);
+      offY.set(next.y);
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [lensR, offX, offY]);
 
   const conviction = EXAMPLE.startConviction + EVIDENCE.filter((e) => found.includes(e.id)).reduce((a, e) => a + e.delta, 0);
 
@@ -85,7 +100,7 @@ export function EvidenceLens() {
 
   return (
     <section className={`${s.wrap} ${s.evidence}`}>
-      <div className={s.evidenceHead}>
+      <div>
         <p className={s.label}>[ Evidence ]</p>
         <h2 className={s.sectionTitle}>
           Keeps checking <span className={s.accent}>the facts.</span>
@@ -124,7 +139,7 @@ export function EvidenceLens() {
             </div>
           ))}
         </motion.div>
-        <motion.div className={s.glassCursor} style={{ x: glassX, y: glassY, width: GLASS_W }} aria-hidden>
+        <motion.div className={s.glassCursor} style={{ x: glassX, y: glassY, width: g.w }} aria-hidden>
           <Image src="/obj-glass-lens.webp" alt="" width={841} height={900} sizes="300px" />
         </motion.div>
       </div>

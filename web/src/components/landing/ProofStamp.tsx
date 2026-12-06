@@ -25,7 +25,7 @@ export function ProofStamp() {
   useEffect(() => {
     if (!stampRef.current) return;
     const w = scope.current.getBoundingClientRect().width;
-    void animate(stampRef.current, { x: w - STAMP_W - 10, y: -STAMP_H + 40, rotate: 8 }, { duration: 0 });
+    void animate(stampRef.current, { x: w - STAMP_W - 10, y: -STAMP_H + 14, rotate: 8 }, { duration: 0 });
   }, [animate, scope]);
 
   useEffect(() => {
@@ -46,7 +46,7 @@ export function ProofStamp() {
         void animate(scope.current, { x: [0, -5, 4, -2, 0] }, { duration: 0.22 });
         await animate(stamp, { y: ty - 60, rotate: -6 }, { duration: 0.22, ease: "easeOut", delay: 0.06 });
       }
-      if (!cancelled) await animate(stamp, { x: box.width - STAMP_W - 10, y: -STAMP_H + 40, rotate: 8 }, { duration: 0.5, ease: [0.4, 0, 0.2, 1] });
+      if (!cancelled) await animate(stamp, { x: box.width - STAMP_W - 10, y: -STAMP_H + 14, rotate: 8 }, { duration: 0.5, ease: [0.4, 0, 0.2, 1] });
     };
     void run();
     return () => {

@@ -84,7 +84,7 @@ export function HowItWorks() {
         <motion.div className={s.howTrack} style={{ x }}>
           {/* 01: the pen writes the hunch in rainbow ink */}
           <article className={s.scene}>
-            <div className={s.sceneCopy}>
+            <div>
               <span className={s.sceneNum}>01</span>
               <h3 className={s.sceneTitle}>Write your hunch</h3>
               <p className={s.sceneBody}>Any market opinion, in plain words.</p>
@@ -112,7 +112,7 @@ export function HowItWorks() {
 
           {/* 02: the basket fills with the positions */}
           <article className={s.scene}>
-            <div className={s.sceneCopy}>
+            <div>
               <span className={s.sceneNum}>02</span>
               <h3 className={s.sceneTitle}>The agent builds a basket</h3>
               <p className={s.sceneBody}>Positions that gain if you are right.</p>
@@ -122,7 +122,7 @@ export function HowItWorks() {
                 <motion.span
                   key={b.ticker}
                   className={s.chip}
-                  style={{ left: `${30 + i * 16}%` }}
+                  style={{ left: `${24 + i * 19}%` }}
                   initial={false}
                   animate={filled ? { y: 0, rotate: [-14, 9, -6][i], opacity: 1 } : { y: -320, rotate: 0, opacity: 0 }}
                   transition={{ type: "spring", stiffness: 160, damping: 13, delay: filled ? i * 0.14 : 0 }}
@@ -136,7 +136,7 @@ export function HowItWorks() {
 
           {/* 03: the exit rules fly in and the lock snaps shut */}
           <article className={s.scene}>
-            <div className={s.sceneCopy}>
+            <div>
               <span className={s.sceneNum}>03</span>
               <h3 className={s.sceneTitle}>Exit rules lock in first</h3>
               <p className={s.sceneBody}>Before any money moves.</p>
@@ -158,7 +158,7 @@ export function HowItWorks() {
                 <motion.div animate={{ opacity: locked ? 0 : 1 }} transition={{ duration: 0.08 }}>
                   <Image src="/obj-lock-open.webp" alt="" width={413} height={900} sizes="240px" />
                 </motion.div>
-                <motion.div className={s.lockClosed} animate={{ opacity: locked ? 1 : 0 }} transition={{ duration: 0.08 }}>
+                <motion.div animate={{ opacity: locked ? 1 : 0 }} transition={{ duration: 0.08 }}>
                   <Image src="/obj-lock.webp" alt="A padlock, locked" width={440} height={900} sizes="240px" />
                 </motion.div>
               </motion.div>

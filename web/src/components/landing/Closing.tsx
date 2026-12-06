@@ -31,7 +31,7 @@ export function Closing() {
             setFlips((f) => f + 1);
           }}
           initial={false}
-          animate={reduce ? {} : { rotateY: turns * 1800 + (turns % 2 ? 0 : 0), y: turns ? [0, -260, 0] : 0 }}
+          animate={reduce ? {} : { rotateY: turns * 1800, y: turns ? [0, -260, 0] : 0 }}
           transition={{ duration: 1.5, ease: [0.3, 0, 0.2, 1], y: { duration: 1.5, times: [0, 0.45, 1], ease: ["easeOut", "easeIn"] } }}
           onAnimationComplete={() => turns && setLanded(true)}
         >
