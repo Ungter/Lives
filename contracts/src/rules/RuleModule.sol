@@ -39,18 +39,23 @@ contract RuleModule is IRuleModule, RuleSchedule {
     error AlreadyInitialized();
     error BadModule();
     error BadNode(uint256 index);
+    error BadPokeInterval(uint256 interval);
 
     /// @notice The factory that may initialize clones of this implementation (immutable: part of the approved code hash).
     address public immutable FACTORY;
 
     address public vault;
     bytes32 public takeId;
-    /// @notice keccak256(abi.encode(vault, takeId, nodes)): identifies the composition; the factory uses it as the CREATE2 salt.
+    /// @notice keccak256(abi.encode(vault, takeId, nodes, pokeInterval)): identifies the composition; the factory uses it as the CREATE2
+    ///         salt.
     bytes32 public paramsHash;
     bool public initialized;
+    /// @notice Seconds between the module's periodic self-checks (RuleSchedule), chosen per take: MIN_POKE_INTERVAL..MAX_POKE_INTERVAL.
+    ///         Storage, not an immutable, so every module keeps the same code hash.
+    uint32 public pokeInterval;
     Node[] internal _nodes;
 
-    event Initialized(bytes32 indexed takeId, address indexed vault, bytes32 paramsHash, uint256 nodes);
+    event Initialized(bytes32 indexed takeId, address indexed vault, bytes32 paramsHash, uint256 nodes, uint32 pokeInterval);
     event Poked(bytes32 indexed takeId, bool triggered, uint8 reason, address indexed caller);
 
     constructor(address factory_) {
@@ -62,12 +67,14 @@ contract RuleModule is IRuleModule, RuleSchedule {
     // ---------------------------------------------------------------------------------------------
 
     /// @notice One-time setup by the factory. Validates the tree: at most 16 nodes, node 0 is the root, every other node has exactly one
-    ///         parent with a lower index, unused fields are zero, feeds are contracts with the stated decimals.
-    function initialize(address vault_, bytes32 takeId_, Node[] calldata nodes_) external {
+    ///         parent with a lower index, unused fields are zero, feeds are contracts with the stated decimals. `pokeInterval_` (seconds
+    ///         between periodic self-checks) lies within MIN_POKE_INTERVAL..MAX_POKE_INTERVAL and is part of the params hash.
+    function initialize(address vault_, bytes32 takeId_, Node[] calldata nodes_, uint32 pokeInterval_) external {
         if (msg.sender != FACTORY) revert NotFactory();
         if (initialized) revert AlreadyInitialized();
         uint256 n = nodes_.length;
         if (vault_.code.length == 0 || takeId_ == bytes32(0) || n == 0 || n > MAX_NODES) revert BadModule();
+        if (pokeInterval_ < MIN_POKE_INTERVAL || pokeInterval_ > MAX_POKE_INTERVAL) revert BadPokeInterval(pokeInterval_);
 
         uint256 parented;
         for (uint256 i = 0; i < n; i++) {
@@ -86,9 +93,10 @@ contract RuleModule is IRuleModule, RuleSchedule {
         initialized = true;
         vault = vault_;
         takeId = takeId_;
-        bytes32 hash = keccak256(abi.encode(vault_, takeId_, nodes_));
+        pokeInterval = pokeInterval_;
+        bytes32 hash = keccak256(abi.encode(vault_, takeId_, nodes_, pokeInterval_));
         paramsHash = hash;
-        emit Initialized(takeId_, vault_, hash, n);
+        emit Initialized(takeId_, vault_, hash, n, pokeInterval_);
     }
 
     function _validate(Node calldata node, uint256 index, uint256 count) internal view {
@@ -187,6 +195,11 @@ contract RuleModule is IRuleModule, RuleSchedule {
         (bool ok, bytes memory info) = vault.staticcall(abi.encodeCall(IVaultNav.takeInfo, (takeId)));
         if (!ok || info.length < 224) return false;
         return abi.decode(info, (uint256)) == 1;
+    }
+
+    /// @dev `virtual` only so the Halmos strength check can build a module that ignores its interval.
+    function _pokeInterval() internal view virtual override returns (uint256) {
+        return pokeInterval;
     }
 
     function _nextDeadline() internal view override returns (uint256 best) {

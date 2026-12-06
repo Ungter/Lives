@@ -173,7 +173,7 @@ abstract contract DeleverageFixture is Test, RuleNodes {
     }
 
     function _register(bytes32 takeId, Node[] memory nodes) internal returns (DeleverageRuleModule m) {
-        m = DeleverageRuleModule(payable(factory.create(address(vault), takeId, nodes)));
+        m = DeleverageRuleModule(payable(factory.create(address(vault), takeId, nodes, INTERVAL)));
         vm.prank(operator);
         vault.registerRule(takeId, address(m));
     }
@@ -436,7 +436,7 @@ contract TakeVaultDeleverageTest is DeleverageFixture {
         bytes32 codehash = plain.moduleCodehash();
         vm.prank(owner);
         vault.approveRuleTemplate(codehash, true); // registration approved, deleverage NOT
-        RuleModule m = RuleModule(payable(plain.create(address(vault), TAKE, _healthNodes())));
+        RuleModule m = RuleModule(payable(plain.create(address(vault), TAKE, _healthNodes(), INTERVAL)));
         vm.prank(operator);
         vault.registerRule(TAKE, address(m));
         _setHbarPrice(HBAR_CRASH);
@@ -459,7 +459,7 @@ contract TakeVaultDeleverageTest is DeleverageFixture {
     function test_register_requiresACommittedRoute_forADeleverageTemplate() public {
         _openPosition(TAKE);
         _approveVariant();
-        DeleverageRuleModule m = DeleverageRuleModule(payable(factory.create(address(vault), TAKE, _healthNodes())));
+        DeleverageRuleModule m = DeleverageRuleModule(payable(factory.create(address(vault), TAKE, _healthNodes(), INTERVAL)));
         vm.prank(operator);
         vm.expectRevert(abi.encodeWithSelector(TakeVault.NoDeleverageRoute.selector, TAKE));
         vault.registerRule(TAKE, address(m));
@@ -683,7 +683,7 @@ contract DeleverageRuleModuleTest is HssEtch, RuleNodes {
     }
 
     function _make(Node[] memory nodes) internal returns (DeleverageRuleModule m) {
-        m = DeleverageRuleModule(payable(factory.create(address(spy), TAKE, nodes)));
+        m = DeleverageRuleModule(payable(factory.create(address(spy), TAKE, nodes, INTERVAL)));
     }
 
     function test_healthRule_callsDeleverage_notExit() public {
@@ -738,7 +738,7 @@ contract DeleverageRuleModuleTest is HssEtch, RuleNodes {
         assertEq(m.scheduleCount(), 1, "the take is still open after a deleverage: keep watching");
 
         RuleModuleFactory plainFactory = new RuleModuleFactory();
-        RuleModule plain = RuleModule(payable(plainFactory.create(address(spy), TAKE, _one(_hf(address(market), 1.2e18)))));
+        RuleModule plain = RuleModule(payable(plainFactory.create(address(spy), TAKE, _one(_hf(address(market), 1.2e18)), INTERVAL)));
         vm.deal(address(plain), 10 ether);
         plain.poke();
         assertEq(plain.scheduleCount(), 0, "a triggered plain module exits and stops");
@@ -757,6 +757,42 @@ contract DeleverageRuleModuleTest is HssEtch, RuleNodes {
     function test_differentCodeHashThanThePlainModule() public {
         RuleModuleFactory plainFactory = new RuleModuleFactory();
         assertTrue(plainFactory.moduleCodehash() != factory.moduleCodehash());
+    }
+
+    function test_factory_intervalIsPartOfTheIdentity_notTheCode() public {
+        Node[] memory nodes = _one(_hf(address(market), 1.2e18));
+        bytes32 h = factory.paramsHashOf(address(spy), TAKE, nodes, 3600);
+        assertEq(h, keccak256(abi.encode(address(spy), TAKE, nodes, uint32(3600))));
+        assertTrue(h != factory.paramsHashOf(address(spy), TAKE, nodes, 900));
+        address predicted = factory.predict(address(spy), TAKE, nodes, 3600);
+        vm.expectEmit(true, true, true, true);
+        emit DeleverageRuleModuleFactory.ModuleCreated(TAKE, address(spy), predicted, h, 3600);
+        DeleverageRuleModule a = DeleverageRuleModule(payable(factory.create(address(spy), TAKE, nodes, 3600)));
+        DeleverageRuleModule b = _make(nodes);
+        assertEq(address(a), predicted);
+        assertTrue(address(a) != address(b));
+        assertEq(address(a).codehash, factory.moduleCodehash());
+        assertEq(address(b).codehash, factory.moduleCodehash());
+        assertEq(a.pokeInterval(), 3600);
+        assertEq(a.paramsHash(), h);
+    }
+
+    function test_factory_rejectsIntervalOutOfBounds() public {
+        Node[] memory nodes = _one(_hf(address(market), 1.2e18));
+        vm.expectRevert(abi.encodeWithSelector(RuleModule.BadPokeInterval.selector, uint256(299)));
+        factory.create(address(spy), TAKE, nodes, 299);
+        vm.expectRevert(abi.encodeWithSelector(RuleModule.BadPokeInterval.selector, uint256(2_592_001)));
+        factory.create(address(spy), TAKE, nodes, 2_592_001);
+    }
+
+    function test_rearm_usesTheModulesInterval() public {
+        _etchHss();
+        DeleverageRuleModule m = DeleverageRuleModule(payable(factory.create(address(spy), TAKE, _one(_hf(address(market), 1.2e18)), 6 hours)));
+        vm.deal(address(m), 10 ether);
+        market.set(1000e18, 400e18, 2e18); // healthy
+        m.poke();
+        assertEq(m.scheduleCount(), 1);
+        assertEq(m.nextPokeAt(), T0 + 6 hours);
     }
 }
 

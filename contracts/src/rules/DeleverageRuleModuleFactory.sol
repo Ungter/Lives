@@ -13,7 +13,7 @@ contract DeleverageRuleModuleFactory {
     /// @notice A reference module built in the constructor, never initialized (its code hash is the approved one).
     address public immutable implementation;
 
-    event ModuleCreated(bytes32 indexed takeId, address indexed vault, address indexed module, bytes32 paramsHash);
+    event ModuleCreated(bytes32 indexed takeId, address indexed vault, address indexed module, bytes32 paramsHash, uint32 pokeInterval);
 
     error CreateFailed();
 
@@ -25,22 +25,26 @@ contract DeleverageRuleModuleFactory {
         return implementation.codehash;
     }
 
-    function paramsHashOf(address vault, bytes32 takeId, Node[] calldata nodes) public pure returns (bytes32) {
-        return keccak256(abi.encode(vault, takeId, nodes));
+    /// @notice keccak256(abi.encode(vault, takeId, nodes, pokeInterval)): the module's `paramsHash` and CREATE2 salt (the check interval
+    ///         is part of the module's identity; it is storage, so the code hash stays the same for every composition).
+    function paramsHashOf(address vault, bytes32 takeId, Node[] calldata nodes, uint32 pokeInterval) public pure returns (bytes32) {
+        return keccak256(abi.encode(vault, takeId, nodes, pokeInterval));
     }
 
-    function predict(address vault, bytes32 takeId, Node[] calldata nodes) public view returns (address) {
-        return _predict(paramsHashOf(vault, takeId, nodes));
+    function predict(address vault, bytes32 takeId, Node[] calldata nodes, uint32 pokeInterval) public view returns (address) {
+        return _predict(paramsHashOf(vault, takeId, nodes, pokeInterval));
     }
 
-    function create(address vault, bytes32 takeId, Node[] calldata nodes) external returns (address module) {
-        bytes32 salt = paramsHashOf(vault, takeId, nodes);
+    /// @notice Deploys and initializes the module (reverts `RuleModule.BadPokeInterval` outside MIN_POKE_INTERVAL..MAX_POKE_INTERVAL), or
+    ///         returns the one already deployed for the same composition.
+    function create(address vault, bytes32 takeId, Node[] calldata nodes, uint32 pokeInterval) external returns (address module) {
+        bytes32 salt = paramsHashOf(vault, takeId, nodes, pokeInterval);
         module = _predict(salt);
         if (module.code.length != 0) return module;
         address deployed = address(new DeleverageRuleModule{salt: salt}(address(this)));
         if (deployed != module) revert CreateFailed();
-        RuleModule(payable(module)).initialize(vault, takeId, nodes);
-        emit ModuleCreated(takeId, vault, module, salt);
+        RuleModule(payable(module)).initialize(vault, takeId, nodes, pokeInterval);
+        emit ModuleCreated(takeId, vault, module, salt, pokeInterval);
     }
 
     function _predict(bytes32 salt) internal view returns (address) {

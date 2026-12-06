@@ -29,7 +29,7 @@ abstract contract HssEtch is Test {
 contract RuleScheduleTest is HssEtch, RuleNodes {
     uint256 internal constant T0 = 1_800_000_000;
     bytes32 internal constant TAKE = keccak256("take-1");
-    uint256 internal constant FUNDED = 10 ether; // far above MIN_RESERVE in any unit
+    uint256 internal constant FUNDED = 10 ether; // far above MIN_RESERVE (8 HBAR) in any unit
 
     RuleModuleFactory internal factory;
     SpyVault internal spy;
@@ -46,7 +46,11 @@ contract RuleScheduleTest is HssEtch, RuleNodes {
     }
 
     function _make(Node[] memory nodes) internal returns (RuleModule m) {
-        m = RuleModule(payable(factory.create(address(spy), TAKE, nodes)));
+        m = _makeWith(nodes, INTERVAL);
+    }
+
+    function _makeWith(Node[] memory nodes, uint32 interval) internal returns (RuleModule m) {
+        m = RuleModule(payable(factory.create(address(spy), TAKE, nodes, interval)));
         vm.deal(address(m), FUNDED);
     }
 
@@ -63,7 +67,7 @@ contract RuleScheduleTest is HssEtch, RuleNodes {
     function test_arm_booksOwnPoke_fromItsOwnFrame() public {
         RuleModule m = _priceModule();
         address first = hss.addressOf(0);
-        uint256 interval = m.POKE_INTERVAL();
+        uint256 interval = m.pokeInterval();
         vm.expectEmit(true, true, false, true);
         emit RuleSchedule.PokeScheduled(TAKE, first, T0 + interval, false);
         assertTrue(m.arm());
@@ -145,6 +149,54 @@ contract RuleScheduleTest is HssEtch, RuleNodes {
         RuleModule m = _make(nodes);
         m.arm();
         assertEq(_bookingExpiry(0), T0 + 900);
+    }
+
+    // ---- the per-module interval ----
+
+    function test_interval_isTheModulesOwn_forEveryWakeUp() public {
+        RuleModule m = _makeWith(_one(_price(address(feed), Op.Lt, 5_000_000, 3600)), 6 hours);
+        assertEq(m.pokeInterval(), 6 hours);
+        vm.expectEmit(true, true, false, true);
+        emit RuleSchedule.PokeScheduled(TAKE, hss.addressOf(0), T0 + 6 hours, false);
+        assertTrue(m.arm());
+        assertEq(m.nextPokeAt(), T0 + 6 hours);
+        vm.warp(T0 + 6 hours);
+        feed.push(10_000_000);
+        assertTrue(hss.fire(0));
+        assertEq(_bookingExpiry(1), T0 + 12 hours, "the re-arm uses the same interval");
+    }
+
+    function test_interval_bounds_bothEndsUsable() public {
+        RuleModule lo = _makeWith(_one(_drawdown(500)), 300);
+        assertTrue(lo.arm());
+        assertEq(lo.nextPokeAt(), T0 + 300);
+        RuleModule hi = RuleModule(payable(factory.create(address(spy), keccak256("take-2"), _one(_drawdown(500)), 30 days)));
+        vm.deal(address(hi), FUNDED);
+        assertTrue(hi.arm());
+        assertEq(hi.nextPokeAt(), T0 + 30 days);
+    }
+
+    function test_interval_deadlineBeforeTheNextCheck_stillWins() public {
+        RuleModule m = _makeWith(_one(_time(T0 + 1 days)), 7 days);
+        vm.expectEmit(true, true, false, true);
+        emit RuleSchedule.PokeScheduled(TAKE, hss.addressOf(0), T0 + 1 days, true);
+        assertTrue(m.arm());
+        assertEq(m.nextPokeAt(), T0 + 1 days);
+    }
+
+    function test_interval_deadlineAfterTheNextCheck_waitsForThePeriodicCheck() public {
+        RuleModule m = _makeWith(_one(_time(T0 + 1 days)), 1 hours);
+        assertTrue(m.arm());
+        assertEq(m.nextPokeAt(), T0 + 1 hours);
+    }
+
+    function testFuzz_interval_nextWakeUp(uint32 interval, uint32 deadlineIn) public {
+        interval = uint32(bound(interval, 300, 2_592_000));
+        deadlineIn = uint32(bound(deadlineIn, 1, 60 days));
+        RuleModule m = _makeWith(_one(_time(T0 + deadlineIn)), interval);
+        assertTrue(m.arm());
+        uint256 expected = deadlineIn <= interval ? T0 + deadlineIn : T0 + interval;
+        assertEq(m.nextPokeAt(), expected);
     }
 
     function test_timeAfter_earliestDeadlineWins() public {
@@ -358,7 +410,7 @@ contract RuleScheduleVaultTest is VaultFixture, RuleNodes {
         _open(TAKE);
         vm.prank(operator);
         vault.execute(TAKE, address(scripted), _scripted(address(0), 0, address(whbar), 50e8));
-        RuleModule m = RuleModule(payable(factory.create(address(vault), TAKE, _one(_price(address(hbarFeed), Op.Lt, 5_000_000, 3600)))));
+        RuleModule m = RuleModule(payable(factory.create(address(vault), TAKE, _one(_price(address(hbarFeed), Op.Lt, 5_000_000, 3600)), INTERVAL)));
         vm.prank(operator);
         vault.registerRule(TAKE, address(m));
         vm.deal(address(m), 10 ether);

@@ -38,6 +38,10 @@ abstract contract RuleHalmosBase is SymTest {
 
     bytes32 internal constant TAKE = bytes32(uint256(1));
     uint256 internal constant MAX_ANSWER = 2 ** 120;
+    /// @dev The check interval of modules whose property is not about the interval (15 minutes).
+    uint32 internal constant INTERVAL = 900;
+    uint256 internal constant MIN_INTERVAL = 300;
+    uint256 internal constant MAX_INTERVAL = 2_592_000;
 
     SpyVault internal spy;
     /// @dev The Hedera Schedule Service, etched at 0x16b (storage starts empty: no bookings, every future second has capacity).
@@ -53,8 +57,12 @@ abstract contract RuleHalmosBase is SymTest {
     function _newModule() internal virtual returns (RuleModule);
 
     function _init(Node[] memory nodes) internal returns (RuleModule m) {
+        m = _initWith(nodes, INTERVAL);
+    }
+
+    function _initWith(Node[] memory nodes, uint32 interval) internal returns (RuleModule m) {
         m = _newModule();
-        m.initialize(address(spy), TAKE, nodes);
+        m.initialize(address(spy), TAKE, nodes, interval);
     }
 
     function _one(Node memory a) internal pure returns (Node[] memory nodes) {
@@ -398,16 +406,52 @@ abstract contract RuleHalmosBase is SymTest {
         }
     }
 
+    /// The per-module check interval: for every interval within the bounds, block time and `TimeAfter` deadline still ahead, one
+    /// `poke()` on an open take books exactly one wake-up, at the deadline when it comes no later than the next periodic check
+    /// (`now + pokeInterval`), else at `now + pokeInterval`; `nextPokeAt` records that second.
+    function _propInterval(uint32 interval, uint256 nowTs, uint256 a) internal {
+        vm.assume(interval >= MIN_INTERVAL && interval <= MAX_INTERVAL);
+        vm.assume(nowTs > 0 && nowTs < 2 ** 62 && a > nowTs && a <= type(uint64).max);
+        spy.setNav(1, 0, true, 0, true);
+        RuleModule m = _initWith(_one(_time(a)), interval);
+        vm.deal(address(m), 10 ether);
+        vm.warp(nowTs);
+        m.poke();
+        assert(spy.exitCalls() == 0);
+        assert(hss.count() == 1);
+        (,, uint256 expiry,,,,,) = hss.bookingAt(0);
+        uint256 periodic = nowTs + interval;
+        assert(expiry == (a <= periodic ? a : periodic));
+        assert(m.nextPokeAt() == expiry);
+    }
+
+    /// The interval bounds are enforced at initialization (both ends inclusive) and the params hash binds the interval: it is exactly
+    /// keccak256(abi.encode(vault, takeId, nodes, pokeInterval)), so another interval is another hash (and another CREATE2 address).
+    function _propIntervalBounds(uint32 interval, uint32 other, uint256 a) internal {
+        vm.assume(a > 0 && a <= type(uint64).max);
+        RuleModule m = _newModule();
+        Node[] memory nodes = _one(_time(a));
+        (bool ok,) = address(m).call(abi.encodeCall(RuleModule.initialize, (address(spy), TAKE, nodes, interval)));
+        bool inBounds = interval >= MIN_INTERVAL && interval <= MAX_INTERVAL;
+        assert(ok == inBounds);
+        assert(m.initialized() == inBounds);
+        if (inBounds) {
+            assert(m.pokeInterval() == interval);
+            assert(m.paramsHash() == keccak256(abi.encode(address(spy), TAKE, nodes, interval)));
+            if (other != interval) assert(m.paramsHash() != keccak256(abi.encode(address(spy), TAKE, nodes, other)));
+        }
+    }
+
     /// Only the factory initializes, and only once.
     function _propInit(uint256 a) internal {
         vm.assume(a > 0 && a <= type(uint64).max);
         RuleModule m = _newModule();
         Node[] memory nodes = _one(_time(a));
-        bytes memory callData = abi.encodeCall(RuleModule.initialize, (address(spy), TAKE, nodes));
+        bytes memory callData = abi.encodeCall(RuleModule.initialize, (address(spy), TAKE, nodes, INTERVAL));
         Intruder intruder = new Intruder();
         assert(!intruder.tryInit(address(m), callData));
         assert(!m.initialized());
-        m.initialize(address(spy), TAKE, nodes);
+        m.initialize(address(spy), TAKE, nodes, INTERVAL);
         assert(m.initialized());
         assert(m.takeId() == TAKE);
         (bool again,) = address(m).call(callData);
@@ -500,6 +544,14 @@ contract RuleModuleHalmos is RuleHalmosBase {
     function check_initialize_onlyFactory_andOnce(uint256 a) public {
         _propInit(a);
     }
+
+    function check_poke_nextWakeUp_usesTheModulesInterval(uint32 interval, uint256 nowTs, uint256 a) public {
+        _propInterval(interval, nowTs, a);
+    }
+
+    function check_initialize_intervalBounds_andParamsHashBindsIt(uint32 interval, uint32 other, uint256 a) public {
+        _propIntervalBounds(interval, other, a);
+    }
 }
 
 /// @notice The same properties under the `checkBroken_` prefix, for the broken modules: each variant MUST fail at least one of them.
@@ -542,5 +594,9 @@ abstract contract RuleBrokenChecks is RuleHalmosBase {
 
     function checkBroken_poke_rearm(uint256 a, uint256 nowTs, uint8 status, uint256 entry, uint256 current, uint256 bps) public {
         _propRearm(a, nowTs, status, entry, current, bps);
+    }
+
+    function checkBroken_poke_interval(uint32 interval, uint256 nowTs, uint256 a) public {
+        _propInterval(interval, nowTs, a);
     }
 }

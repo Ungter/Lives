@@ -58,7 +58,7 @@ describe("strength-check runner", () => {
     // a nonzero exit alone (compile error, crash) is a check failure, not a catch
     expect(mod.judge(broken, [{ verdict: "PASS", test: "a" }], 1)).toMatchObject({ ok: false, message: expect.stringContaining("check failure") });
     expect(mod.judge(broken, [{ verdict: "ERROR", test: "a" }, { verdict: "FAIL", test: "b" }], 2)).toMatchObject({ ok: true });
-    expect(mod.expectedProperties().length).toBe(10);
+    expect(mod.expectedProperties().length).toBe(11);
   });
 
   it("a broken module must produce a counterexample; passing everything is a verdict failure", () => {

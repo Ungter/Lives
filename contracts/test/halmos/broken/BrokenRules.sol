@@ -161,6 +161,15 @@ contract BrokenSchedulesWrongTarget is RuleModule {
     }
 }
 
+/// @notice 14. Per-take interval: ignores the interval it was initialized with and checks every 15 minutes (the old constant).
+contract BrokenIgnoresInterval is RuleModule {
+    constructor(address factory_) RuleModule(factory_) {}
+
+    function _pokeInterval() internal pure override returns (uint256) {
+        return 900;
+    }
+}
+
 /// @notice 9. The module exits the wrong take (a fixed id instead of its own).
 contract BrokenExitsOtherTake is RuleModule {
     constructor(address factory_) RuleModule(factory_) {}
@@ -171,7 +180,7 @@ contract BrokenExitsOtherTake is RuleModule {
     }
 }
 
-/// @notice 14-18. S3 per-take template strength: one module for the four non-price primitives, with ONE off-by-one or missing guard switched
+/// @notice 15-19. S3 per-take template strength: one module for the four non-price primitives, with ONE off-by-one or missing guard switched
 ///         on by `defect`. It evaluates the take's conditions (a single leaf, or an AnyOf of leaves: what the planner produces) with the same
 ///         reads as the real primitives, so the generated per-take properties must be what catches each defect.
 contract BrokenLeaves is RuleModule {

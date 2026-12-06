@@ -17,7 +17,8 @@ import {
       BrokenRearmsWhenTriggered,
       BrokenRearmsWhenClosed,
       BrokenNeverRearms,
-      BrokenSchedulesWrongTarget
+      BrokenSchedulesWrongTarget,
+      BrokenIgnoresInterval
 } from "./BrokenRules.sol";
 
 /// @notice Template strength check (PROPOSAL 6.20): the rule properties run against modules with one defect each. `scripts/dev/strength-check.mjs`
@@ -112,5 +113,11 @@ contract HalmosBrokenNeverRearms is RuleBrokenChecks {
 contract HalmosBrokenSchedulesWrongTarget is RuleBrokenChecks {
     function _newModule() internal override returns (RuleModule) {
         return new BrokenSchedulesWrongTarget(address(this));
+    }
+}
+
+contract HalmosBrokenIgnoresInterval is RuleBrokenChecks {
+    function _newModule() internal override returns (RuleModule) {
+        return new BrokenIgnoresInterval(address(this));
     }
 }

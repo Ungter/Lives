@@ -30,6 +30,7 @@ export const VARIANTS = [
   { contract: "HalmosBrokenRearmsWhenClosed", expect: "fail", defect: "the module keeps scheduling for a take that is not open" },
   { contract: "HalmosBrokenNeverRearms", expect: "fail", defect: "poke() never re-arms: the module goes silent after the first poke" },
   { contract: "HalmosBrokenSchedulesWrongTarget", expect: "fail", defect: "the booked schedule targets the vault instead of the module's own poke()" },
+  { contract: "HalmosBrokenIgnoresInterval", expect: "fail", defect: "the module ignores its per-take check interval (always 15 minutes)" },
 ];
 
 /**

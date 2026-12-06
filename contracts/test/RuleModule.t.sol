@@ -14,6 +14,9 @@ import {VaultFixture} from "./TakeVault.t.sol";
 
 /// @notice Node builders shared by the rule tests.
 abstract contract RuleNodes {
+    /// @dev The check interval the tests give their modules unless they test the interval itself (15 minutes).
+    uint32 internal constant INTERVAL = 900;
+
     function _price(address feed, Op op, uint256 level, uint32 maxStaleness) internal pure returns (Node memory n) {
         n.kind = Kind.PriceCross;
         n.op = op;
@@ -78,6 +81,8 @@ abstract contract RuleNodes {
 contract RuleModuleTest is Test, RuleNodes {
     uint256 internal constant T0 = 1_800_000_000;
     bytes32 internal constant TAKE = keccak256("take-1");
+    /// @dev paramsHashOf(0xA11CE, 1, golden nodes, 3600), the same constant as src/rules/rules.test.ts.
+    bytes32 internal constant GOLDEN_PARAMS_HASH = 0xd9d722daee0a9b2fc2347089d7bd8ba2749e8265e2c1d5fed9ab094d2ed2d3b9;
 
     RuleModuleFactory internal factory;
     SpyVault internal spy;
@@ -95,7 +100,7 @@ contract RuleModuleTest is Test, RuleNodes {
     }
 
     function _make(Node[] memory nodes) internal returns (RuleModule) {
-        return RuleModule(payable(factory.create(address(spy), TAKE, nodes)));
+        return RuleModule(payable(factory.create(address(spy), TAKE, nodes, INTERVAL)));
     }
 
     function _check(RuleModule m) internal view returns (bool t, uint8 r) {
@@ -115,6 +120,10 @@ contract RuleModuleTest is Test, RuleNodes {
         assertEq(address(c).codehash, factory.moduleCodehash());
         assertEq(factory.cloneCodehash(), factory.moduleCodehash(), "the S2 name is an alias");
         assertTrue(address(a) != address(b));
+        // the interval is storage, not code: a module with another interval has the same code hash
+        RuleModule d = RuleModule(payable(factory.create(address(spy), TAKE, _one(_time(T0 + 1)), 86_400)));
+        assertEq(address(d).codehash, factory.moduleCodehash());
+        assertTrue(address(d) != address(a));
     }
 
     function test_factory_differentFactoriesHaveDifferentCodehashes() public {
@@ -138,21 +147,78 @@ contract RuleModuleTest is Test, RuleNodes {
 
     function test_factory_predict_matchesCreate_and_isIdempotent() public {
         Node[] memory nodes = _one(_time(T0 + 1));
-        address predicted = factory.predict(address(spy), TAKE, nodes);
+        address predicted = factory.predict(address(spy), TAKE, nodes, INTERVAL);
         assertEq(predicted.code.length, 0);
+        bytes32 hash = factory.paramsHashOf(address(spy), TAKE, nodes, INTERVAL);
         vm.expectEmit(true, true, true, true);
-        emit RuleModuleFactory.ModuleCreated(TAKE, address(spy), predicted, factory.paramsHashOf(address(spy), TAKE, nodes));
-        address created = factory.create(address(spy), TAKE, nodes);
+        emit RuleModule.Initialized(TAKE, address(spy), hash, 1, INTERVAL);
+        vm.expectEmit(true, true, true, true);
+        emit RuleModuleFactory.ModuleCreated(TAKE, address(spy), predicted, hash, INTERVAL);
+        address created = factory.create(address(spy), TAKE, nodes, INTERVAL);
         assertEq(created, predicted);
-        assertEq(factory.create(address(spy), TAKE, nodes), created, "same composition, same module");
-        assertEq(RuleModule(payable(created)).paramsHash(), factory.paramsHashOf(address(spy), TAKE, nodes));
+        assertEq(factory.create(address(spy), TAKE, nodes, INTERVAL), created, "same composition, same module");
+        assertEq(RuleModule(payable(created)).paramsHash(), hash);
     }
 
     function test_factory_differentParams_differentAddress() public view {
-        address a = factory.predict(address(spy), TAKE, _one(_time(T0 + 1)));
-        address b = factory.predict(address(spy), TAKE, _one(_time(T0 + 2)));
-        address c = factory.predict(address(spy), keccak256("other"), _one(_time(T0 + 1)));
-        assertTrue(a != b && a != c && b != c);
+        address a = factory.predict(address(spy), TAKE, _one(_time(T0 + 1)), INTERVAL);
+        address b = factory.predict(address(spy), TAKE, _one(_time(T0 + 2)), INTERVAL);
+        address c = factory.predict(address(spy), keccak256("other"), _one(_time(T0 + 1)), INTERVAL);
+        address d = factory.predict(address(spy), TAKE, _one(_time(T0 + 1)), INTERVAL + 1);
+        assertTrue(a != b && a != c && b != c && d != a && d != b && d != c);
+    }
+
+    /// The params hash (and so the CREATE2 salt and the address) binds the check interval: the same rule with another interval is another
+    /// module, and the hash is exactly keccak256(abi.encode(vault, takeId, nodes, pokeInterval)).
+    function test_factory_paramsHash_bindsTheInterval() public {
+        Node[] memory nodes = _one(_time(T0 + 1));
+        bytes32 h900 = factory.paramsHashOf(address(spy), TAKE, nodes, 900);
+        bytes32 h3600 = factory.paramsHashOf(address(spy), TAKE, nodes, 3600);
+        assertTrue(h900 != h3600);
+        assertEq(h3600, keccak256(abi.encode(address(spy), TAKE, nodes, uint32(3600))));
+        RuleModule a = RuleModule(payable(factory.create(address(spy), TAKE, nodes, 900)));
+        RuleModule b = RuleModule(payable(factory.create(address(spy), TAKE, nodes, 3600)));
+        assertTrue(address(a) != address(b));
+        assertEq(a.paramsHash(), h900);
+        assertEq(b.paramsHash(), h3600);
+        assertEq(a.pokeInterval(), 900);
+        assertEq(b.pokeInterval(), 3600);
+    }
+
+    function testFuzz_factory_paramsHash_bindsTheInterval(uint32 x, uint32 y) public view {
+        vm.assume(x != y);
+        Node[] memory nodes = _one(_time(T0 + 1));
+        assertTrue(factory.paramsHashOf(address(spy), TAKE, nodes, x) != factory.paramsHashOf(address(spy), TAKE, nodes, y));
+        assertTrue(factory.predict(address(spy), TAKE, nodes, x) != factory.predict(address(spy), TAKE, nodes, y));
+    }
+
+    function test_init_rejects_intervalOutOfBounds() public {
+        Node[] memory nodes = _one(_time(T0 + 1));
+        uint32 min = uint32(RuleModule(payable(factory.implementation())).MIN_POKE_INTERVAL());
+        uint32 max = uint32(RuleModule(payable(factory.implementation())).MAX_POKE_INTERVAL());
+        assertEq(min, 300);
+        assertEq(max, 2_592_000);
+        vm.expectRevert(abi.encodeWithSelector(RuleModule.BadPokeInterval.selector, uint256(0)));
+        factory.create(address(spy), TAKE, nodes, 0);
+        vm.expectRevert(abi.encodeWithSelector(RuleModule.BadPokeInterval.selector, uint256(min - 1)));
+        factory.create(address(spy), TAKE, nodes, min - 1);
+        vm.expectRevert(abi.encodeWithSelector(RuleModule.BadPokeInterval.selector, uint256(max + 1)));
+        factory.create(address(spy), TAKE, nodes, max + 1);
+        vm.expectRevert(abi.encodeWithSelector(RuleModule.BadPokeInterval.selector, uint256(type(uint32).max)));
+        factory.create(address(spy), TAKE, nodes, type(uint32).max);
+        // both bounds are inclusive
+        assertEq(RuleModule(payable(factory.create(address(spy), TAKE, nodes, min))).pokeInterval(), min);
+        assertEq(RuleModule(payable(factory.create(address(spy), TAKE, nodes, max))).pokeInterval(), max);
+    }
+
+    function testFuzz_init_intervalBounds(uint32 interval) public {
+        Node[] memory nodes = _one(_time(T0 + 1));
+        if (interval < 300 || interval > 2_592_000) {
+            vm.expectRevert(abi.encodeWithSelector(RuleModule.BadPokeInterval.selector, uint256(interval)));
+            factory.create(address(spy), TAKE, nodes, interval);
+        } else {
+            assertEq(RuleModule(payable(factory.create(address(spy), TAKE, nodes, interval))).pokeInterval(), interval);
+        }
     }
 
     function test_clone_state() public {
@@ -163,24 +229,25 @@ contract RuleModuleTest is Test, RuleNodes {
         assertEq(m.nodeCount(), 1);
         assertEq(uint8(m.nodeAt(0).kind), uint8(Kind.TimeAfter));
         assertEq(m.FACTORY(), address(factory));
+        assertEq(m.pokeInterval(), INTERVAL);
     }
 
     function test_initialize_onlyFactory_andOnce() public {
         RuleModule m = _make(_one(_time(T0 + 1)));
         vm.expectRevert(RuleModule.NotFactory.selector);
-        m.initialize(address(spy), TAKE, _one(_time(T0 + 2)));
+        m.initialize(address(spy), TAKE, _one(_time(T0 + 2)), INTERVAL);
 
         // a module whose factory is this test: the second initialize is rejected
         RuleModule direct = new RuleModule(address(this));
-        direct.initialize(address(spy), TAKE, _one(_time(T0 + 1)));
+        direct.initialize(address(spy), TAKE, _one(_time(T0 + 1)), INTERVAL);
         vm.expectRevert(RuleModule.AlreadyInitialized.selector);
-        direct.initialize(address(spy), TAKE, _one(_time(T0 + 1)));
+        direct.initialize(address(spy), TAKE, _one(_time(T0 + 1)), INTERVAL);
 
         // nobody can initialize the implementation except its factory (which never does)
         RuleModule impl = RuleModule(payable(factory.implementation()));
         assertFalse(impl.initialized());
         vm.expectRevert(RuleModule.NotFactory.selector);
-        impl.initialize(address(spy), TAKE, _one(_time(T0 + 1)));
+        impl.initialize(address(spy), TAKE, _one(_time(T0 + 1)), INTERVAL);
     }
 
     function test_uninitialized_checkIsFalse_andPokeDoesNothing() public {
@@ -203,17 +270,17 @@ contract RuleModuleTest is Test, RuleNodes {
     function test_init_rejects_shapes() public {
         Node[] memory none = new Node[](0);
         vm.expectRevert(RuleModule.BadModule.selector);
-        factory.create(address(spy), TAKE, none);
+        factory.create(address(spy), TAKE, none, INTERVAL);
 
         Node[] memory many = new Node[](17);
         for (uint256 i = 0; i < 17; i++) many[i] = _time(T0 + 1);
         vm.expectRevert(RuleModule.BadModule.selector);
-        factory.create(address(spy), TAKE, many);
+        factory.create(address(spy), TAKE, many, INTERVAL);
 
         vm.expectRevert(RuleModule.BadModule.selector);
-        factory.create(address(0xdead), TAKE, _one(_time(T0 + 1)));
+        factory.create(address(0xdead), TAKE, _one(_time(T0 + 1)), INTERVAL);
         vm.expectRevert(RuleModule.BadModule.selector);
-        factory.create(address(spy), bytes32(0), _one(_time(T0 + 1)));
+        factory.create(address(spy), bytes32(0), _one(_time(T0 + 1)), INTERVAL);
     }
 
     function test_init_allows_sixteenNodes() public {
@@ -231,52 +298,52 @@ contract RuleModuleTest is Test, RuleNodes {
         Node memory n = _price(address(feed), Op.Lt, 5_000_000, 3600);
         n.level = 0;
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(n));
+        factory.create(address(spy), TAKE, _one(n), INTERVAL);
 
         n = _price(address(feed), Op.Lt, PriceCross.MAX_ANSWER + 1, 3600);
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(n));
+        factory.create(address(spy), TAKE, _one(n), INTERVAL);
 
         n = _price(address(feed), Op.Lt, 5_000_000, 0);
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(n));
+        factory.create(address(spy), TAKE, _one(n), INTERVAL);
 
         n = _price(address(0xdead), Op.Lt, 5_000_000, 3600);
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(n));
+        factory.create(address(spy), TAKE, _one(n), INTERVAL);
 
         n = _price(address(feed), Op.Lt, 5_000_000, 3600);
         n.feedDecimals = 6; // the feed says 8
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(n));
+        factory.create(address(spy), TAKE, _one(n), INTERVAL);
 
         n = _price(address(feed), Op.Lt, 5_000_000, 3600);
         n.maxDeviationBps = 100; // no secondary
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(n));
+        factory.create(address(spy), TAKE, _one(n), INTERVAL);
 
         n = _price(address(feed), Op.Lt, 5_000_000, 3600);
         n.secondaryDecimals = 8; // no secondary
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(n));
+        factory.create(address(spy), TAKE, _one(n), INTERVAL);
     }
 
     function test_init_rejects_secondary_fields() public {
         Node memory n = _priceWithSecondary(address(feed), address(feed2), 8, 0, Op.Lt, 5_000_000);
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(n)); // deviation 0
+        factory.create(address(spy), TAKE, _one(n), INTERVAL); // deviation 0
 
         n = _priceWithSecondary(address(feed), address(feed2), 8, 10_001, Op.Lt, 5_000_000);
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(n)); // deviation above 100%
+        factory.create(address(spy), TAKE, _one(n), INTERVAL); // deviation above 100%
 
         n = _priceWithSecondary(address(feed), address(feed2), 6, 100, Op.Lt, 5_000_000);
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(n)); // decimals mismatch
+        factory.create(address(spy), TAKE, _one(n), INTERVAL); // decimals mismatch
 
         n = _priceWithSecondary(address(feed), address(0xdead), 8, 100, Op.Lt, 5_000_000);
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(n)); // not a contract
+        factory.create(address(spy), TAKE, _one(n), INTERVAL); // not a contract
 
         n = _priceWithSecondary(address(feed), address(feed2), 8, 100, Op.Lt, 5_000_000);
         assertTrue(address(_make(_one(n))) != address(0));
@@ -284,52 +351,52 @@ contract RuleModuleTest is Test, RuleNodes {
 
     function test_init_rejects_otherPrimitives() public {
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(_hf(address(0xdead), 1e18)));
+        factory.create(address(spy), TAKE, _one(_hf(address(0xdead), 1e18)), INTERVAL);
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(_hf(address(market), 0)));
+        factory.create(address(spy), TAKE, _one(_hf(address(market), 0)), INTERVAL);
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(_time(0)));
+        factory.create(address(spy), TAKE, _one(_time(0)), INTERVAL);
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(_drawdown(0)));
+        factory.create(address(spy), TAKE, _one(_drawdown(0)), INTERVAL);
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(_drawdown(10_001)));
+        factory.create(address(spy), TAKE, _one(_drawdown(10_001)), INTERVAL);
 
         Node memory n = _time(T0 + 1);
         n.source = address(market);
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(n));
+        factory.create(address(spy), TAKE, _one(n), INTERVAL);
         n = _time(T0 + 1);
         n.maxStaleness = 5;
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(n));
+        factory.create(address(spy), TAKE, _one(n), INTERVAL);
         n = _drawdown(100);
         n.childMask = 2;
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _one(n));
+        factory.create(address(spy), TAKE, _one(n), INTERVAL);
     }
 
     function test_init_rejects_badTrees() public {
         // no children
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _two(_comb(Kind.AnyOf, 0), _time(T0)));
+        factory.create(address(spy), TAKE, _two(_comb(Kind.AnyOf, 0), _time(T0)), INTERVAL);
         // a child below or at the parent, or beyond the node count
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _two(_comb(Kind.AnyOf, 1), _time(T0)));
+        factory.create(address(spy), TAKE, _two(_comb(Kind.AnyOf, 1), _time(T0)), INTERVAL);
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _two(_comb(Kind.AnyOf, 6), _time(T0)));
+        factory.create(address(spy), TAKE, _two(_comb(Kind.AnyOf, 6), _time(T0)), INTERVAL);
         // a combinator carrying primitive fields
         Node memory c = _comb(Kind.AllOf, 2);
         c.level = 1;
         _expectBadNode(0);
-        factory.create(address(spy), TAKE, _two(c, _time(T0)));
+        factory.create(address(spy), TAKE, _two(c, _time(T0)), INTERVAL);
         // a node with two parents
         vm.expectRevert(abi.encodeWithSelector(RuleModule.BadNode.selector, 1));
-        factory.create(address(spy), TAKE, _three(_comb(Kind.AnyOf, 6), _comb(Kind.AllOf, 4), _time(T0)));
+        factory.create(address(spy), TAKE, _three(_comb(Kind.AnyOf, 6), _comb(Kind.AllOf, 4), _time(T0)), INTERVAL);
         // an orphan node (nobody lists it), and a single leaf with a stray second node
         vm.expectRevert(RuleModule.BadModule.selector);
-        factory.create(address(spy), TAKE, _two(_time(T0), _time(T0 + 1)));
+        factory.create(address(spy), TAKE, _two(_time(T0), _time(T0 + 1)), INTERVAL);
         vm.expectRevert(RuleModule.BadModule.selector);
-        factory.create(address(spy), TAKE, _three(_comb(Kind.AnyOf, 2), _time(T0), _time(T0 + 1)));
+        factory.create(address(spy), TAKE, _three(_comb(Kind.AnyOf, 2), _time(T0), _time(T0 + 1)), INTERVAL);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -343,7 +410,7 @@ contract RuleModuleTest is Test, RuleNodes {
         nodes[1].maxStaleness = 3600;
         nodes[2] = _time(1_800_000_000);
         nodes[3] = _drawdown(2000);
-        assertEq(factory.paramsHashOf(address(0xA11CE), bytes32(uint256(1)), nodes), 0x5a92078775e5b297533dd17e723f91e63cf265522297371319787a7942b89829);
+        assertEq(factory.paramsHashOf(address(0xA11CE), bytes32(uint256(1)), nodes, 3600), GOLDEN_PARAMS_HASH);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -707,7 +774,7 @@ contract RuleModuleVaultTest is VaultFixture, RuleNodes {
     }
 
     function _priceRule(bytes32 takeId, uint256 level) internal returns (RuleModule) {
-        return RuleModule(payable(factory.create(address(vault), takeId, _one(_price(address(hbarFeed), Op.Lt, level, 3600)))));
+        return RuleModule(payable(factory.create(address(vault), takeId, _one(_price(address(hbarFeed), Op.Lt, level, 3600)), INTERVAL)));
     }
 
     /// @dev An open take that holds `amount` WHBAR (minted by the scripted adapter) and a V1 exit route WHBAR -> USDC.
@@ -786,7 +853,7 @@ contract RuleModuleVaultTest is VaultFixture, RuleNodes {
         _approve();
         _openHolding(TAKE, 50e8);
         RuleModuleFactory rogue = new RuleModuleFactory();
-        address m = rogue.create(address(vault), TAKE, _one(_time(0 + 1)));
+        address m = rogue.create(address(vault), TAKE, _one(_time(0 + 1)), INTERVAL);
         bytes memory expected = abi.encodeWithSelector(TakeVault.RuleTemplateNotApproved.selector, rogue.cloneCodehash());
         vm.prank(operator);
         vm.expectRevert(expected);
@@ -794,7 +861,7 @@ contract RuleModuleVaultTest is VaultFixture, RuleNodes {
 
         // a directly deployed module of the same source (not a clone) has other code
         RuleModule direct = new RuleModule(address(this));
-        direct.initialize(address(vault), TAKE, _one(_time(1)));
+        direct.initialize(address(vault), TAKE, _one(_time(1)), INTERVAL);
         vm.prank(operator);
         vm.expectRevert(abi.encodeWithSelector(TakeVault.RuleTemplateNotApproved.selector, address(direct).codehash));
         vault.registerRule(TAKE, address(direct));
@@ -818,7 +885,7 @@ contract RuleModuleVaultTest is VaultFixture, RuleNodes {
         _openHolding(TAKE, 50e8);
         _openHolding(TAKE2, 50e8);
         RuleModule a = _priceRule(TAKE, 5_000_000);
-        RuleModule b = RuleModule(payable(factory.create(address(vault), TAKE2, _three(_comb(Kind.AnyOf, 6), _time(block.timestamp + 5), _drawdown(500)))));
+        RuleModule b = RuleModule(payable(factory.create(address(vault), TAKE2, _three(_comb(Kind.AnyOf, 6), _time(block.timestamp + 5), _drawdown(500)), 86_400)));
         vm.startPrank(operator);
         vault.registerRule(TAKE, address(a));
         vault.registerRule(TAKE2, address(b));
@@ -856,7 +923,7 @@ contract RuleModuleVaultTest is VaultFixture, RuleNodes {
         _approve();
         _openHolding(TAKE, 50e8);
         TakeVault other = new TakeVault(owner, operator);
-        RuleModule foreign = RuleModule(payable(factory.create(address(other), TAKE, _one(_time(1)))));
+        RuleModule foreign = RuleModule(payable(factory.create(address(other), TAKE, _one(_time(1)), INTERVAL)));
         vm.prank(operator);
         vault.registerRule(TAKE, address(foreign)); // codehash and take id match; it is simply bound to the other vault
         vm.expectRevert(abi.encodeWithSelector(TakeVault.TakeNotOpen.selector, TAKE));
@@ -868,7 +935,7 @@ contract RuleModuleVaultTest is VaultFixture, RuleNodes {
     function test_drawdownRule_overTheRealVault() public {
         _approve();
         _open(TAKE); // value recorded at open: 10,000 WHBAR ($1,000) + 5,000 USDC (HBAR has no feed) = $6,000
-        RuleModule m = RuleModule(payable(factory.create(address(vault), TAKE, _one(_drawdown(1000))))); // 10%
+        RuleModule m = RuleModule(payable(factory.create(address(vault), TAKE, _one(_drawdown(1000)), INTERVAL))); // 10%
         vm.prank(operator);
         vault.registerRule(TAKE, address(m));
         (bool t,) = m.check();
