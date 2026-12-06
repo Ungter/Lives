@@ -6,12 +6,24 @@ import { loadEnv } from "../config/env.js";
 import { closePool, getPool } from "../db/client.js";
 import { migrate } from "../db/migrate.js";
 import { createHcsPublisherFromEnv } from "../hcs/index.js";
+
+export const USAGE = [
+  "usage: npm run memory:consolidate -- [--dry] [--user=<id>] [--day=YYYY-MM-DD] [--help]",
+  "  Runs the nightly memory consolidation for one user now and prints the diff git-style.",
+  "  --dry          compute the diff and write nothing (no rows, memories or HCS)",
+  "  --user=<id>    user to consolidate (default: default)",
+  "  --day=<date>   day to consolidate (default: today, UTC)",
+  "  -h, --help     print this help and exit",
+  "Without LIVE_TX=1 the MEMORY_DIFF record is a dry-run HCS message (nothing is sent to Hedera).",
+].join("\n");
+
 import { createLlmClient, createOpenRouterEmbeddings } from "../llm/index.js";
 import { createLogger } from "../lib/log.js";
 import { consolidate } from "./consolidate.js";
 
 export interface CliArgs {
   dry: boolean;
+  help?: boolean;
   user: string;
   day?: string;
 }
@@ -26,7 +38,8 @@ export function parseArgs(argv: readonly string[]): CliArgs {
       if (next === undefined || next.startsWith("--")) throw new Error(`--${name} needs a value`);
       return next;
     };
-    if (arg === "--dry") args.dry = true;
+    if (arg === "--help" || arg === "-h") args.help = true;
+    else if (arg === "--dry") args.dry = true;
     else if (arg === "--user" || arg.startsWith("--user=")) args.user = value("user");
     else if (arg === "--day" || arg.startsWith("--day=")) args.day = value("day");
     else throw new Error(`unknown argument "${arg}" (usage: memory:consolidate [--dry] [--user=<id>] [--day=YYYY-MM-DD])`);
@@ -36,6 +49,10 @@ export function parseArgs(argv: readonly string[]): CliArgs {
 
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
   const args = parseArgs(argv);
+    if (args.help) {
+      process.stdout.write(`${USAGE}\n`);
+      return;
+    }
   const env = loadEnv();
   const db = getPool();
   try {

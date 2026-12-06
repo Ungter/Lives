@@ -7,6 +7,21 @@ import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { closePool, getPool } from "../db/client.js";
+
+export const USAGE = [
+  "usage: npm run leaderboard -- [--source=local|mirror] [--topic <0.0.n>]... [--network testnet|mainnet] [--json] [--verify-txs]",
+  "                              [--authors <file.json>] [--price ASSET=USD]... [--help]",
+  "  Read-only. Ranks takes from the local hcs_messages index (default) or from live HCS over the mirror node.",
+  "  --source       local (hcs_messages index, dry-run and dev) or mirror (read-only mirror node)",
+  "  --topic        HCS topic id of a take (mirror source; repeatable)",
+  "  --network      testnet or mainnet (default: NETWORK)",
+  "  --json         print JSON instead of the table",
+  "  --verify-txs   mirror: cross-check transaction ids",
+  "  --authors      JSON file mapping post id to handle",
+  "  --price        USD price of a non-stable asset, e.g. HBAR=0.09 (repeatable)",
+  "  -h, --help     print this help and exit",
+].join("\n");
+
 import { loadEnv } from "../config/env.js";
 import { mirrorClientFor } from "../lib/mirror.js";
 import { NetworkSchema } from "../shared/schemas.js";
@@ -23,9 +38,14 @@ export async function main(argv: string[]): Promise<void> {
       json: { type: "boolean", default: false },
       "verify-txs": { type: "boolean", default: false },
       authors: { type: "string" },
-      price: { type: "string", multiple: true },
-    },
-  });
+price: { type: "string", multiple: true },
+        help: { type: "boolean", short: "h", default: false },
+      },
+    });
+    if (values.help) {
+      console.log(USAGE);
+      return;
+    }
   const source = values.source;
   if (source !== "local" && source !== "mirror") throw new Error(`--source must be local or mirror, got ${source}`);
   const env = loadEnv();
