@@ -9,14 +9,17 @@ import { chainIdFor } from "../config/networks.js";
 import { buildEnvelope } from "../hcs/envelope.js";
 import { hashBytes, hashJson } from "../lib/hash.js";
 import { createLogger, type Logger } from "../lib/log.js";
-import { encodeCreateModule, encodeRegisterRule } from "../rules/encode.js";
+import { encodeArm, encodeCreateModule, encodeRegisterRule } from "../rules/encode.js";
 import { moduleCodehash, moduleInitCodeHash, moduleRuntimeCode, readRuleArtifacts } from "../rules/artifacts.js";
+import { DEFAULT_CHECK_INTERVAL_SEC, FALLBACK_GAS_PRICE_TINYBAR, estimateCheckCost, horizonSecFor } from "../rules/cost.js";
 import { predictModuleAddress } from "../rules/encode.js";
+import { systemClock } from "../lib/clock.js";
+import { weibarToTinybar } from "../lib/rpc.js";
 import { DELEVERAGE_TEMPLATE_ID, RULE_TEMPLATE_ID } from "../rules/service.js";
 import type { PrimitiveSpec, RuleNode, RuleTree } from "../rules/spec.js";
 import type { Placement } from "../rules/compile.js";
 import type { RuleStore } from "../rules/store.js";
-import type { HcsPublisher, PolicyEngine } from "../shared/ports.js";
+import type { Clock, HcsPublisher, PolicyEngine } from "../shared/ports.js";
 import type { Network, TxRequest } from "../shared/schemas.js";
 import { FREE_FORM_CONTRACT, type RenderedGate } from "./templates.js";
 import { templateSkillId, type FactoryStore } from "./store.js";
@@ -45,6 +48,13 @@ export interface ShipDeps {
   sourcifyUrl?: string;
   fetchImpl?: typeof fetch;
   logger?: Logger;
+  /** eth_gasPrice (weibar): sizes the reserve's up-front gas hold. Without it: the testnet measurement (181 tinybar/gas). */
+  gasPrice?: () => Promise<bigint>;
+  /** RULE_RESERVE_MAX_HBAR: cap on the reserve sent to the module. */
+  reserveMaxHbar?: number;
+  /** Rule modules the policy engine's decoder answers for (runtime `ruleModules`): the module being funded and armed is added. */
+  knownModules?: Set<string>;
+  clock?: Clock;
 }
 
 export interface ShipContext {
@@ -110,6 +120,71 @@ async function policyGate(deps: ShipDeps, takeId: string, action: string, tx: Tx
   return `policy ${decision.outcome}: ${decision.reasons.map((r) => `${r.rule}: ${r.message}`).join("; ")}`;
 }
 
+/** The reserve (POKE_GAS_LIMIT x gas price up front + 2.6 HBAR per check over the horizon, capped) and the two module calls. */
+async function fundAndArm(ctx: ShipContext, deps: ShipDeps, result: ShipResult, module: Address, interval: number, dryRun: boolean, registered: boolean): Promise<void> {
+  const { spec } = ctx;
+  let gasPriceTinybar = FALLBACK_GAS_PRICE_TINYBAR;
+  let gasPriceSource: "rpc" | "fallback" = "fallback";
+  if (deps.gasPrice) {
+    try {
+      gasPriceTinybar = weibarToTinybar(await deps.gasPrice(), { exact: false });
+      gasPriceSource = "rpc";
+    } catch {
+      result.notes.push("eth_gasPrice unavailable: the reserve uses the testnet gas price (181 tinybar)");
+    }
+  }
+  const deadlines = ctx.rule.onchain.flatMap((p) => (p.kind === "timeAfter" ? [p.unix] : []));
+  const nowSec = Math.floor((deps.clock ?? systemClock).now() / 1000);
+  const horizonSec = horizonSecFor({ nowSec, ...(deadlines.length > 0 ? { deadlineUnix: Math.min(...deadlines) } : {}), ...(spec.horizonDays !== undefined ? { horizonDays: spec.horizonDays } : {}) });
+  const cost = estimateCheckCost({ gasPriceWeibar: gasPriceTinybar * 10_000_000_000n, intervalSec: interval, horizonSec, ...(deps.reserveMaxHbar !== undefined ? { maxReserveHbar: deps.reserveMaxHbar } : {}) });
+  const fundTx: TxRequest = { target: module, calldata: "0x", value: cost.reserveTinybar.toString() };
+  const armTx: TxRequest = { target: module, calldata: encodeArm(), value: "0" };
+  const fund: NonNullable<ShipResult["fundReserve"]> = {
+    tx: fundTx,
+    dryRun,
+    reserveHbar: cost.reserveHbar,
+    checksToFund: cost.checksToFund,
+    checks: cost.checks,
+    upfrontHbar: cost.upfrontHbar,
+    hbarPerCheck: cost.hbarPerCheck,
+    perDay: cost.perDay,
+    capped: cost.capped,
+    gasPriceSource,
+  };
+  const arm: NonNullable<ShipResult["arm"]> = { tx: armTx, dryRun };
+  result.fundReserve = fund;
+  result.arm = arm;
+  // the policy engine's rule-module decoder answers only for the modules it was told about
+  deps.knownModules?.add(module.toLowerCase());
+  const fundBlocked = await policyGate(deps, spec.takeId, "fundRuleReserve", fundTx);
+  if (fundBlocked) {
+    fund.error = fundBlocked;
+    arm.error = "not armed: the reserve is not funded";
+    result.notes.push(`fundReserve: ${fundBlocked}`);
+    return;
+  }
+  const armBlocked = await policyGate(deps, spec.takeId, "armSchedule", armTx);
+  if (armBlocked) arm.error = armBlocked;
+  if (dryRun) {
+    result.notes.push(`fundReserve built, not sent (${cost.reserveHbar} HBAR: ${cost.upfrontHbar} up front + ${cost.checksToFund} checks x ${cost.hbarPerCheck}${cost.capped ? `, capped; the horizon needs ${cost.checks}` : ""}); arm() built, not sent`);
+    return;
+  }
+  if (!registered) {
+    fund.error = "not sent: the module is not registered on the vault";
+    arm.error = fund.error;
+    return;
+  }
+  const sentFund = await deps.deployer.call(fundTx, { dryRun });
+  Object.assign(fund, { ...(sentFund.txId ? { txId: sentFund.txId } : {}), ...(sentFund.success !== undefined ? { success: sentFund.success } : {}), ...(sentFund.error ? { error: sentFund.error } : {}) });
+  if (sentFund.success !== true) {
+    arm.error ??= "not armed: the reserve transfer did not succeed (the schedule keeper arms the module once it is funded)";
+    return;
+  }
+  if (armBlocked) return;
+  const sentArm = await deps.deployer.call(armTx, { dryRun, gas: 1_500_000 });
+  Object.assign(arm, { ...(sentArm.txId ? { txId: sentArm.txId } : {}), ...(sentArm.success !== undefined ? { success: sentArm.success } : {}), ...(sentArm.error ? { error: sentArm.error } : {}) });
+}
+
 export async function ship(ctx: ShipContext, deps: ShipDeps): Promise<ShipResult> {
   const log = deps.logger ?? createLogger("factory");
   const notes: string[] = [];
@@ -119,6 +194,8 @@ export async function ship(ctx: ShipContext, deps: ShipDeps): Promise<ShipResult
   const takeHex = spec.takeId as Hex;
   const vault = spec.vault ? getAddress(spec.vault) : undefined;
   const freeForm = spec.path === "free_form";
+  const interval = spec.checkIntervalSec ?? DEFAULT_CHECK_INTERVAL_SEC;
+  if (!freeForm) result.checkIntervalSec = interval;
   if (dryRun) notes.push(ctx.dryRun ? "dry run: nothing is sent, published or stored" : "LIVE_TX is not set: nothing is sent, published or stored");
 
   // 1. what is deployed, where, and its code hashes
@@ -139,9 +216,9 @@ export async function ship(ctx: ShipContext, deps: ShipDeps): Promise<ShipResult
     } else {
       const artifacts = readRuleArtifacts(deps.repoRoot, spec.variant === "deleverage" ? "deleverage" : "exit", join(ctx.project, "out"));
       codehash = moduleCodehash(artifacts, factory);
-      predicted = predictModuleAddress({ factory, initCodeHash: moduleInitCodeHash(artifacts, factory), vault, takeId: takeHex, nodes: ctx.rule.nodes });
+      predicted = predictModuleAddress({ factory, initCodeHash: moduleInitCodeHash(artifacts, factory), vault, takeId: takeHex, nodes: ctx.rule.nodes, pokeInterval: interval });
       runtime = moduleRuntimeCode(artifacts, factory);
-      create = { target: factory, calldata: encodeCreateModule(vault, takeHex, ctx.rule.nodes), value: "0" };
+      create = { target: factory, calldata: encodeCreateModule(vault, takeHex, ctx.rule.nodes, interval), value: "0" };
     }
   } else {
     contractName = FREE_FORM_CONTRACT;
@@ -217,6 +294,10 @@ export async function ship(ctx: ShipContext, deps: ShipDeps): Promise<ShipResult
   } else if (vault) {
     notes.push("registerRule is built once the module address is known (after deployment)");
   }
+
+  // 4b. scheduled checks: fund the module's HBAR reserve from the deployer wallet, then arm() its first wake-up. Composition modules only
+  //     (the free-form contract has no self-schedule). Built in a dry run; sent only once the module is registered on a live run.
+  if (!freeForm && result.module && vault) await fundAndArm(ctx, deps, result, result.module, interval, dryRun, registered);
 
   // 5. RULE_DEPLOYED: code, test, halmos and audit hashes
   const hashes: Record<string, `sha256:${string}`> = {};

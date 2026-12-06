@@ -48,6 +48,13 @@ export interface FactoryJobSpec {
   ruleFactory?: Address;
   /** The take's user (skills row owner is global, kept for the report). */
   userId?: string;
+  /**
+   * Seconds between the module's scheduled self-checks (its `pokeInterval`, part of the module's identity). Default: the factory's
+   * `checkIntervalFor(takeId)` (the take's intake choice, else the profile's), else 3600.
+   */
+  checkIntervalSec?: number;
+  /** The thesis horizon (days): sizes the module's HBAR reserve (a timeAfter deadline wins). */
+  horizonDays?: number;
 }
 
 export interface ReportRef {
@@ -181,6 +188,8 @@ export interface ForkSimulationInput {
   tree: RuleTree;
   nodes: RuleNode[];
   variant: GateVariant;
+  /** The module's check interval (seconds): the composition module is created with it. */
+  checkIntervalSec: number;
   /** Free-form: the contract to deploy instead of the factory's module. */
   freeForm?: { artifact: string; contract: string };
 }
@@ -252,6 +261,12 @@ export interface ShipResult {
   deploy?: DeployResult;
   verification?: VerificationRequest;
   registerRule?: { tx: TxRequest; txId?: string; success?: boolean; dryRun: boolean; error?: string };
+  /** The module's check interval (seconds). */
+  checkIntervalSec?: number;
+  /** The HBAR reserve the deployer sends the module for its scheduled checks (planned in a dry run). */
+  fundReserve?: { tx: TxRequest; txId?: string; success?: boolean; dryRun: boolean; error?: string; reserveHbar: number; checksToFund: number; checks: number; upfrontHbar: number; hbarPerCheck: number; perDay: number; capped: boolean; gasPriceSource: "rpc" | "fallback" };
+  /** `arm()`: the module books its first scheduled check. */
+  arm?: { tx: TxRequest; txId?: string; success?: boolean; dryRun: boolean; error?: string };
   hcs?: { type: "RULE_DEPLOYED"; topicId?: string; seq?: number; dryRun?: boolean; error?: string };
   skillId?: string;
   /** The RULE_DEPLOYED envelope as built (published only on a live run). */

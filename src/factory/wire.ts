@@ -57,6 +57,8 @@ export function factoryDepsFromEnv(env: Env, wiring: FactoryWiring = {}): Factor
     ...(network === "testnet" && env.BONZO_LENDING_POOL_TESTNET ? { compile: { bonzoPool: env.BONZO_LENDING_POOL_TESTNET } } : {}),
     // a live ship sends the Sourcify verification request (the pipeline passes it on only when the job is not a dry run)
     ...(live ? { fetchImpl: fetch } : {}),
+    // scheduled checks: the module's HBAR reserve is capped like the installer's
+    reserveMaxHbar: env.RULE_RESERVE_MAX_HBAR,
     ...(wiring.overrides ?? {}),
   };
 }

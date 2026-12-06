@@ -1,6 +1,6 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { getAddress } from "viem";
+import { getAddress, toFunctionSelector } from "viem";
 import { afterAll, describe, expect, it } from "vitest";
 import { createManualClock } from "../lib/clock.js";
 import { createMockHcsPublisher } from "../hcs/mock.js";
@@ -253,6 +253,11 @@ describe.skipIf(!COMPILED_OUT)("ship (needs contracts/out: npm run contracts:bui
     expect(Object.keys(ship.verification!.body.files)).toContain("metadata.json");
     expect(ship.registerRule).toMatchObject({ dryRun: true });
     expect(ship.registerRule!.tx.target).toBe(VAULT);
+    // scheduled checks: the reserve transfer and arm() are built, not sent
+    expect(ship.fundReserve).toMatchObject({ dryRun: true, tx: { target: ship.module, calldata: "0x" } });
+    expect(BigInt(ship.fundReserve!.tx.value)).toBeGreaterThanOrEqual(800_000_000n);
+    expect(ship.arm).toMatchObject({ dryRun: true, tx: { target: ship.module } });
+    expect(r.calls).toEqual([]);
     const env = ship.envelope as { type: string; hashes: Record<string, string>; body: Record<string, unknown> };
     expect(env.type).toBe("RULE_DEPLOYED");
     expect(Object.keys(env.hashes).sort()).toEqual(["codeHash", "halmosReportHash", "slitherReportHash", "testReportHash"]);
@@ -269,7 +274,14 @@ describe.skipIf(!COMPILED_OUT)("ship (needs contracts/out: npm run contracts:bui
     expect(result.outcome).toBe("shipped");
     expect(r.deployed).toHaveLength(1);
     expect(r.deployed[0]).toMatchObject({ kind: "factoryCreate", dryRun: false });
-    expect(r.calls).toHaveLength(1); // registerRule
+    // registerRule, then the module's HBAR reserve (a plain transfer) and arm(): its first scheduled check
+    expect(r.calls).toHaveLength(3);
+    expect(r.calls[0]).toMatch(new RegExp(`^${VAULT}:`, "i"));
+    expect(r.calls[1]).toBe(`${result.ship!.module}:0x:live`);
+    expect(r.calls[2]).toBe(`${result.ship!.module}:${toFunctionSelector("arm()")}:live`);
+    expect(result.ship!.checkIntervalSec).toBe(3600);
+    expect(result.ship!.fundReserve).toMatchObject({ success: true, gasPriceSource: "fallback", hbarPerCheck: 2.6 });
+    expect(result.ship!.arm).toMatchObject({ success: true });
     const [published] = r.hcs.ofType("RULE_DEPLOYED");
     expect(published).toBeDefined();
     expect(Object.keys(published!.hashes ?? {}).sort()).toEqual(["codeHash", "halmosReportHash", "slitherReportHash", "testReportHash"]);

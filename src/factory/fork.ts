@@ -122,10 +122,12 @@ export function createLocalForkSimulator(options: LocalSimulatorOptions = {}): F
         } else {
           const factoryFile = input.variant === "deleverage" ? "DeleverageRuleModuleFactory" : "RuleModuleFactory";
           const factory = await deploy(rpc, artifact(project, `${factoryFile}.sol`, factoryFile), []);
-          const args = [spy, TAKE, nodes.map(nodeArg)] as const;
+          const args = [spy, TAKE, nodes.map(nodeArg), input.checkIntervalSec] as const;
           module = getAddress((await call(rpc, factory, ruleModuleFactoryAbi, "predict", args)) as string);
           await send(rpc, factory, ruleModuleFactoryAbi, "create", args);
-          steps.push(`created the module through ${factoryFile} at ${module}`);
+          const interval = Number(await call(rpc, module, ruleModuleAbi, "pokeInterval"));
+          if (interval !== input.checkIntervalSec) throw new Error(`simulation: the module checks every ${interval}s, the take asked for ${input.checkIntervalSec}s`);
+          steps.push(`created the module through ${factoryFile} at ${module} (a check every ${interval}s)`);
         }
 
         const check = async (): Promise<{ triggered: boolean; reason: number }> => {

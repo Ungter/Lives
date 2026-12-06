@@ -44,6 +44,7 @@ import type {
   StepRecord,
   ToolRunner,
 } from "./types.js";
+import { DEFAULT_CHECK_INTERVAL_SEC } from "../rules/cost.js";
 
 export interface FactoryDeps {
   repoRoot: string;
@@ -71,6 +72,12 @@ export interface FactoryDeps {
   logger?: Logger;
   /** Per-tool timeouts. */
   timeouts?: { build?: number; tests?: number; halmos?: number; slither?: number };
+  /** A take's check interval when the job spec names none: the take's intake choice, else the profile's (src/factory/cli.ts). Default 3600. */
+  checkIntervalFor?(takeId: string): Promise<number>;
+  /** Scheduled checks: eth_gasPrice for the reserve, RULE_RESERVE_MAX_HBAR, the runtime's rule-module set for the policy decoder. */
+  gasPrice?: ShipDeps["gasPrice"];
+  reserveMaxHbar?: number;
+  knownModules?: Set<string>;
 }
 
 export interface Factory {
@@ -132,6 +139,13 @@ export function createFactory(deps: FactoryDeps): Factory {
     try {
       // ---- compose ----
       let t0 = Date.now();
+      let checkIntervalSec = spec.checkIntervalSec ?? DEFAULT_CHECK_INTERVAL_SEC;
+      if (spec.checkIntervalSec === undefined && deps.checkIntervalFor) {
+        checkIntervalSec = await deps.checkIntervalFor(spec.takeId).catch((err: unknown) => {
+          logger.warn("check interval unreadable: using the default", { takeId: spec.takeId, error: String(err) });
+          return DEFAULT_CHECK_INTERVAL_SEC;
+        });
+      }
       const compiled = compileKillConditions(spec.conditions, { network: deps.network, ...deps.compile });
       if (compiled.onchain.length === 0 && !freeForm) {
         record("compose", "passed", 0, t0, { detail: "no kill condition can be enforced on-chain: the watcher keeps all of them" });
@@ -150,7 +164,7 @@ export function createFactory(deps: FactoryDeps): Factory {
         result.rule = { tree, nodes, offchain: compiled.offchain };
       }
       try {
-        gate = renderGate({ ...(tree ? { tree } : {}), mode: freeForm ? "freeForm" : "composition", variant });
+        gate = renderGate({ ...(tree ? { tree } : {}), mode: freeForm ? "freeForm" : "composition", variant, checkIntervalSec });
       } catch (err) {
         if (!(err instanceof TemplateError)) throw err;
         record("compose", "failed", 0, t0, { detail: err.message });
@@ -254,7 +268,7 @@ export function createFactory(deps: FactoryDeps): Factory {
           skipped.fork = "no on-chain rule to simulate";
           record("fork", "skipped", result.iterations, t0, { detail: skipped.fork });
         } else {
-          const sim = await deps.fork.simulate({ project, tree, nodes, variant, ...(freeForm ? { freeForm: { artifact: join(project, "out", `${FREE_FORM_CONTRACT}.sol`, `${FREE_FORM_CONTRACT}.json`), contract: FREE_FORM_CONTRACT } } : {}) });
+          const sim = await deps.fork.simulate({ project, tree, nodes, variant, checkIntervalSec, ...(freeForm ? { freeForm: { artifact: join(project, "out", `${FREE_FORM_CONTRACT}.sol`, `${FREE_FORM_CONTRACT}.json`), contract: FREE_FORM_CONTRACT } } : {}) });
           const report = writeReport("fork", sim, "json");
           result.reports.fork = report;
           if (!sim.passed) {
@@ -267,7 +281,7 @@ export function createFactory(deps: FactoryDeps): Factory {
 
       // ---- ship ----
       t0 = Date.now();
-      const shipSpec = { ...spec, path, variant };
+      const shipSpec = { ...spec, path, variant, checkIntervalSec };
       const shipped = await ship(
         {
           jobId,
@@ -292,6 +306,10 @@ export function createFactory(deps: FactoryDeps): Factory {
           ...(deps.approvals ? { approvals: deps.approvals } : {}),
           ...(deps.sourcifyUrl ? { sourcifyUrl: deps.sourcifyUrl } : {}),
           ...(deps.fetchImpl && !dryRun ? { fetchImpl: deps.fetchImpl } : {}),
+          ...(deps.gasPrice ? { gasPrice: deps.gasPrice } : {}),
+          ...(deps.reserveMaxHbar !== undefined ? { reserveMaxHbar: deps.reserveMaxHbar } : {}),
+          ...(deps.knownModules ? { knownModules: deps.knownModules } : {}),
+          clock,
           logger,
         },
       );

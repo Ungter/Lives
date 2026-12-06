@@ -1,5 +1,7 @@
 // Contract factory CLI (S3).
-//   npm run factory -- --take <takeId> [--audit] [--dry] [--variant deleverage]     build the rule module of a stored take (needs the database)
+//   npm run factory -- --take <takeId> [--audit] [--dry] [--variant deleverage] [--interval <s>]   build the rule module of a stored take (needs
+//                                                                                    the database; check interval: --interval, else the take's
+//                                                                                    intake choice, else the profile's, else 3600 s)
 //   npm run factory -- --kill '<json array of kill conditions>' [--take-id 0x..]     the same for conditions given inline (no database)
 //   npm run factory -- --free-form '<what the module has to do>' [--kill '<json>']   the free-form path: the Claude Agent SDK writes the module
 //   npm run factory -- strength [--only <Variant>[,<Variant>]] [--list] [--kill '<json>']   template strength check (broken modules must fail)
@@ -8,7 +10,7 @@
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { makeTakeId } from "../shared/ids.js";
-import { KillConditionSchema, type KillCondition, type Network } from "../shared/schemas.js";
+import { CHECK_INTERVAL_MAX_SEC, CHECK_INTERVAL_MIN_SEC, KillConditionSchema, type KillCondition, type Network } from "../shared/schemas.js";
 import { hashJson } from "../lib/hash.js";
 import type { Env } from "../config/env.js";
 import { compileKillConditions } from "../rules/compile.js";
@@ -22,8 +24,8 @@ import type { FactoryJobResult, FactoryJobSpec, GateVariant, ToolRunner } from "
 import { addressesFromEnv } from "./wire.js";
 
 export const USAGE_TEXT = `usage:
-  factory --take <takeId> [--audit] [--dry] [--variant exit|deleverage]
-  factory --kill '<json array>' [--take-id 0x..] [--audit] [--dry]
+  factory --take <takeId> [--audit] [--dry] [--variant exit|deleverage] [--interval <seconds>]
+  factory --kill '<json array>' [--take-id 0x..] [--audit] [--dry] [--interval <seconds>]
   factory --free-form '<spec>' [--kill '<json array>'] [--take-id 0x..] [--audit] [--dry]
   factory strength [--only <Variant>[,<Variant>]] [--list] [--kill '<json array>']
 `;
@@ -34,8 +36,8 @@ export interface FactoryCliContext {
   print(value: unknown): void;
   /** The pipeline; lazy so `strength` and usage errors need no wiring. `--take` needs the database-backed one. */
   factory(options: { needsDatabase: boolean }): Promise<Factory>;
-  /** Conditions of a stored take, with their row ids. */
-  loadTake(takeId: string): Promise<{ conditions: KillCondition[]; ids: string[] }>;
+  /** Conditions of a stored take, with their row ids, and (when the take record is readable) its check interval and thesis horizon. */
+  loadTake(takeId: string): Promise<{ conditions: KillCondition[]; ids: string[]; checkIntervalSec?: number; horizonDays?: number }>;
   tools?: ToolRunner;
 }
 
@@ -63,6 +65,11 @@ export function summarize(result: FactoryJobResult): Record<string, unknown> {
             codehash: result.ship.codehash,
             codeHash: result.ship.codeHash,
             registerRule: result.ship.registerRule ? { target: result.ship.registerRule.tx.target, dryRun: result.ship.registerRule.dryRun, ...(result.ship.registerRule.error ? { error: result.ship.registerRule.error } : {}) } : undefined,
+            checkIntervalSec: result.ship.checkIntervalSec,
+            fundReserve: result.ship.fundReserve
+              ? { hbar: result.ship.fundReserve.reserveHbar, checks: `${result.ship.fundReserve.checksToFund}/${result.ship.fundReserve.checks}`, perDay: result.ship.fundReserve.perDay, dryRun: result.ship.fundReserve.dryRun, ...(result.ship.fundReserve.txId ? { txId: result.ship.fundReserve.txId } : {}), ...(result.ship.fundReserve.error ? { error: result.ship.fundReserve.error } : {}) }
+              : undefined,
+            arm: result.ship.arm ? { dryRun: result.ship.arm.dryRun, ...(result.ship.arm.txId ? { txId: result.ship.arm.txId } : {}), ...(result.ship.arm.error ? { error: result.ship.arm.error } : {}) } : undefined,
             verification: result.ship.verification ? { url: result.ship.verification.url, submitted: result.ship.verification.submitted, files: Object.keys(result.ship.verification.body.files).length } : undefined,
             rows: result.ship.rows,
             skillId: result.ship.skillId,
@@ -114,11 +121,19 @@ export async function runFactoryCommand(args: ParsedArgs, ctx: FactoryCliContext
   let takeId: string;
   let conditions: KillCondition[] = [];
   let conditionIds: string[] | undefined;
+  const intervalFlag = text(flags.interval);
+  let checkIntervalSec = intervalFlag !== undefined ? Number(intervalFlag) : undefined;
+  if (checkIntervalSec !== undefined && (!Number.isInteger(checkIntervalSec) || checkIntervalSec < CHECK_INTERVAL_MIN_SEC || checkIntervalSec > CHECK_INTERVAL_MAX_SEC)) {
+    throw new Error(`--interval must be whole seconds within ${CHECK_INTERVAL_MIN_SEC}..${CHECK_INTERVAL_MAX_SEC}`);
+  }
+  let horizonDays: number | undefined;
   if (takeFlag && !killFlag) {
     const loaded = await ctx.loadTake(takeFlag);
     takeId = takeFlag;
     conditions = loaded.conditions;
     conditionIds = loaded.ids;
+    checkIntervalSec ??= loaded.checkIntervalSec;
+    horizonDays = loaded.horizonDays;
   } else {
     conditions = killFlag ? parseConditions(killFlag) : [];
     takeId = takeFlag ?? text(flags["take-id"]) ?? makeTakeId(hashJson({ kill: conditions, freeForm: freeForm ?? null }));
@@ -128,6 +143,8 @@ export async function runFactoryCommand(args: ParsedArgs, ctx: FactoryCliContext
     takeId,
     conditions,
     ...(conditionIds ? { conditionIds } : {}),
+    ...(checkIntervalSec !== undefined ? { checkIntervalSec } : {}),
+    ...(horizonDays !== undefined ? { horizonDays } : {}),
     path: freeForm ? "free_form" : "composition",
     ...(freeForm ? { freeForm } : {}),
     variant,
@@ -162,6 +179,11 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   const close = async (): Promise<void> => {
     if (opened) await (await opened).close();
   };
+  const { createPgTakeRepo } = await import("../api/repo.pg.js");
+  const { getProfile } = await import("../memory/index.js");
+  const { checkIntervalResolver } = await import("../rules/interval.js");
+  let repo: ReturnType<typeof createPgTakeRepo> | undefined;
+  const repoOf = (rt: Awaited<ReturnType<typeof runtime>>): ReturnType<typeof createPgTakeRepo> => (repo ??= createPgTakeRepo(rt.db));
   const print = (v: unknown): void => void process.stdout.write(`${typeof v === "string" ? v : JSON.stringify(v, (_k, x: unknown) => (typeof x === "bigint" ? x.toString() : x), 2)}\n`);
   const ctx: FactoryCliContext = {
     env,
@@ -181,6 +203,13 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
         hcs: rt.hcs,
         policy: rt.policy,
         ...(vault ? { approvals: { ruleTemplateApproved: (codehash) => vault.ruleTemplateApproved(codehash) } } : {}),
+          overrides: {
+          // scheduled checks: today's gas price sizes the module's reserve; the policy decoder learns the module it funds and arms
+          gasPrice: () => rt.rpc.getGasPrice(),
+          ...(rt.ruleModules ? { knownModules: rt.ruleModules } : {}),
+          // a take with no interval in the job spec: its intake choice, else its owner's profile, else 3600 s
+          checkIntervalFor: checkIntervalResolver({ loadTake: (id) => repoOf(rt).getTake(id), profileFor: (userId) => (userId === rt.userId ? rt.getProfile() : getProfile(rt.db, userId)) }),
+        },
       });
     },
     async loadTake(takeId) {
@@ -188,7 +217,14 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
       const rt = await runtime();
       const rows = (await createPgRuleStore(rt.db).conditions(takeId)).filter((c) => c.status === "active");
       if (rows.length === 0) throw new Error(`take ${takeId} has no active kill conditions in the database`);
-      return { conditions: rows.map((r) => r.condition), ids: rows.map((r) => r.id) };
+      const take = await repoOf(rt).getTake(takeId).catch(() => undefined);
+      const checkIntervalSec = take ? await checkIntervalResolver({ loadTake: async () => take, profileFor: (userId) => (userId === rt.userId ? rt.getProfile() : getProfile(rt.db, userId)) })(takeId) : undefined;
+      return {
+        conditions: rows.map((r) => r.condition),
+        ids: rows.map((r) => r.id),
+        ...(checkIntervalSec !== undefined ? { checkIntervalSec } : {}),
+        ...(take?.thesis?.horizonDays !== undefined ? { horizonDays: take.thesis.horizonDays } : {}),
+      };
     },
   };
   try {

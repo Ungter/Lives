@@ -19,6 +19,8 @@
 import { z } from "zod";
 import { hashJson } from "../lib/hash.js";
 import { MAX_ANSWER, MAX_RULE_NODES, type PrimitiveSpec, type RuleTree } from "../rules/spec.js";
+import { DEFAULT_CHECK_INTERVAL_SEC } from "../rules/cost.js";
+import { CHECK_INTERVAL_MAX_SEC, CHECK_INTERVAL_MIN_SEC } from "../shared/schemas.js";
 
 export class TemplateError extends Error {
   constructor(message: string) {
@@ -561,7 +563,7 @@ const HEADER = (specHash: string, what: string): string[] => [
   ``,
 ];
 
-function renderProps(leaves: readonly GateLeaf[], mode: GateMode, variant: GateVariant, specHash: string): string {
+function renderProps(leaves: readonly GateLeaf[], mode: GateMode, variant: GateVariant, specHash: string, checkIntervalSec: number): string {
   const { lines: nodes, count } = nodeLines(leaves);
   const timeLeaves = leaves.flatMap((l, i) => (l.kind === "timeAfter" ? [i] : []));
   const priceIdx = leaves.flatMap((l, i) => (l.kind === "priceCross" ? [i] : []));
@@ -577,6 +579,8 @@ function renderProps(leaves: readonly GateLeaf[], mode: GateMode, variant: GateV
     ``,
     `abstract contract PerTakeProps is PerTakeBase {`,
     `    bool internal constant DELEVERAGE_VARIANT = ${variant === "deleverage"};`,
+    `    /// @dev The take's check interval (seconds between the module's scheduled self-checks): part of the module's identity.`,
+    `    uint32 internal constant CHECK_INTERVAL = ${checkIntervalSec};`,
     ...constants(leaves).map((c) => `    ${c}`),
     ``,
   ];
@@ -597,7 +601,7 @@ function renderProps(leaves: readonly GateLeaf[], mode: GateMode, variant: GateV
     `    function _build(address[] memory src, address[] memory sec) internal returns (IRuleModule) {`,
   );
   if (mode === "composition") {
-    lines.push(`        Node[] memory nodes = new Node[](${count});`, ...nodes.map((l) => `        ${l}`), `        RuleModule m = _newModule();`, `        m.initialize(address(spy), TAKE, nodes);`, `        return IRuleModule(address(m));`);
+    lines.push(`        Node[] memory nodes = new Node[](${count});`, ...nodes.map((l) => `        ${l}`), `        RuleModule m = _newModule();`, `        m.initialize(address(spy), TAKE, nodes, CHECK_INTERVAL);`, `        return IRuleModule(address(m));`);
   } else {
     lines.push(`        sec;`, `        address[] memory feeds = new address[](${priceIdx.length});`, ...priceIdx.map((p, k) => `        feeds[${k}] = src[${p}];`), `        return IRuleModule(address(new ${FREE_FORM_CONTRACT}(address(spy), TAKE, feeds, ${healthIdx >= 0 ? `src[${healthIdx}]` : "address(0)"})));`);
   }
@@ -737,6 +741,15 @@ function renderFoundry(leaves: readonly GateLeaf[], mode: GateMode, variant: Gat
   });
   test("test_module_poke_idle", "", `_p_module_poke_idleMakesNoVaultCall(START);`);
   leaves.forEach((_leaf, i) => test(`test_module_poke_L${i}_callsOnlyExit`, "", `_p_module_poke_L${i}_callsOnlyExit();`));
+  if (mode === "composition") {
+    test(
+      "test_module_checkInterval_isTheTakes",
+      "",
+      `(address[] memory src, address[] memory sec) = _neutral(START);`,
+      `RuleModule m = RuleModule(payable(address(_build(src, sec))));`,
+      `assertEq_(m.pokeInterval() == CHECK_INTERVAL, true);`,
+    );
+  }
 
   const source = [
     ...HEADER(specHash, "Foundry unit and fuzz tests"),
@@ -764,6 +777,8 @@ export interface RenderInput {
   tree?: RuleTree;
   mode?: GateMode;
   variant?: GateVariant;
+  /** The take's check interval (the module's `pokeInterval`, CHECK_INTERVAL_MIN_SEC..CHECK_INTERVAL_MAX_SEC). Default 3600. */
+  checkIntervalSec?: number;
 }
 
 const bigintToString = (_k: string, v: unknown): unknown => (typeof v === "bigint" ? v.toString() : v);
@@ -775,9 +790,13 @@ export function renderGate(input: RenderInput): RenderedGate {
   if (!input.tree && mode === "composition") throw new TemplateError("a composition needs a rule tree");
   const leaves = input.tree ? gateLeaves(input.tree) : [];
   if (variant === "deleverage" && !leaves.some((l) => l.kind === "healthFactorBelow")) throw new TemplateError("a deleverage module needs a healthFactorBelow condition");
-  const specHash = hashJson(JSON.parse(JSON.stringify({ leaves, mode, variant }, bigintToString)));
+  const checkIntervalSec = input.checkIntervalSec ?? DEFAULT_CHECK_INTERVAL_SEC;
+  if (!Number.isInteger(checkIntervalSec) || checkIntervalSec < CHECK_INTERVAL_MIN_SEC || checkIntervalSec > CHECK_INTERVAL_MAX_SEC) {
+    throw new TemplateError(`check interval ${checkIntervalSec}s outside ${CHECK_INTERVAL_MIN_SEC}..${CHECK_INTERVAL_MAX_SEC} s`);
+  }
+  const specHash = hashJson(JSON.parse(JSON.stringify({ leaves, mode, variant, ...(mode === "composition" ? { checkIntervalSec } : {}) }, bigintToString)));
   const properties = propertiesFor(leaves);
-  const props = renderProps(leaves, mode, variant, specHash);
+  const props = renderProps(leaves, mode, variant, specHash, checkIntervalSec);
   const halmos = renderHalmos(leaves, properties, mode, variant, specHash);
   const { source: foundry, tests } = renderFoundry(leaves, mode, variant, specHash);
   return { mode, variant, leaves, properties, specHash, props, halmos, foundry, tests };

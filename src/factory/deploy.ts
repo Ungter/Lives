@@ -9,7 +9,7 @@ import type { Env } from "../config/env.js";
 import { requireOperator } from "../config/env.js";
 import { resolveNetwork } from "../config/networks.js";
 import type { TxRequest } from "../shared/schemas.js";
-import { toEvmAddress } from "../lib/rpc.js";
+import { tinybarToWeibar, toEvmAddress } from "../lib/rpc.js";
 import type { DeployRequest, DeployResult, ModuleDeployer } from "./types.js";
 
 /** The two chain operations the live deployer needs (viem's wallet + public client, narrowed so tests can fake them). */
@@ -56,7 +56,9 @@ export function createRpcDeployer(options: RpcDeployerOptions): ModuleDeployer {
     async call(tx: TxRequest, callOptions) {
       if (!live(callOptions.dryRun)) return { dryRun: true };
       try {
-        const hash = await options.wallet!.sendTransaction({ to: toEvmAddress(tx.target) as Address, data: tx.calldata as Hex, ...(callOptions.gas ? { gas: BigInt(callOptions.gas) } : {}) });
+        // TxRequest.value is tinybars; the JSON-RPC relay takes weibar (a plain HBAR transfer funds a rule module's reserve)
+        const value = BigInt(tx.value ?? "0");
+        const hash = await options.wallet!.sendTransaction({ to: toEvmAddress(tx.target) as Address, data: tx.calldata as Hex, ...(value > 0n ? { value: tinybarToWeibar(value) } : {}), ...(callOptions.gas ? { gas: BigInt(callOptions.gas) } : {}) });
         const receipt = await options.wallet!.waitForReceipt(hash);
         return { dryRun: false, txId: hash, success: receipt.status === "success", ...(receipt.status === "success" ? {} : { error: "the transaction reverted" }) };
       } catch (err) {
