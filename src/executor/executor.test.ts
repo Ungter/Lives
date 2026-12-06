@@ -196,6 +196,28 @@ describe.skipIf(!db)("simulation gate", () => {
     expect(await takeStatus()).toBe("rejected");
   });
 
+  it("live: a dependent step's revert right after its dependency settled is retried while the mirror node catches up", async () => {
+    const t = build(true);
+    t.sender.onEvm = swapOk();
+    let simulations = 0;
+    // s1 simulates fine; s2 reverts twice (the mirror node has not seen s1 yet), then passes
+    t.mirror.simulate = () => ([1, 2].includes(simulations++) ? { ok: false, error: "CONTRACT_REVERT_EXECUTED" } : { ok: true, result: "0x", gasEstimate: 100_000n });
+    const report = await t.executor.executePlan(TAKE_ID, planOf([swapStep({ id: "s1" }), swapStep({ id: "s2", dependsOn: ["s1"] })]));
+    expect(report.steps.map((s) => s.status)).toEqual(["settled", "settled"]);
+    expect(t.mirror.calls).toHaveLength(4);
+    expect(t.clock.sleeps.filter((ms) => ms === 2_000)).toHaveLength(2);
+  });
+
+  it("live: a revert that outlasts the mirror-lag window still fails the step", async () => {
+    const late = build(true);
+    late.sender.onEvm = swapOk();
+    let n = 0;
+    late.mirror.simulate = () => (n++ === 0 ? { ok: true, result: "0x", gasEstimate: 100_000n } : { ok: false, error: "CONTRACT_REVERT_EXECUTED" });
+    const failed = await late.executor.executePlan(TAKE_ID, planOf([swapStep({ id: "s1" }), swapStep({ id: "s2", dependsOn: ["s1"] })]));
+    expect(failed.steps[1]).toMatchObject({ status: "failed" });
+    expect(late.sender.evm).toHaveLength(1);
+  });
+
   it("dry run: a revert of a step that depends on an unsent step is recorded as unverified, not failed; the first step still gates", async () => {
     const plan = planOf([swapStep({ id: "s1" }), swapStep({ id: "s2", dependsOn: ["s1"] })]);
     const t = build(true, { dryRunDependentReverts: true });

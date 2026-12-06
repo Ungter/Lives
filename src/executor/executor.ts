@@ -52,6 +52,9 @@ export const EXIT_USD_MICROS = "exitUsdMicros";
 const TX_EXPIRY_SEC = 180;
 const MAX_GAS = 15_000_000;
 const DEFAULT_GAS = 1_500_000;
+// The mirror node simulates on state that trails consensus by a few seconds (see simulateFresh).
+const MIRROR_LAG_MS = 15_000;
+const MIRROR_RETRY_MS = 2_000;
 
 interface RunEnv {
   takeId: string;
@@ -103,6 +106,8 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
   const poll: PollOptions = { intervalMs: 2_000, maxIntervalMs: 15_000, timeoutMs: 10 * 60_000, ...deps.poll };
   const pricing: PricingDeps = { prices: deps.prices, catalog: deps.catalog, nowMs: () => clock.now() };
   let sender: TxSender | undefined = deps.sender;
+  /** When the last live send settled (simulateFresh). */
+  let lastLiveSettleMs: number | undefined;
   const getSender = (): TxSender => (sender ??= createSdkSender(env, network, mirror));
 
   /** Serializes operations on one take inside this process (cross-process safety comes from the ledger's lock + compare-and-set). */
@@ -383,8 +388,28 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
       return StepResultSchema.parse({ stepId: step.id, status: "failed", txId: sent.txId, dryRun: false, error, amounts, receipt });
     }
     await ledger.update(step.idempotencyKey, { status: "settled", txId: sent.txId, receipt });
+    lastLiveSettleMs = clock.now();
     await afterSettle(step, env_, sent.txId);
     return StepResultSchema.parse({ stepId: step.id, status: "settled", txId: sent.txId, dryRun: false, amounts, receipt });
+  }
+
+  /**
+   * `simulate`, retried while the mirror node may not have caught up with a live send that just settled. A step that depends on it can
+   * revert there for a reason that is already gone on-chain (measured on testnet: a vault swap simulated 2 s after its `openTake` settled
+   * reverted, and the same call simulated a minute later passed). For a step with dependencies, a revert within MIRROR_LAG_MS of the last
+   * live settle is retried; outside that window, or for an independent step, the first answer stands.
+   */
+  async function simulateFresh(tx: TxRequest, fromAddress: string | undefined, step: PlanStep, signal: AbortSignal | undefined): ReturnType<typeof simulate> {
+    let sim = await simulate(tx, fromAddress);
+    while (!sim.ok && step.dependsOn.length > 0 && sim.error.startsWith("simulation_failed") && lastLiveSettleMs !== undefined && clock.now() - lastLiveSettleMs < MIRROR_LAG_MS) {
+      try {
+        await clock.sleep(MIRROR_RETRY_MS, signal);
+      } catch {
+        break;
+      }
+      sim = await simulate(tx, fromAddress);
+    }
+    return sim;
   }
 
   async function uncertain(step: PlanStep, txId: string | undefined, err: unknown): Promise<StepResult> {
@@ -449,7 +474,7 @@ export function createExecutor(deps: ExecutorDeps): ExecutorHandle {
     if (tx) {
       // A step that waits for the owner's signature will run from the owner's account: simulate it from there.
       const owner = deferred.length > 0 ? await deps.approvals?.ownerOf?.(env_.takeId) : undefined;
-      const sim = await simulate(tx, owner ? toEvmAddress(owner) : undefined);
+      const sim = await simulateFresh(tx, owner ? toEvmAddress(owner) : undefined, step, env_.signal);
       if (!sim.ok) {
         // A dry run sends nothing, so the balances and allowances that earlier steps would have produced do not exist on chain: a
         // revert of a dependent step cannot be blamed on the step itself. It is recorded as unverified, never as simulated-ok.
