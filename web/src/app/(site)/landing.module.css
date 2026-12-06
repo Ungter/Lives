@@ -1,0 +1,1361 @@
+/* Hunch landing: halftone objects that melt into rainbow, each one doing a job on the page.
+   type: Bricolage Grotesque for display, Geist for text, Geist Mono for labels and data */
+
+.page {
+  --paper: #f4f2ee;
+  --card: #fffdf9;
+  --ink: #161513;
+  --ink-2: #4b4842;
+  --muted: #8b877e;
+  --line: #e2ddd3;
+  --accent: #f0461b;
+  --accent-ink: #d93a12;
+  --up: #1d7a4c;
+  --display: var(--font-display), "Arial Narrow", sans-serif;
+  --sans: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  --mono: var(--font-mono), ui-monospace, monospace;
+  --gutter: clamp(20px, 4.5vw, 64px);
+  /* every section fits one screen: sizes below scale with the viewport height too.
+     --chrome is the announcement bar + nav, --peek is how much of the vermilion section shows under the hero */
+  --chrome: 115px;
+  --peek: 56px;
+  --pad-y: clamp(28px, 7svh, 96px);
+  --inset: max(var(--gutter), calc((100vw - 1320px) / 2 + var(--gutter)));
+  --shadow: 0 1px 2px rgba(22, 21, 19, 0.04), 0 24px 60px -24px rgba(22, 21, 19, 0.18);
+
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 17px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+  overflow-x: clip;
+}
+
+:global(html):has(.page),
+:global(body):has(.page) {
+  background: #f4f2ee;
+}
+
+.page a,
+.page a:hover {
+  color: inherit;
+  text-decoration: none;
+}
+
+.wrap {
+  width: 100%;
+  max-width: 1320px;
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.accent {
+  color: var(--accent);
+}
+
+.label {
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0 0 24px;
+}
+
+.body {
+  font-size: 18px;
+  color: var(--ink-2);
+  max-width: 30em;
+  margin: 20px 0 0;
+}
+
+.sectionTitle {
+  font-family: var(--display);
+  font-weight: 600;
+  font-size: clamp(36px, min(5.2vw, 9svh), 92px);
+  line-height: 0.92;
+  letter-spacing: -0.03em;
+  margin: 0;
+}
+
+/* buttons */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 52px;
+  padding: 0 24px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff !important;
+  font-family: var(--mono);
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+.btn:hover {
+  background: var(--accent-ink);
+  border-color: var(--accent-ink);
+}
+.btn:active {
+  transform: translateY(1px);
+}
+.btn:focus-visible,
+.coin:focus-visible,
+.navLinks a:focus-visible,
+.brand:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.btnGhost {
+  background: transparent;
+  color: var(--accent) !important;
+}
+.btnGhost:hover {
+  background: var(--accent);
+  color: #fff !important;
+}
+.btnSm {
+  height: 36px;
+  padding: 0 14px;
+  font-size: 12px;
+}
+.btnLg {
+  height: 64px;
+  padding: 0 32px;
+  font-size: 14px;
+}
+
+/* announcement + nav */
+
+.announce {
+  display: block;
+  background: var(--ink);
+  color: var(--paper) !important;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 19px;
+  letter-spacing: 0.04em;
+  padding: 10px var(--gutter);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.announce:hover {
+  color: #fff !important;
+}
+
+.nav {
+  position: relative;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  height: 76px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--display);
+  font-weight: 600;
+  font-size: 28px;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+.brandWord {
+  position: relative;
+  padding-right: 13px;
+}
+.brandSub {
+  font-family: var(--mono);
+  text-transform: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+/* the mark: a drop of the rainbow melt, sitting at the top right of the word */
+.brandDot {
+  position: absolute;
+  right: 0;
+  top: -1px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: url("/rainbow-ink.webp") center / 260% auto;
+  box-shadow: inset 0 0 0 0.5px rgba(22, 21, 19, 0.25);
+  animation: shimmer 5s ease-in-out infinite alternate;
+}
+
+.navLinks {
+  display: flex;
+  gap: 18px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.navLinks span {
+  color: var(--muted);
+}
+.navLinks a:hover {
+  color: var(--accent);
+}
+.navActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+/* hero: giant squeezed headline, the hand in front of it, the ticket is the input */
+
+/* the hero ends --peek above the fold, so the drip landing on the next section's liquid edge is on the first screen */
+.hero {
+  --hero-h: max(440px, calc(100svh - var(--chrome) - var(--peek)));
+  --form-h: 290px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: var(--hero-h);
+}
+
+.heroTitle {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  /* the headline sits on the lede, the free space goes above it */
+  margin: auto 0 0;
+  padding: clamp(4px, 2svh, 28px) var(--inset) 0;
+  font-family: var(--display);
+  font-weight: 560;
+  /* as wide as the screen allows, as tall as the space above the lede allows */
+  font-size: clamp(44px, min(7.4vw, (var(--hero-h) - var(--form-h)) / 2.1), 142px);
+  line-height: 0.92;
+  letter-spacing: -0.04em;
+  white-space: nowrap;
+}
+/* a line of display type that rises out of its own mask; the padding keeps descenders inside the mask */
+.line {
+  display: block;
+  overflow: hidden;
+  padding-bottom: 0.1em;
+  margin-bottom: -0.1em;
+}
+.line > span {
+  display: inline-block;
+}
+.heroTitle .line > span {
+  animation: rise 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) 0.1s both;
+}
+.heroTitle .line + .line > span {
+  animation-delay: 0.2s;
+}
+@keyframes rise {
+  from {
+    transform: translateY(120%);
+  }
+}
+
+.heroBelow {
+  position: relative;
+  z-index: 3;
+  padding-top: clamp(18px, 3.4svh, 36px);
+  /* the liquid edge of the next section rises 62px into the hero */
+  padding-bottom: calc(62px + clamp(24px, 7svh, 88px));
+  max-width: 1320px;
+}
+.lede {
+  max-width: 30em;
+  font-size: clamp(16px, 1.35vw, 20px);
+  line-height: 1.5;
+  color: var(--ink-2);
+  margin: 0;
+}
+.heroActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: clamp(18px, 3.5svh, 32px);
+}
+
+/* the stage is the space the hand may fill; the hand takes the hero's full height unless the width runs out */
+.heroStage {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  pointer-events: none;
+  container-type: size;
+}
+.heroArt {
+  position: absolute;
+  /* pulled in from the edge on wide screens; the cut wrist stays hidden under the liquid edge */
+  right: clamp(0px, calc(10vw - 96px), 120px);
+  bottom: 0;
+  width: min(80cqh, 46cqw);
+  container-type: inline-size;
+}
+.heroArt > img:first-child {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* the ticket overlay: every number is measured from the artwork, in % of its width (cqw) */
+.ticket {
+  position: absolute;
+  z-index: 3;
+  left: 13.62cqw;
+  top: 20.76cqw;
+  width: 26.7cqw;
+  transform: rotate(-10.37deg) translateY(-5.95cqw);
+  transform-origin: 0 0;
+}
+.ticketText {
+  margin: 0;
+  height: 27.66cqw;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-weight: 600;
+  font-size: 2.45cqw;
+  line-height: 9.22cqw;
+  letter-spacing: -0.02em;
+  color: #1b1a17;
+  mix-blend-mode: multiply;
+}
+.ticketHead {
+  position: absolute;
+  left: 0;
+  top: -3.6cqw;
+  font-family: var(--mono);
+  font-size: 1.6cqw;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+/* drip spill: geometry is in % of the hand image so it stays glued to the ticket's drip;
+   it falls to the hero's bottom edge, where the liquid top of the next section starts */
+.streams,
+.puddle {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  user-select: none;
+}
+.streams {
+  left: 14.5%;
+  top: 56%;
+  width: 23%;
+  height: calc(44% - 14px);
+  object-fit: fill;
+  /* layer 1: soft pour front that travels down; layer 2: bands that keep sliding down so the liquid reads as flowing */
+  mask-image:
+    linear-gradient(to bottom, #000 calc(var(--pour) - 8%), transparent var(--pour)),
+    repeating-linear-gradient(to bottom, #000 0 20px, rgba(0, 0, 0, 0.5) 28px, #000 36px);
+  mask-size: 100% 100%, 100% 36px;
+  mask-repeat: no-repeat, repeat;
+  mask-composite: intersect;
+  animation:
+    pour 2.4s cubic-bezier(0.5, 0, 0.75, 0.35) 0.4s both,
+    flow 0.9s linear infinite,
+    shimmer 7s ease-in-out infinite alternate;
+}
+@property --pour {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 108%;
+}
+.puddle {
+  left: -1%;
+  top: calc(100% - 66px);
+  width: 56%;
+  height: auto;
+  transform-origin: 47% 30%;
+  animation:
+    splash 1.1s cubic-bezier(0.2, 0.9, 0.25, 1) 2.55s both,
+    shimmer 7s ease-in-out 2.55s infinite alternate;
+}
+@keyframes pour {
+  from {
+    --pour: 0%;
+  }
+  to {
+    --pour: 108%;
+  }
+}
+@keyframes flow {
+  from {
+    mask-position: 0 0, 0 0;
+  }
+  to {
+    mask-position: 0 0, 0 36px;
+  }
+}
+@keyframes splash {
+  from {
+    opacity: 0;
+    transform: scale(0.12, 0.3);
+  }
+  60% {
+    opacity: 1;
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes shimmer {
+  from {
+    filter: hue-rotate(-18deg) saturate(1);
+  }
+  to {
+    filter: hue-rotate(22deg) saturate(1.15);
+  }
+}
+
+/* exit rules: the melt becomes this section */
+
+.bleed {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 100svh;
+  background: var(--accent);
+  color: #fff;
+}
+/* liquid top edge: rainbow surface that settles into the exact section colour.
+   the tile is mirrored so it repeats seamlessly while it drifts sideways */
+.liquid {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  right: 0;
+  top: -62px;
+  height: 139px;
+  background: url("/liquid-surface.webp") repeat-x 0 0 / auto 100%;
+  pointer-events: none;
+  animation: drift 90s linear infinite;
+}
+@keyframes drift {
+  to {
+    background-position-x: -2956px;
+  }
+}
+.bleedInner {
+  /* the liquid edge reaches 77px into the section */
+  padding-block: calc(77px + clamp(8px, 2svh, 32px)) clamp(24px, 5svh, 72px);
+}
+.bleed .label {
+  color: rgba(255, 255, 255, 0.8);
+}
+.bleedTitle {
+  font-family: var(--display);
+  font-weight: 580;
+  font-size: clamp(40px, min(8vw, 13svh), 160px);
+  line-height: 0.9;
+  letter-spacing: -0.04em;
+  margin: 0;
+  white-space: nowrap;
+}
+.bleedBody {
+  font-size: clamp(15px, 2.1svh, 19px);
+  color: rgba(255, 255, 255, 0.92);
+  max-width: 33em;
+  margin: clamp(10px, 2.4svh, 28px) 0 0;
+}
+.ruleRows {
+  list-style: none;
+  margin: clamp(18px, 5svh, 96px) 0 0;
+  padding: 0;
+}
+.ruleRows li {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1.1fr) minmax(0, 0.9fr) minmax(0, 1.4fr);
+  align-items: center;
+  gap: clamp(16px, 2.4vw, 40px);
+  padding: clamp(8px, 1.8svh, 32px) 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.35);
+}
+.ruleRows li:last-child {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.35);
+}
+.ruleTag {
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.8);
+}
+.ruleBig {
+  display: block;
+  font-family: var(--display);
+  font-weight: 580;
+  font-size: clamp(32px, min(6vw, 8.5svh), 104px);
+  letter-spacing: -0.03em;
+  line-height: 0.9;
+  white-space: nowrap;
+}
+.ruleText {
+  font-size: 17px;
+  color: rgba(255, 255, 255, 0.92);
+}
+.gauge {
+  position: relative;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.25);
+}
+.gaugeFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: #fff;
+}
+.gaugeFill::after {
+  content: "";
+  position: absolute;
+  right: -1px;
+  top: -7px;
+  width: 2px;
+  height: 22px;
+  background: #fff;
+}
+.gaugeZone {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 10%;
+  background: repeating-linear-gradient(-45deg, #fff 0 2px, transparent 2px 5px);
+}
+.ruleMeta {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 12px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+/* how it works: pinned, three scenes slide sideways */
+
+.how {
+  position: relative;
+  height: 320vh;
+}
+.howSticky {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.howTop {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding-top: clamp(24px, 4vh, 48px);
+}
+.howTop .label {
+  margin: 0;
+  flex: none;
+}
+.howBar {
+  flex: 1;
+  height: 2px;
+  background: var(--line);
+}
+.howBar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.howTrack {
+  display: flex;
+  width: 300vw;
+  flex: 1;
+}
+.scene {
+  flex: none;
+  width: 100vw;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  align-items: center;
+  gap: 4vw;
+  padding: 0 max(var(--gutter), calc((100vw - 1320px) / 2 + var(--gutter)));
+}
+.sceneNum {
+  display: block;
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: clamp(80px, min(17vw, 28svh), 300px);
+  line-height: 0.78;
+  color: transparent;
+  -webkit-text-stroke: 2px var(--ink);
+}
+.sceneTitle {
+  font-family: var(--display);
+  font-weight: 600;
+  text-transform: none;
+  font-size: clamp(30px, min(4.6vw, 8svh), 80px);
+  line-height: 0.92;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+  margin: clamp(10px, 2svh, 20px) 0 clamp(8px, 1.6svh, 16px);
+}
+.sceneBody {
+  font-size: 19px;
+  color: var(--ink-2);
+  margin: 0;
+}
+
+.penStage {
+  position: relative;
+  height: clamp(240px, 58svh, 540px);
+}
+.penLines {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 18%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35em;
+  font-size: clamp(24px, 2.9vw, 52px);
+}
+.penText {
+  position: relative;
+  display: inline-block;
+  padding-bottom: 0.08em;
+  border-bottom: 2px solid var(--ink);
+  font-family: var(--display);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+.penGhost {
+  color: transparent;
+  -webkit-text-stroke: 1px #dcd6ca;
+}
+.penDry {
+  position: absolute;
+  inset: 0 0 auto 0;
+  color: var(--ink);
+}
+.penInk {
+  position: absolute;
+  inset: 0 0 auto 0;
+  color: transparent;
+  background: url("/rainbow-ink.webp") center / cover;
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+.pen {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  top: 0;
+  width: 290px;
+  pointer-events: none;
+}
+.pen img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.basketStage {
+  position: relative;
+  height: clamp(240px, 62svh, 580px);
+}
+.basketImg {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  height: 80%;
+  width: auto;
+  transform: translateX(-50%);
+}
+.chip {
+  position: absolute;
+  z-index: 2;
+  top: 24%;
+  padding: 10px 16px;
+  background: var(--card);
+  border: 1.5px solid var(--ink);
+  box-shadow: 3px 3px 0 var(--ink);
+  font-family: var(--mono);
+  font-size: 17px;
+  white-space: nowrap;
+}
+.chip b {
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 18px;
+  margin-right: 4px;
+}
+
+.lockStage {
+  position: relative;
+  height: clamp(240px, 62svh, 580px);
+}
+.lockImgs {
+  position: absolute;
+  right: 14%;
+  bottom: 0;
+  height: 84%;
+  aspect-ratio: 440 / 900;
+}
+.lockImgs > div {
+  position: absolute;
+  inset: 0;
+}
+.lockImgs img {
+  display: block;
+  height: 100%;
+  width: auto;
+}
+.ruleChip {
+  position: absolute;
+  left: 4%;
+  padding: 8px 14px;
+  border: 1.5px solid var(--accent);
+  color: var(--accent);
+  background: var(--paper);
+  font-family: var(--mono);
+  font-size: 14px;
+  white-space: nowrap;
+}
+.lockedMark {
+  position: absolute;
+  right: 0;
+  top: 6%;
+  padding: 6px 14px;
+  border: 3px solid var(--accent);
+  color: var(--accent);
+  font-family: var(--display);
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 28px;
+  transform: rotate(8deg);
+}
+
+/* evidence: the magnifier is the cursor */
+
+.evidence {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+  gap: clamp(32px, 5vw, 80px);
+  align-items: center;
+  align-content: center;
+  min-height: 100svh;
+  padding-block: var(--pad-y);
+}
+.meter {
+  margin-top: clamp(16px, 4svh, 40px);
+}
+.meterLabel {
+  display: block;
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.meterValue {
+  display: inline-block;
+  font-family: var(--display);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  font-size: clamp(52px, min(9vw, 13svh), 140px);
+  line-height: 0.9;
+  transform-origin: left bottom;
+}
+.meterTrack {
+  position: relative;
+  height: 10px;
+  margin-top: 14px;
+  background: var(--line);
+}
+.meterFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent);
+}
+.meterMark {
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  width: 2px;
+  background: var(--ink);
+}
+.meterMark::after {
+  content: attr(data-label);
+  position: absolute;
+  top: 24px;
+  left: -10px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.meterExit {
+  background: var(--accent);
+}
+.meterHint {
+  display: block;
+  margin-top: 34px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.board {
+  position: relative;
+  height: clamp(340px, min(44vw, 100svh - 2 * var(--pad-y)), 640px);
+  background: radial-gradient(#d9d3c7 1.1px, transparent 1.4px) 0 0 / 14px 14px;
+  border: 1px solid var(--line);
+  cursor: none;
+  overflow: hidden;
+}
+.clip {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: 31%;
+  padding: 14px 16px 16px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  display: grid;
+  gap: 8px;
+  transition: border-color 0.2s ease;
+}
+.clipFound {
+  border-color: var(--ink);
+}
+.clipSource {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.clipText {
+  font-size: 15.5px;
+  line-height: 1.35;
+  padding-right: 34px;
+}
+.clipScore,
+.clipUp,
+.clipDown {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 26px;
+  line-height: 1;
+  color: #cfc9bd;
+}
+.clipUp {
+  color: var(--up);
+}
+.clipDown {
+  color: var(--accent);
+}
+.lensLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(rgba(240, 70, 27, 0.25) 1.2px, transparent 1.5px) 0 0 / 10px 10px;
+}
+.clipLens {
+  border-color: var(--ink);
+  background: #fffaf0;
+  box-shadow: 4px 4px 0 var(--accent);
+}
+.glassCursor {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  filter: drop-shadow(0 18px 24px rgba(22, 21, 19, 0.22));
+}
+.glassCursor img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* proof: the stamp hits each line */
+
+.proof {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: clamp(40px, 6vw, 96px);
+  align-items: center;
+  align-content: center;
+  min-height: 100svh;
+  padding-block: var(--pad-y);
+}
+.proofHead .btn {
+  margin-top: clamp(16px, 3.5svh, 32px);
+}
+.receipt {
+  position: relative;
+  background: var(--card);
+  padding: 26px 32px 36px;
+  box-shadow: var(--shadow);
+  transform: rotate(1.4deg);
+}
+.receipt::before,
+.receipt::after {
+  /* torn zigzag edges */
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 10px;
+  background: linear-gradient(135deg, var(--paper) 50%, transparent 50%) 0 0 / 18px 10px repeat-x, linear-gradient(-135deg, var(--paper) 50%, transparent 50%) 0 0 / 18px 10px repeat-x;
+}
+.receipt::before {
+  top: 0;
+}
+.receipt::after {
+  bottom: 0;
+  transform: scaleY(-1);
+}
+.receiptHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0 16px;
+  border-bottom: 1px dashed #cfc9bd;
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.log li {
+  display: grid;
+  grid-template-columns: 120px 1fr 132px;
+  align-items: center;
+  min-height: clamp(50px, 8svh, 72px);
+  border-bottom: 1px dashed #cfc9bd;
+}
+.log time {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--muted);
+}
+.log span {
+  font-size: 16.5px;
+}
+.rowImprint {
+  width: 130px;
+  height: 46px;
+  mix-blend-mode: multiply;
+}
+.stampTool {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  filter: drop-shadow(0 14px 18px rgba(22, 21, 19, 0.25));
+}
+.stampTool img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* closing: the coin flips, lands, melts into the button */
+
+.cta {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 32px;
+  /* closing + footer fill the last screen; the empty space above is the coin's flight path */
+  min-height: calc(76svh - 104px);
+  padding-block: clamp(120px, 26svh, 300px) clamp(48px, 9svh, 128px);
+}
+.cta::before,
+.footer::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: var(--gutter);
+  right: var(--gutter);
+  border-top: 1px solid var(--ink);
+}
+.footer::before {
+  border-color: var(--line);
+}
+.ctaTitle {
+  font-family: var(--display);
+  font-weight: 580;
+  font-size: clamp(56px, min(10vw, 18svh), 190px);
+  line-height: 0.9;
+  letter-spacing: -0.04em;
+  margin: 0;
+}
+.ctaAction {
+  position: relative;
+  perspective: 900px;
+}
+.coin {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 30px);
+  width: 150px;
+  height: 150px;
+  margin-left: -75px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  transform-style: preserve-3d;
+  z-index: 2;
+}
+.ctaBtn {
+  position: relative;
+  z-index: 1;
+}
+.coinFace {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+}
+.coinFace img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.coinBack {
+  transform: rotateY(180deg);
+}
+.coinDrip {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: calc(100% - 6px);
+  width: 150px;
+  height: 186px;
+  margin-left: -75px;
+  overflow: visible;
+  pointer-events: none;
+  clip-path: inset(0 0 100% 0);
+  transition: clip-path 1.1s cubic-bezier(0.5, 0, 0.75, 0.35);
+}
+.coinDripOn {
+  clip-path: inset(0 0 0 0);
+}
+
+.footer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px 32px;
+  padding-block: 32px 48px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.footer .brand {
+  font-size: 22px;
+  color: var(--ink);
+  margin-right: auto;
+}
+.footer .brandWord {
+  padding-right: 11px;
+}
+.footer .brandDot {
+  width: 9px;
+  height: 9px;
+}
+.footer a:hover {
+  color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .streams,
+  .puddle,
+  .liquid,
+  .brandDot,
+  .heroTitle .line > span {
+    animation: none;
+    mask-image: none;
+  }
+}
+
+/* responsive. short screens first: drop the extras so each section still fits one screen */
+
+@media (max-width: 960px) {
+  .page {
+    --chrome: 103px;
+    --peek: 48px;
+    --pad-y: clamp(20px, 4svh, 40px);
+  }
+  .nav {
+    grid-template-columns: 1fr auto;
+    height: 64px;
+  }
+  .navLinks,
+  .navActions .btnGhost {
+    display: none;
+  }
+
+  /* hero stacks: headline, form, then the hand fills what is left and drips onto the next section */
+  .heroTitle {
+    font-size: clamp(40px, min(12.5vw, 7.5svh), 96px);
+  }
+  .heroBelow {
+    margin-top: clamp(12px, 2.4svh, 24px);
+    padding-block: 0;
+  }
+  .heroActions .btn {
+    flex: 1;
+    height: 52px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+  .heroStage {
+    position: relative;
+    inset: auto;
+    flex: 1 1 0;
+    min-height: 0;
+    margin-top: 8px;
+  }
+  .heroArt {
+    width: min(80cqh, 100cqw);
+  }
+
+  .bleedTitle {
+    font-size: clamp(36px, min(12.5vw, 9svh), 96px);
+  }
+  .ruleRows li {
+    grid-template-columns: clamp(96px, 30vw, 170px) minmax(0, 1fr);
+    grid-template-areas: "big text" "big gauge";
+    gap: 6px 14px;
+    padding: clamp(8px, 1.4svh, 14px) 0;
+  }
+  .ruleTag {
+    display: none;
+  }
+  .ruleBig {
+    grid-area: big;
+    font-size: clamp(28px, min(8.6vw, 6svh), 56px);
+  }
+  .ruleText {
+    grid-area: text;
+    font-size: 15px;
+  }
+  .ruleGauge {
+    grid-area: gauge;
+  }
+  .ruleMeta {
+    margin-top: 8px;
+    font-size: 11.5px;
+  }
+
+  .scene {
+    grid-template-columns: 1fr;
+    align-content: center;
+    gap: clamp(12px, 3svh, 24px);
+  }
+  .sceneNum {
+    font-size: clamp(52px, 9svh, 96px);
+  }
+  .sceneTitle {
+    font-size: clamp(28px, 4.4svh, 40px);
+  }
+  .sceneBody {
+    font-size: 16px;
+  }
+  .penStage,
+  .basketStage,
+  .lockStage {
+    height: clamp(200px, 40svh, 340px);
+  }
+  .penLines {
+    font-size: 6vw;
+  }
+  .pen {
+    width: 150px;
+  }
+  .ruleChip {
+    left: 0;
+    font-size: 12px;
+  }
+  .lockImgs {
+    right: 6%;
+  }
+  .lockedMark {
+    font-size: 20px;
+    top: 0;
+  }
+
+  .evidence,
+  .proof {
+    grid-template-columns: 1fr;
+    gap: clamp(16px, 3svh, 32px);
+  }
+  .meterValue {
+    font-size: clamp(48px, 8svh, 80px);
+  }
+  /* touch screens have no cursor to move: the lens tours by itself, so the hint goes */
+  .meterHint {
+    display: none;
+  }
+  .meterTrack {
+    margin-bottom: 26px;
+  }
+  .board {
+    height: clamp(260px, 40svh, 440px);
+    cursor: auto;
+  }
+  .clip {
+    left: var(--mx);
+    top: var(--my);
+    width: 46%;
+    padding: 10px 12px;
+    gap: 4px;
+  }
+  .clipText {
+    font-size: 13.5px;
+    padding-right: 26px;
+  }
+  .clipScore,
+  .clipUp,
+  .clipDown {
+    font-size: 21px;
+    right: 8px;
+  }
+
+  .cta {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-end;
+    gap: 0;
+    padding-top: 120px;
+  }
+  .ctaAction {
+    margin-top: 190px;
+  }
+}
+
+@media (max-width: 600px) {
+  .page {
+    --chrome: 64px;
+    font-size: 16px;
+  }
+  /* the nav already has the app link; the bar would cost the hero 39px */
+  .announce {
+    display: none;
+  }
+  .brand {
+    font-size: 24px;
+  }
+  .lede {
+    font-size: 15px;
+  }
+  .sectionTitle {
+    font-size: clamp(34px, min(10.5vw, 6.4svh), 52px);
+  }
+  .body,
+  .bleedBody {
+    font-size: 15px;
+  }
+  .log li {
+    grid-template-columns: 1fr 96px;
+    grid-template-areas: "time imprint" "text imprint";
+    padding: 8px 0;
+  }
+  .log time {
+    grid-area: time;
+  }
+  .log span {
+    grid-area: text;
+  }
+  .rowImprint {
+    grid-area: imprint;
+    width: 96px;
+  }
+  /* narrow cards: the source line goes so each finding stays two or three lines */
+  .clip {
+    width: 47%;
+    padding: 9px 10px;
+  }
+  .clipSource {
+    display: none;
+  }
+  .clipText {
+    font-size: 13px;
+    line-height: 1.3;
+    padding-right: 22px;
+  }
+  .clipScore,
+  .clipUp,
+  .clipDown {
+    top: 8px;
+    right: 7px;
+    font-size: 19px;
+  }
+  .meterValue {
+    margin-top: 4px;
+  }
+  .receipt {
+    padding: 20px 18px 28px;
+  }
+  .proofHead .btn {
+    height: 44px;
+  }
+}
+
+@media (max-width: 960px) and (max-height: 720px) {
+  .lede,
+  .bleedBody {
+    font-size: 14px;
+  }
+  .bleedTitle {
+    font-size: clamp(34px, 8svh, 96px);
+  }
+  .evidence .body,
+  .proof .body {
+    display: none;
+  }
+}

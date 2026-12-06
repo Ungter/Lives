@@ -16,9 +16,10 @@ type Step =
 
 const SAMPLE = "HBAR will outperform ETH this month as ETF flows pick up";
 
-export function Composer() {
-  const [text, setText] = useState("");
-  const [amount, setAmount] = useState("50");
+/** initialText/initialAmount come from the landing page's hero form (?text=&amount=). */
+export function Composer({ initialText = "", initialAmount = "50" }: { initialText?: string; initialAmount?: string } = {}) {
+  const [text, setText] = useState(initialText);
+  const [amount, setAmount] = useState(initialAmount);
   const [dial, setDial] = useState<number | undefined>(undefined);
   const [useCondition, setUseCondition] = useState(false);
   const [pair, setPair] = useState("HBAR/USD");
