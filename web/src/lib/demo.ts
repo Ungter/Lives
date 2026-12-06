@@ -338,6 +338,11 @@ export async function demoRequest<T>(path: string, init: RequestInit = {}): Prom
   const out = (v: unknown) => clone(v) as T;
 
   if (parts[0] === "meta") return out({ network: "testnet", liveTx: false, dryRun: true, checks: { hbarPerCheck: 2.6, reserveHbar: 40, usdPerHbar: 0.18 } } satisfies Meta);
+  if (parts[0] === "profile" && parts[1] === "stocks-eligibility") {
+    // tokenized stocks need the real API, a linked wallet and STOCKS_ENABLED=1: demo data only reports them as off
+    if (method !== "GET") throw Object.assign(new Error("Tokenized stocks are not available with demo data."), { status: 409, code: "conflict" });
+    return out({ enabled: false, stocksEligible: false, ownerKey: false, blocked: [], demo: true });
+  }
   if (parts[0] === "profile") {
     if (method === "PUT") db().profile = { ...db().profile, ...(body as Partial<Profile>), version: db().profile.version + 1 };
     return out({ profile: db().profile });
