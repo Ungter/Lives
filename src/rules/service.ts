@@ -134,6 +134,8 @@ export interface RuleServiceDeps {
   compile?: Partial<Pick<CompileContext, "feeds" | "secondary" | "maxStalenessSec" | "feedDecimals">>;
   /** Repository root for the proof references stored with the module (default: cwd). */
   root?: string;
+  /** Read-back after a live send (readBack). Default 8 attempts, 2 s apart. */
+  readRetry?: { attempts?: number; delayMs?: number };
 }
 
 export interface InstallOptions {
@@ -195,6 +197,20 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
   const bonzoPool = deps.bonzoPool ?? (network === "testnet" ? env.BONZO_LENDING_POOL_TESTNET : undefined);
 
   const isLive = (options: InstallOptions): boolean => env.LIVE_TX && options.dryRun !== true && deps.sender !== undefined;
+  const readRetry = { attempts: 8, delayMs: 2_000, ...deps.readRetry };
+
+  /**
+   * Hedera's JSON-RPC reads are served from the mirror node, which trails consensus by a few seconds: right after a send settled, a read can
+   * still show the old state (measured on testnet: `takeInfo` missed a registerRule that had settled). Re-reads until `fresh` holds.
+   */
+  async function readBack<T>(read: () => Promise<T>, fresh: (value: T) => boolean): Promise<T> {
+    let value = await read();
+    for (let i = 1; i < readRetry.attempts && !fresh(value); i++) {
+      await new Promise((r) => setTimeout(r, readRetry.delayMs));
+      value = await read();
+    }
+    return value;
+  }
 
   /**
    * Where the module for this composition lives and the code hash the owner has to approve. The chain is the source of truth
@@ -383,9 +399,17 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
     Object.assign(result, { tree, nodes, module, codehash, paramsHash: ruleParamsHash(vaultAddress, takeHex, nodes), variant, ...(dl.route ? { route: dl.route } : {}), ...(dl.skipped ? { deleverageSkipped: dl.skipped } : {}) });
     logger.info("rule module planned", { takeId, module, variant, rule: describeTree(tree) });
 
-    // The vault already has a rule: nothing to do (a retry, or an earlier run finished).
+    const record = async (): Promise<void> => {
+      await store.upsertModule({ address: module, takeId, codehash, templateId: dl.route ? DELEVERAGE_TEMPLATE_ID : RULE_TEMPLATE_ID, ...proofReferences(root) });
+      const assigned = compiled.placements.flatMap((p, i) => (p.enforcement === "onchain" ? [{ id: stored[i]!.id, moduleAddress: module }] : []));
+      await store.markOnchain(takeId, assigned);
+    };
+
+    // The vault already has a rule: nothing to send (a retry, or an earlier run finished). When it is the planned module, the database is
+    // brought in line: an earlier run can have registered it and stopped before recording it.
     if (onVault?.rule) {
       if (onVault.rule.toLowerCase() !== module.toLowerCase()) logger.warn("the take has a different rule module registered", { takeId, registered: onVault.rule, planned: module });
+      else await record();
       return { ...result, status: "already_installed", module: onVault.rule };
     }
 
@@ -408,7 +432,10 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
         createStep.txId = sent.txId;
         if (!sent.success) return failStep(result, createStep, `transaction ${sent.status}`);
         createStep.status = "settled";
-        const check = await verifyModule(module, vaultAddress, takeHex, result.paramsHash!);
+        const check = await readBack(
+          () => verifyModule(module, vaultAddress, takeHex, result.paramsHash!),
+          (c) => c === undefined || !/not initialized|could not be read back/.test(c),
+        );
         if (check) return failStep(result, createStep, check, false);
       }
     }
@@ -462,13 +489,14 @@ export function createRuleService(deps: RuleServiceDeps): RuleService {
     if (!sent.success) return failStep(result, registerStep, `transaction ${sent.status}`);
     registerStep.status = "settled";
 
-    const after = await takeOnVault(takeId);
+    const after = await readBack(
+      () => takeOnVault(takeId),
+      (t) => t?.rule?.toLowerCase() === module.toLowerCase(),
+    );
     if (after?.rule?.toLowerCase() !== module.toLowerCase()) return failStep(result, registerStep, "the vault does not report the module as the take's rule after registerRule", false);
 
     // 3. record it
-    await store.upsertModule({ address: module, takeId, codehash, templateId: dl.route ? DELEVERAGE_TEMPLATE_ID : RULE_TEMPLATE_ID, ...proofReferences(root) });
-    const assigned = compiled.placements.flatMap((p, i) => (p.enforcement === "onchain" ? [{ id: stored[i]!.id, moduleAddress: module }] : []));
-    await store.markOnchain(takeId, assigned);
+    await record();
 
     // 4. book the first HSS wake-up (S4). Best effort: the module is installed either way and the schedule keeper arms any module that has no
     //    live schedule, so a missing reserve or a busy second only delays the first self-poke.

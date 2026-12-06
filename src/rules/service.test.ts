@@ -35,7 +35,7 @@ const DRAWDOWN: KillCondition = { kind: "drawdownBelow", bps: 2000 };
 type VaultState = "none" | "open" | "exited";
 
 /** A tiny chain: the vault's view of the take, the factory, and the modules the sender "deploys". */
-function fakeChain(options: { state?: VaultState; entryComplete?: boolean; approved?: boolean; triggered?: boolean; unpricedRouteToken?: Address } = {}) {
+function fakeChain(options: { state?: VaultState; entryComplete?: boolean; approved?: boolean; triggered?: boolean; unpricedRouteToken?: Address; registerLag?: number } = {}) {
   const chain = {
     state: options.state ?? ("open" as VaultState),
     rule: undefined as Address | undefined,
@@ -48,6 +48,8 @@ function fakeChain(options: { state?: VaultState; entryComplete?: boolean; appro
     reads: [] as string[],
     sent: [] as { tx: TxRequest; gas: number }[],
     failNext: undefined as undefined | "revert" | "throw",
+    /** takeInfo reads that still miss a settled registerRule (the mirror node trails consensus). */
+    lag: 0,
   };
   const rpc = {
     async getCode({ address }: { address: Address }) {
@@ -59,7 +61,8 @@ function fakeChain(options: { state?: VaultState; entryComplete?: boolean; appro
       if (target === VAULT.toLowerCase()) {
         if (request.functionName === "takeInfo") {
           const status = chain.state === "none" ? 0 : chain.state === "open" ? 1 : 2;
-          return [status, chain.rule ?? addr(0), 1_800_000_000n, 1000n * 10n ** 18n, chain.entryComplete, 0, 1n];
+          const stale = chain.lag > 0 && chain.lag-- > 0;
+          return [status, (stale ? undefined : chain.rule) ?? addr(0), 1_800_000_000n, 1000n * 10n ** 18n, chain.entryComplete, 0, 1n];
         }
         if (request.functionName === "ruleTemplateApproved") return chain.approved.has(String(request.args?.[0]).toLowerCase());
         if (options.unpricedRouteToken && request.functionName === "routeOf") return [addr(0xad), `${options.unpricedRouteToken}${addr(0x1549).slice(2)}`.toLowerCase(), 200];
@@ -120,6 +123,7 @@ function fakeChain(options: { state?: VaultState; entryComplete?: boolean; appro
         if (decoded.functionName === "registerRule") {
           if (!chain.approved.has(MODULE_CODEHASH.toLowerCase())) return { ...base, success: false, status: "CONTRACT_REVERT_EXECUTED" };
           chain.rule = decoded.args?.[1] as Address;
+          chain.lag = options.registerLag ?? 0;
         }
       } else if (decodeFunctionData({ abi: ruleModuleAbi, data: tx.calldata as Hex }).functionName === "poke") {
         chain.state = "exited";
@@ -165,6 +169,7 @@ function setup(options: { live?: boolean; chain?: Parameters<typeof fakeChain>[0
     ...(policy ? { policy } : {}),
     ...(options.mirror ? { mirror: options.mirror } : {}),
     root: process.cwd(),
+    readRetry: { delayMs: 0 },
   });
   return { ...fake, store, service, env };
 }
@@ -244,6 +249,20 @@ describe("RuleService.install", () => {
     expect(t.chain.sent).toEqual([]);
   });
 
+  it("a module registered by a run that stopped before recording it is recorded by the next run", async () => {
+    const t = setup({ live: true, chain: { registerLag: 100 } });
+    const first = await t.service.install(TAKE);
+    expect(first.error).toContain("does not report the module");
+    expect((await t.store.conditions(TAKE)).every((c) => c.enforcement === "offchain")).toBe(true);
+    t.chain.lag = 0;
+    t.chain.sent.length = 0;
+    const second = await t.service.install(TAKE);
+    expect(second.status).toBe("already_installed");
+    expect(t.chain.sent).toEqual([]);
+    const onchain = (await t.store.conditions(TAKE)).filter((c) => c.enforcement === "onchain");
+    expect(onchain.map((c) => c.moduleAddress?.toLowerCase())).toEqual([first.module!.toLowerCase(), first.module!.toLowerCase()]);
+  });
+
   it("an unapproved code hash stops at registration; after the owner approves, a retry skips the deployment", async () => {
     const t = setup({ live: true, chain: { approved: false } });
     const first = await t.service.install(TAKE);
@@ -278,6 +297,14 @@ describe("RuleService.install", () => {
     expect(r.onchain.map((s) => s.kind)).toEqual(["timeAfter"]);
     expect(r.offchain).toEqual([DRAWDOWN]);
     expect(r.placements[0]?.reason).toContain("could not value");
+  });
+
+  it("re-reads the vault after registerRule until the mirror node shows the module", async () => {
+    const t = setup({ live: true, chain: { registerLag: 3 } });
+    const r = await t.service.install(TAKE);
+    expect(r.status).not.toBe("failed");
+    expect(r.steps.find((s) => s.name === "registerRule")?.status).toBe("settled");
+    expect(t.chain.lag).toBe(0);
   });
 
   it("a drawdown stays off-chain when a token on the take's exit routes has no feed on the vault (it would count as a loss)", async () => {
