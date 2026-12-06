@@ -311,7 +311,7 @@ export function createPolicyEngine(deps: PolicyEngineDeps): PolicyEngineHandle {
     const tx = ctx.tx;
     if (!tx) return;
     const target = tx.target.toLowerCase();
-    if (allowedContracts && !allowedContracts.has(target) && !tokenAddressToAsset.has(target)) {
+    if (allowedContracts && !allowedContracts.has(target) && !tokenAddressToAsset.has(target) && !decoded?.targetVerified) {
       block(v, "contract_not_allowed", `target ${tx.target} is not on the contract allowlist`);
     }
     if (!decoded) return;

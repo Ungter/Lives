@@ -8,6 +8,7 @@ import { positionManagerAbi } from "../venues/saucerswap/abis.js";
 import { STADER_MAINNET } from "../venues/stader/abi.js";
 import { bonzoAdapterAbi, saucerSwapV1AdapterAbi, staderAdapterAbi, takeVaultAbi } from "../vault/abis.js";
 import { decodeAdapterPrefix, pathEnds } from "../vault/encode.js";
+import { ruleModuleAbi } from "../rules/abis.js";
 
 export type CalldataDecoder = (target: string, calldata: `0x${string}`) => DecodedCall | undefined;
 
@@ -97,6 +98,29 @@ const takeVaultCallAbi = takeVaultAbi;
 /** Adapter calls that reduce risk: repay, withdraw, unstake and claim (exempt from caps and approval, never from the allowlists). */
 const RISK_REDUCING_ADAPTER_CALLS: ReadonlySet<string> = new Set(["repay", "withdraw", "unstake", "claim", "exit"]);
 const ADAPTER_CALL_ABI = [...saucerSwapV1AdapterAbi, ...staderAdapterAbi, ...bonzoAdapterAbi];
+
+/**
+ * Rule module calls (S4): `poke()`, `arm()` and `reclaim()` on a per-take clone the service itself deployed. Clones are never on the contract
+ * allowlist (a new address per take), so the decoder answers only for addresses in `modules` and marks the target verified. None of the
+ * three moves funds out of the system: `poke` can only exit the module's own take, `reclaim` returns the module's HBAR to the vault.
+ */
+export function createRuleModuleDecoder(modules: ReadonlySet<string>): CalldataDecoder {
+  return (target, calldata) => {
+    if (!modules.has(target.toLowerCase())) return undefined;
+    let decoded: { functionName: string };
+    try {
+      decoded = decodeFunctionData({ abi: ruleModuleAbi, data: calldata }) as typeof decoded;
+    } catch {
+      return undefined;
+    }
+    if (decoded.functionName !== "poke" && decoded.functionName !== "arm" && decoded.functionName !== "reclaim") return undefined;
+    const call = base(decoded.functionName, calldata.slice(0, 10).toLowerCase() as Hex);
+    call.riskReducing = decoded.functionName !== "arm";
+    call.targetVerified = true;
+    return call;
+  };
+}
+
 
 /**
  * TakeVault calls (PROPOSAL 6.7). `execute` is decoded down to the adapter, the amount that leaves the vault and the tokens involved, so

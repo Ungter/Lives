@@ -1,4 +1,4 @@
-import { decodeFunctionData, getAddress, type Address, type Hex } from "viem";
+import { decodeFunctionData, getAddress, type Address, type Hex, encodeFunctionData } from "viem";
 import { describe, expect, it, vi } from "vitest";
 import { parseEnv } from "../config/env.js";
 import type { SendResult, TxSender } from "../executor/types.js";
@@ -12,6 +12,10 @@ import { createScheduleKeeper, type ScheduleKeeperDeps } from "./schedule.js";
 import { createMemoryRuleStore } from "./store.js";
 import { registerRuleScheduleJob } from "../services/cron.js";
 import { createCron } from "../services/cron.js";
+import { createPolicyEngine } from "../policy/index.js";
+import { fakePrices, fixtureCatalog, testProfile } from "../policy/fixtures.js";
+import { createRuleModuleDecoder } from "../services/decoders.js";
+import { encodeReclaim } from "./encode.js";
 
 const addr = (n: number): Address => getAddress(`0x${n.toString(16).padStart(40, "0")}`);
 const TAKE = `0x${"ab".repeat(32)}` as Hex;
@@ -96,7 +100,7 @@ function fakeWorld(options: { state?: VaultState; rule?: Address | null; nextPok
 }
 
 function setup(
-  options: Parameters<typeof fakeWorld>[0] & { live?: boolean; policy?: PolicyEngine; scheduleLookup?: ScheduleKeeperDeps["scheduleLookup"]; takeStatus?: string; graceSec?: number; mirror?: ScheduleKeeperDeps["mirror"] } = {},
+  options: Parameters<typeof fakeWorld>[0] & { live?: boolean; policy?: PolicyEngine; scheduleLookup?: ScheduleKeeperDeps["scheduleLookup"]; takeStatus?: string; graceSec?: number; mirror?: ScheduleKeeperDeps["mirror"]; knownModules?: Set<string> } = {},
 ) {
   const world = fakeWorld(options);
   const store = createMemoryRuleStore();
@@ -117,6 +121,7 @@ function setup(
     ...(options.policy ? { policy: options.policy } : {}),
     ...(options.scheduleLookup ? { scheduleLookup: options.scheduleLookup } : {}),
     ...(options.mirror ? { mirror: options.mirror } : {}),
+      ...(options.knownModules ? { knownModules: options.knownModules } : {}),
   });
   return { ...world, store, hcs, keeper };
 }
@@ -361,3 +366,79 @@ describe("cron registration", () => {
     await cron.stop();
   });
 });
+
+describe("rule schedule keeper: reclaim is policy-gated and simulated", () => {
+  const closed = { state: "exited" as const, takeStatus: "closed" };
+  const realEngine = (known: Set<string>) =>
+    createPolicyEngine({
+      network: "testnet",
+      profile: testProfile(),
+      prices: fakePrices(createManualClock(T0 * 1000)),
+      catalog: fixtureCatalog("testnet"),
+      clock: createManualClock(T0 * 1000),
+      allowedContracts: [VAULT],
+      decoders: [createRuleModuleDecoder(known)],
+    });
+
+  it("a denied policy blocks the reclaim: nothing is sent, nothing is reported as reclaimed", async () => {
+    const evaluate = vi.fn(async () => ({ outcome: "deny" as const, reasons: [{ rule: "paused", message: "agent paused" }] }));
+    const t = setup({ live: true, ...closed, policy: { evaluate } as unknown as PolicyEngine });
+    const pass = await t.keeper.pass();
+    expect(evaluate).toHaveBeenCalledWith("postCore", expect.objectContaining({ takeId: TAKE, tx: expect.objectContaining({ target: MODULE }) }));
+    expect(pass.failed[0]?.error).toContain("reclaim: policy deny");
+    expect(pass.reclaimed).toEqual([]);
+    expect(t.chain.sent).toEqual([]);
+  });
+
+  it("needs_approval also blocks the reclaim", async () => {
+    const evaluate = vi.fn(async () => ({ outcome: "needs_approval" as const, reasons: [{ rule: "unknown_selector", message: "approval required" }] }));
+    const t = setup({ live: true, ...closed, policy: { evaluate } as unknown as PolicyEngine });
+    const pass = await t.keeper.pass();
+    expect(pass.failed[0]?.error).toContain("policy needs_approval");
+    expect(t.chain.sent).toEqual([]);
+  });
+
+  it("a dry run is gated too and never sends", async () => {
+    const evaluate = vi.fn(async () => ({ outcome: "allow" as const, reasons: [] }));
+    const t = setup({ live: false, ...closed, policy: { evaluate } as unknown as PolicyEngine });
+    const pass = await t.keeper.pass();
+    expect(evaluate).toHaveBeenCalledTimes(1);
+    expect(pass.reclaimed).toEqual([{ takeId: TAKE, module: MODULE, dryRun: true }]);
+    expect(t.chain.sent).toEqual([]);
+    const denied = setup({ live: false, ...closed, policy: { evaluate: async () => ({ outcome: "deny", reasons: [] }) } as unknown as PolicyEngine });
+    expect((await denied.keeper.pass()).reclaimed).toEqual([]);
+  });
+
+  it("simulates the reclaim before sending, sizes gas from it, and a failed simulation sends nothing", async () => {
+    const callContract = vi.fn(async () => ({ ok: true as const, result: "0x", gasEstimate: 300_000n }));
+    const t = setup({ live: true, ...closed, mirror: { callContract } });
+    await t.keeper.pass();
+    expect(callContract).toHaveBeenCalledWith(expect.objectContaining({ from: OPERATOR, to: MODULE, estimate: true }));
+    expect(t.chain.sent[0]!.gas).toBe(375_000);
+    const failing = setup({ live: true, ...closed, mirror: { callContract: async () => ({ ok: false as const, error: "CONTRACT_REVERT_EXECUTED", detail: "TakeStillOpen" }) } });
+    const pass = await failing.keeper.pass();
+    expect(pass.failed[0]?.error).toContain("TakeStillOpen");
+    expect(pass.reclaimed).toEqual([]);
+    expect(failing.chain.sent).toEqual([]);
+  });
+
+  it("the real engine decodes the module call: allowed once the module is registered, not before", async () => {
+    const known = new Set<string>();
+    const engine = realEngine(known);
+    const ctx = { network: "testnet" as const, phase: "monitor" as const, takeId: TAKE, venue: "vault" as const, action: "reclaimReserve", tx: { target: MODULE, calldata: encodeReclaim(), value: "0" }, usdValue: 0, actor: "agent" as const, params: {} };
+    expect((await engine.evaluate("postCore", ctx)).outcome).not.toBe("allow");
+    known.add(MODULE.toLowerCase());
+    expect((await engine.evaluate("postCore", ctx)).outcome).toBe("allow");
+    expect(createRuleModuleDecoder(known)(MODULE, encodeFunctionData({ abi: ruleModuleAbi, functionName: "check" }))).toBeUndefined();
+  });
+
+  it("end to end with the real engine: the keeper registers its module and the reclaim goes out", async () => {
+    const known = new Set<string>();
+    const t = setup({ live: true, ...closed, policy: realEngine(known), knownModules: known });
+    const pass = await t.keeper.pass();
+    expect(pass.reclaimed).toHaveLength(1);
+    expect(t.chain.sent).toHaveLength(1);
+    expect(known.has(MODULE.toLowerCase())).toBe(true);
+  });
+});
+

@@ -87,6 +87,8 @@ export interface ScheduleKeeperDeps {
   /** EVM address simulations run from (the operator account). */
   from?: string;
   policy?: PolicyEngine;
+  /** Lowercase module addresses the engine's rule-module decoder answers for (createRuleModuleDecoder); the keeper adds the module it is about to call. */
+  knownModules?: Set<string>;
   /** Simulation before a send (read-only). Optional. */
   mirror?: Pick<MirrorClient, "callContract">;
   /** GET /api/v1/schedules/{id}; wire `getMirrorSchedule(mirror.baseUrl, id)`. Optional. */
@@ -149,6 +151,16 @@ export function createScheduleKeeper(deps: ScheduleKeeperDeps): ScheduleKeeper {
       actor: "agent",
       params: { exit: true },
     });
+    if (decision.outcome === "allow") return undefined;
+    const reasons = decision.reasons.map((r) => `${r.rule}: ${r.message}`).join("; ");
+    return `policy ${decision.outcome}${reasons ? `: ${reasons}` : ""}`;
+  }
+
+  /** Gate a call on the module itself (reclaim): the engine decodes it with the module decoder, which knows only the modules in `knownModules`. */
+  async function gateModuleCall(takeId: string, module: Address, action: string, tx: TxRequest): Promise<string | undefined> {
+    if (!deps.policy) return undefined;
+    deps.knownModules?.add(module.toLowerCase());
+    const decision = await deps.policy.evaluate("postCore", { network, phase: "monitor", takeId, venue: "vault", action, tx, usdValue: 0, actor: "agent", params: {} });
     if (decision.outcome === "allow") return undefined;
     const reasons = decision.reasons.map((r) => `${r.rule}: ${r.message}`).join("; ");
     return `policy ${decision.outcome}${reasons ? `: ${reasons}` : ""}`;
@@ -255,11 +267,22 @@ export function createScheduleKeeper(deps: ScheduleKeeperDeps): ScheduleKeeper {
       await store.recordSchedule(module, { status: "closed", next: null, checkedAt: clock.now() });
       return;
     }
+    // Policy gate (postCore: the module call is decoded; deny or needs_approval means nothing is sent), in a dry run too.
+    const tx: TxRequest = { target: module, calldata: encodeReclaim(), value: "0" };
+    const blocked = await gateModuleCall(row.takeId, module, "reclaimReserve", tx);
+    if (blocked) {
+      pass.failed.push({ takeId: row.takeId, error: `reclaim: ${blocked}` });
+      return;
+    }
     const entry = { takeId: row.takeId, module, dryRun: !live } as SchedulePass["reclaimed"][number];
     pass.reclaimed.push(entry);
     if (!live) return;
-    const tx: TxRequest = { target: module, calldata: encodeReclaim(), value: "0" };
-    const sent = await send(tx, FALLBACK_GAS.reclaim);
+    const sim = await simulate(tx);
+    if (!sim.ok) {
+      pass.reclaimed.pop();
+      throw new Error(`reclaim: ${sim.error}`);
+    }
+    const sent = await send(tx, FALLBACK_GAS.reclaim, sim.gas);
     if (!sent.success) throw new Error(`reclaim: transaction ${sent.status}`);
     entry.txId = sent.txId;
     await store.recordSchedule(module, { status: "closed", next: null, checkedAt: clock.now() });

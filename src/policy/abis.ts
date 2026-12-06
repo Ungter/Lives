@@ -82,6 +82,8 @@ export interface DecodedCall {
   isApproval: boolean;
   /** Set by the bridge decoders (N10): the destination-side checks run in the policy engine. */
   bridge?: DecodedBridge;
+  /** The decoder itself verified the call's target (e.g. a per-take rule module it knows), so the contract allowlist is not applied to it. */
+  targetVerified?: boolean;
 }
 
 const lower = (a: unknown): string => String(a).toLowerCase();

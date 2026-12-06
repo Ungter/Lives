@@ -33,7 +33,7 @@ import { vaultContracts, vaultRoutingFromEnv, type VaultRouting } from "../vault
 import { createRuleFactoryDecoder } from "../rules/decoder.js";
 import { ruleFactoryFromEnv } from "../rules/config.js";
 import type { Address } from "viem";
-import { createFlashExecutorDecoder, createSaucerSwapPositionDecoder, createStaderDecoder, createTakeVaultDecoder, type CalldataDecoder } from "./decoders.js";
+import { createFlashExecutorDecoder, createRuleModuleDecoder, createSaucerSwapPositionDecoder, createStaderDecoder, createTakeVaultDecoder, type CalldataDecoder } from "./decoders.js";
 
 export interface RuntimeOptions {
   env?: Env;
@@ -91,6 +91,8 @@ export interface Runtime {
   vault?: VaultRouting;
   /** RuleModuleFactory when RULE_FACTORY_<NETWORK> is set next to a vault (S2). */
   ruleFactory?: Address;
+  /** Rule modules the policy engine's decoder answers for (S4 reclaim); filled by the schedule keeper. */
+  ruleModules?: Set<string>;
   /** The live transaction transport (only used when LIVE_TX=1), when an operator key or an injected sender exists. */
   sender?: TxSender;
   /** Flash client deps (testnet only). */
@@ -197,6 +199,9 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
   // Rule modules (S2): the factory that clones a take's on-chain kill conditions; unset changes nothing.
   const ruleFactory = vault ? ruleFactoryFromEnv(env, network) : undefined;
   if (ruleFactory) decoders.push(createRuleFactoryDecoder(ruleFactory));
+  // Clones are never allowlisted; the S4 keeper registers the module it is about to reclaim here and the decoder answers for those only.
+  const ruleModules = new Set<string>();
+  if (ruleFactory) decoders.push(createRuleModuleDecoder(ruleModules));
   // Additional bridges (N10): LayerZero OFT, CCIP router and Axelar ITS sends are decoded and checked for an own-address recipient and caps.
   decoders.push(...createBridgeDecoders(network));
   // Venue contracts the agent may call or approve (the env-derived list covers testnet tokens, Bonzo and the routers named in env).
@@ -316,7 +321,7 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     polymarket,
     ...(account ? { account } : {}),
     ...(vault ? { vault } : {}),
-    ...(ruleFactory ? { ruleFactory } : {}),
+    ...(ruleFactory ? { ruleFactory, ruleModules } : {}),
     ...(sender ? { sender } : {}),
     ...(flashDeps ? { flashDeps } : {}),
     ...(flash ? { flash } : {}),

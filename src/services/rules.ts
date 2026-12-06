@@ -36,6 +36,7 @@ export function buildRules(rt: Runtime, overrides: { store?: RuleStore } = {}): 
     hcs: rt.hcs,
     logger: createLogger("rule-schedule"),
     ...(rt.policy ? { policy: rt.policy } : {}),
+    ...(rt.ruleModules ? { knownModules: rt.ruleModules } : {}),
     ...(rt.sender ? { sender: rt.sender } : {}),
     ...(rt.account ? { from: rt.account } : {}),
   });
