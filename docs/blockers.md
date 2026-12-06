@@ -10,8 +10,9 @@ Owner and operator of every contract below: the testnet operator `0.0.11706336` 
 | --- | --- | --- |
 | TakeVault | `0x54c09549ED92Cc15919164Cd5C3d518Fe0DB8ff5` | `TAKE_VAULT_TESTNET` |
 | SaucerSwapV1Adapter / V2Adapter / BonzoAdapter | `0x0EF499b79839862800F808Ac59B44B1b4c0D7B51` / `0xC2De48F4F4C7d606e480C44a8f1aBAc7805775aD` / `0xC78607Eb3c460Fa7152a5F4f609333621f53b8a0` | `TAKE_VAULT_ADAPTERS_TESTNET=saucerswap_v1=…,saucerswap_v2=…,bonzo=…` |
-| RuleModuleFactory (module codehash `0x1499…7a5d`, approved) | `0xb213729d1766538fd3e4516ba8788AB7fb8a2c9B` | `RULE_FACTORY_TESTNET` |
-| DeleverageRuleModuleFactory (codehash `0x321b…e824`, approved twice) | `0xde0A90743ca819B0fb26dCD8c5419c4c81CC4F5a` | `DELEVERAGE_RULE_FACTORY_TESTNET` |
+| RuleModuleFactory with per-take check intervals (module codehash `0x8159…b0f9`, approved) | `0x46c6bdbA6e1D035393ac0915B7e1deE159A45F7F` | `RULE_FACTORY_TESTNET` |
+| DeleverageRuleModuleFactory with per-take check intervals (codehash `0x4408…38e7`, approved twice) | `0x6F37336CA5856477414c76c4f2914cfABcD5A6ff` | `DELEVERAGE_RULE_FACTORY_TESTNET` |
+| Superseded (fixed 900 s interval; their approvals stay so the modules already registered keep working) | RuleModuleFactory `0xb213729d…2c9B` (codehash `0x1499…7a5d`), DeleverageRuleModuleFactory `0xde0A9074…4F5a` (codehash `0x321b…e824`) | |
 | FlashExecutor (`setup()` done, `setVault` + `setFlashExecutor` bound) | `0x5D3C047EE934D2092d52F82BF6370706cF48d56f` | `FLASH_EXECUTOR_TESTNET` |
 
 - Vault owner setup: feeds for native HBAR, WHBAR and aWHBAR (Chainlink HBAR/USD, max age 6 h) and USDC (USDC/USD, 25 h; its testnet heartbeat is about a day); limits HBAR/WHBAR/aWHBAR 500 per tx, 1,000 per day, USDC 50/100; associated with WHBAR, USDC, SAUCE; funded with 200 HBAR. aWHBAR is not an HTS token (association reverts, not needed).
@@ -20,6 +21,7 @@ Owner and operator of every contract below: the testnet operator `0.0.11706336` 
 - HSS (S4): schedule `0.0.11762964` ran at its booked second but the inner call failed with `INSUFFICIENT_PAYER_BALANCE` (4.96 HBAR against 4M gas at 181 tinybars); the keeper's fallback poke re-armed it; after a top-up to 11 HBAR, schedule `0.0.11763183` ran at its booked second (`wait_for_expiry`), `poke()` succeeded from the module's own frame and booked the next one. Charged 2.58 HBAR. CREATE2 module addresses match the prediction on Hedera.
 - First live factory ship (take `0xf433fcd9…`): module `0xe22670AE71069091b5BFB703688e3ffbf5C9e70A` deployed, registered, Sourcify `exact_match`. That take is a debugging leftover: `rejected` in the database (its swap failed the mirror-lag simulation), open on the vault with the SAUCE of a manual retry of the same swap; its module has no reserve.
 - Found and fixed on the way: mirror-node lag after a live send (executor simulation, rule and schedule read-backs), drawdown kept off-chain when a route token has no vault feed, FlashExecutor `setup()` split from its script, HashScan verification moved to Sourcify's v2 API.
+- Per-take check intervals (S4, 2026-12-06 afternoon): the interval is a module parameter (300 s to 30 days, from the take or the profile's `checkIntervalSec`), `MIN_RESERVE` is 8 HBAR, and the installer and the factory fund each new module (gas-limit hold + about 2.6 HBAR per check over the horizon, capped by `RULE_RESERVE_MAX_HBAR`) and arm it. New factories deployed, verified and approved above; changing a live take's interval needs a new module.
 - Still open on testnet: SAUCE has no Chainlink feed, so the vault cannot compute a SAUCE route's `minOut`: that route fails at exit (`ExitRouteFailed`) and the take stays open; the owner can `withdraw`. Long takes funded with HBAR can only buy SAUCE, and a short (USDC) needs risk dial 3 and Bonzo borrowing (blocked below).
 
 ## 1. Funding
@@ -54,7 +56,6 @@ Owner and operator of every contract below: the testnet operator `0.0.11706336` 
 | --- | --- |
 | Bonzo testnet: oracle has no asset sources (`UnsupportedAsset()`), incentives controller rejects deposits (`CALLER_NOT_AUTHORIZED`); needs Bonzo or the owner to repoint the oracle at Chainlink's Hedera feeds | live testnet flash/liquidation (M11), vault-owned Bonzo position and deleverage (S7), Bonzo vault adapter (S1) |
 | SODAX: confirm intents can be created from a contract (until then SODAX legs stay on the operator account); confirm third-party recipient for Polymarket (open question 11); which hash `getStatus` keys on for limit orders; real solver minimum (the $5 floor is a planning value) | S1, N2, N3, N12 |
-| HSS cost (measured on testnet, see the top): a scheduled poke costs about 2.6 HBAR and the module must hold the whole `POKE_GAS_LIMIT` (4M gas, about 7.3 HBAR) to run it, so `MIN_RESERVE` (2 HBAR) is too low and a 15-minute `POKE_INTERVAL` burns about 250 HBAR a day per open take. Raising `MIN_RESERVE`, lowering the gas limit or lengthening the interval changes the module code hash: a new factory and a new `approveRuleTemplate` | S4 |
 | Facilitator supports Hedera fee-payer and HBAR (`0.0.0`) | N4 |
 | First live send per bridge protocol to confirm Axelar fee scaling, HTS allowances and CCIP `extraArgs` V2 | N10 |
 | Polymarket deposit-wallet signature type POLY_1271; `RedeemPort` and `WithdrawPort` implementations (the Session Key cannot withdraw or redeem) | N12 |

@@ -337,3 +337,23 @@ Pyth 403 fixed: Chainlink on Hedera now covers the pairs the Pyth key can't read
 - In progress: agent harness (date/time in every prompt, fetch_page / web_search / market tools, tool loop, activity steps), streaming compose/clarify/confirm endpoints and `/takes/:id/activity`; background agents on the web rework (/new, /takes, /profile, dark mode, beui.dev components), the morph framework, and per-take check intervals in the contracts + factory funding/arming.
 - After the interval change lands: redeploy both rule factories on testnet and approve the new code hashes on the vault (the deployed ones keep the 900 s constant).
 - Leftover take `0xf433…` is `rejected` in the database but open on the vault with SAUCE (a manual debugging swap); module `0x7Db6…` will stop self-poking once its reserve drops under the gas-limit cost.
+
+## 2026-12-06 10:13 EST
+
+### Done
+- Agent harness (`696062c`, which also carries the morph schema: a parallel commit took the staged index): every system prompt starts with the current date and time (New York + UTC, `src/llm/context.ts`); LlmClient calls take tools (bounded multi-step loop, tool errors returned to the model) and record `thinking`/`tool` activity steps; research tools in `src/agent/tools` (`web_search` via Brave / Tavily / Anthropic server-side search, `fetch_page` with an SSRF guard and HTML-to-text fenced as untrusted, `market_snapshot` from the oracles) for the thesis compiler and the Skeptic; the factory agent and auditor get the date too (`7ea5b18`). Live check: the Skeptic now cites today's HBAR price, public SAUCE prices and "the time stop at 2026-12-13 is about 7 days away, which is fine".
+- Agent activity (`da1c3db`): `POST /takes/stream`, `/takes/:id/clarify/stream`, `/takes/:id/confirm/stream` (SSE: run, step, ping, outcome/error); every run publishes `agent_step` on the take's bus and persists to `agent_steps` (migration 038, `GET /takes/:id/activity`); service phases (thesis, plan, skeptic, morph, execute) and evidence-agent monitoring passes are recorded; `/meta.checks` prices a scheduled check (`777e772`).
+- Morphs (background agent, `696062c`, `fd0f4ff`, `14f5d34`): versioned panel schema with server-resolved bindings, small-model layout with a template fallback, pg store (migration 037), `GET /takes/:id/morph` with live data, regenerate and actions (trim, exit, check interval), web renderer (card + full) on the theme variables.
+- Per-take check intervals (background agent, `d2625a8`, `c06ec25`, `1b49093`, `7da47fe`): `pokeInterval` (300 s to 30 days) is a module init parameter bound in the params hash and the CREATE2 salt, `MIN_RESERVE` 8 HBAR, the installer and the factory fund (gas-limit hold + ~2.6 HBAR per check over the horizon, `RULE_RESERVE_MAX_HBAR` cap) and arm each module; `src/rules/cost.ts`. Redeployed on testnet: RuleModuleFactory `0x46c6bdbA6e1D035393ac0915B7e1deE159A45F7F` (codehash `0x8159…b0f9`), DeleverageRuleModuleFactory `0x6F37336CA5856477414c76c4f2914cfABcD5A6ff` (`0x4408…38e7`), both Sourcify exact_match and approved on the vault (the old approvals stay for the modules already registered).
+- Web (background agent, `14a3b8d`..`1f7f1b9`): Tailwind v4 + beUI agent/motion components on the existing palette, /new as an agent transcript (current phase, latest 5 actions, "+N earlier"), approval cards for clarify/confirm/Skeptic, take cards with morph tiles, take page with the full morph and the activity feed, profile with the check-interval picker and cost per day, dark mode switch. Verified end to end in headless Edge against the dry-run API: 31 steps / 23 tool calls, Skeptic confirmation, confirm, take page.
+- Fix found while verifying: `startApi` handed `createApi` its pg repo, which `createApi` reads as test wiring, so conditional triggers and agent steps were kept in memory in production (`2c7503c`).
+
+### Decisions
+- Activity rides on AsyncLocalStorage (`src/agent/activity.ts`): library code records steps without threading a parameter; outside a run it is a no-op.
+- A take's interval is fixed in its module: changing it from the morph needs a new module (not done automatically).
+- Agent steps also go into the bus replay buffer, so a take page that connects mid-run sees the whole run.
+
+### Next steps
+- Add the five `*_TESTNET` lines from `docs/blockers.md` (with the NEW rule factories) to `.env`; until then the API runs from a scratch env file.
+- Port 8787 is shared with Empryo's phone-service bridge on 127.0.0.1: browsers reach the API over ::1, but a client resolving localhost to 127.0.0.1 gets the bridge. Consider `API_PORT` + `NEXT_PUBLIC_API_URL` on another port.
+- Polymarket forecasting could use the research tools; the evidence agent's actions (trims/exits) do not record executor steps yet.
