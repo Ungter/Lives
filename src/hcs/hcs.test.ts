@@ -14,6 +14,8 @@ import {
   serializeEnvelope,
   verifyHashes,
 } from "./envelope.js";
+import { parseEnv } from "../config/env.js";
+import { createHcsPublisherFromEnv } from "./index.js";
 import { createMockHcsPublisher } from "./mock.js";
 import { DRY_RUN_SEQ_BASE, HcsRouteError, createHcsPublisher, syntheticTopicId } from "./publisher.js";
 import { entriesForTake, reassemble } from "./reader.js";
@@ -104,6 +106,17 @@ describe("publisher dry-run (default)", () => {
     expect(agentMsg).toMatchObject({ topicId: "0.0.11722570", dryRun: true });
     expect(transport.createTopic).not.toHaveBeenCalled();
     expect(transport.submit).not.toHaveBeenCalled();
+  });
+
+  it("picks the agent topic of the publisher's network (never the testnet topic on mainnet)", async () => {
+    const env = parseEnv({ HCS_AGENT_TOPIC_ID: "0.0.11722570", HCS_AGENT_TOPIC_ID_MAINNET: "0.0.9001" });
+    const identity = buildEnvelope({ type: "IDENTITY", ts: TS });
+    expect((await createHcsPublisherFromEnv(env, { network: "testnet", logger: silent }).publish(identity)).topicId).toBe("0.0.11722570");
+    expect((await createHcsPublisherFromEnv(env, { network: "mainnet", logger: silent }).publish(identity)).topicId).toBe("0.0.9001");
+    const testnetOnly = parseEnv({ HCS_AGENT_TOPIC_ID: "0.0.11722570" });
+    const { topicId } = await createHcsPublisherFromEnv(testnetOnly, { network: "mainnet", logger: silent }).publish(identity);
+    expect(topicId).not.toBe("0.0.11722570");
+    expect(topicId).toBe(syntheticTopicId("agent"));
   });
 
   it("logs the envelope", async () => {

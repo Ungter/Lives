@@ -4,7 +4,7 @@
 // builds, hashes, stores and publishes the record only (dry run, the default).
 import { decodeEventLog, getAbiItem, pad, toEventSelector, type Hex } from "viem";
 import type { Env } from "../config/env.js";
-import { operatorFor } from "../config/env.js";
+import { agentTopicFor, operatorFor, skepticTopicFor } from "../config/env.js";
 import { networkInfo } from "../config/networks.js";
 import type { TxSender } from "../executor/types.js";
 import { buildEnvelope } from "../hcs/envelope.js";
@@ -159,7 +159,7 @@ export function createIdentityService(deps: IdentityServiceDeps) {
     return profile;
   };
 
-  const topicFor = (key: string): string | undefined => (key === "skeptic" ? (env.SKEPTIC_HCS_TOPIC_ID ?? env.HCS_AGENT_TOPIC_ID) : env.HCS_AGENT_TOPIC_ID);
+  const topicFor = (key: string): string | undefined => (key === "skeptic" ? (skepticTopicFor(env, network) ?? agentTopicFor(env, network)) : agentTopicFor(env, network));
 
   const maybe = async <T>(f: (() => Promise<T | undefined> | T | undefined) | undefined): Promise<T | undefined> => {
     try {

@@ -1,5 +1,5 @@
 // HCS audit trail (M6). Entry module: other lanes import from here.
-import type { Env } from "../config/env.js";
+import { agentTopicFor, type Env } from "../config/env.js";
 import { createHederaClient } from "../lib/hedera.js";
 import type { Db } from "../db/client.js";
 import type { Logger } from "../lib/log.js";
@@ -20,7 +20,7 @@ export * from "./mock.js";
  */
 export function createHcsPublisherFromEnv(env: Env, options: { network?: Network; db?: Db; logger?: Logger } = {}): HcsPublisher {
   const network = options.network ?? env.NETWORK;
-  const base = { agentTopicId: env.HCS_AGENT_TOPIC_ID, db: options.db, logger: options.logger };
+  const base = { agentTopicId: agentTopicFor(env, network), db: options.db, logger: options.logger };
   if (!env.LIVE_TX) return createHcsPublisher({ ...base, live: false });
   const ctx = createHederaClient(env, network);
   return createHcsPublisher({ ...base, live: true, transport: createSdkTransport(ctx) });

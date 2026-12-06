@@ -1,10 +1,12 @@
 // Creates the agent's HCS topic (submit key: the operator) and publishes its IDENTITY record.
-// Usage: npm run setup:hcs            (testnet)
+// Usage: npm run setup:hcs            (testnet, or the network in NETWORK)
 //        npm run setup:hcs -- --network mainnet
+// Mainnet needs LIVE_TX=1 (set it in the command's environment only) and writes HCS_AGENT_TOPIC_ID_MAINNET; testnet uses HCS_AGENT_TOPIC_ID.
 // Reads .env from the project root. Never prints keys.
 import {
   AccountId,
   Client,
+  Hbar,
   PrivateKey,
   TopicCreateTransaction,
   TopicMessageSubmitTransaction,
@@ -22,9 +24,14 @@ try {
 }
 
 const flag = process.argv.indexOf("--network");
-const network = flag >= 0 ? process.argv[flag + 1] : "testnet";
+const network = flag >= 0 ? process.argv[flag + 1] : process.env.NETWORK?.trim() || "testnet";
 if (network !== "testnet" && network !== "mainnet") fail(`Unknown network "${network}". Use testnet or mainnet.`);
 const N = network.toUpperCase();
+// A topic exists on one network only, so mainnet has its own variable.
+const topicVar = network === "mainnet" ? "HCS_AGENT_TOPIC_ID_MAINNET" : "HCS_AGENT_TOPIC_ID";
+if (network === "mainnet" && !/^(1|true|yes)$/i.test(process.env.LIVE_TX?.trim() ?? "")) {
+  fail("Creating the mainnet topic costs real HBAR: run it with LIVE_TX=1 in the command's environment.");
+}
 
 function need(name: string): string {
   const value = process.env[name]?.trim();
@@ -40,14 +47,14 @@ if (!/^[0-9a-f]{64}$/i.test(rawKey)) {
 const operatorKey = PrivateKey.fromStringECDSA(rawKey);
 const mirror = need(`HEDERA_${N}_MIRROR_URL`).replace(/\/$/, "");
 
-const existing = process.env.HCS_AGENT_TOPIC_ID?.trim();
-if (existing) {
+const existing = process.env[topicVar]?.trim();
+if (existing && existing !== "0.0.") {
   const res = await fetch(`${mirror}/api/v1/topics/${existing}`);
   if (res.ok) {
-    console.log(`HCS_AGENT_TOPIC_ID=${existing} already exists on ${network}. Nothing to do.`);
+    console.log(`${topicVar}=${existing} already exists on ${network}. Nothing to do.`);
     process.exit(0);
   }
-  fail(`HCS_AGENT_TOPIC_ID=${existing} was not found on ${network} (mirror node: ${res.status}). Clear it in .env to create a new topic.`);
+  fail(`${topicVar}=${existing} was not found on ${network} (mirror node: ${res.status}). Clear it in .env to create a new topic.`);
 }
 
 const accountRes = await fetch(`${mirror}/api/v1/accounts/${operatorId}`);
@@ -66,6 +73,8 @@ if (tinybars < 1e8) fail(`Account ${operatorId} has ${tinybars / 1e8} HBAR on ${
 
 const client = network === "mainnet" ? Client.forMainnet() : Client.forTestnet();
 client.setOperator(operatorId, operatorKey);
+// Topic create + one message cost cents; cap each transaction's fee anyway.
+client.setDefaultMaxTransactionFee(new Hbar(2));
 
 try {
   const createTx = await new TopicCreateTransaction()
@@ -98,7 +107,7 @@ try {
   console.log(`https://hashscan.io/${network}/topic/${topicId}`);
   console.log("");
   console.log("Add this line to .env:");
-  console.log(`HCS_AGENT_TOPIC_ID=${topicId}`);
+  console.log(`${topicVar}=${topicId}`);
 } catch (err) {
   fail(`Hedera transaction failed: ${err instanceof Error ? err.message : String(err)}`);
 } finally {

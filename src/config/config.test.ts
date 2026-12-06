@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EnvError, envPresence, operatorFor, parseEnv, requireOperator } from "./env.js";
+import { agentTopicFor, EnvError, envPresence, operatorFor, parseEnv, requireOperator, skepticTopicFor } from "./env.js";
 import { NETWORKS, resolveNetwork, venueAvailable, venuesOn } from "./networks.js";
 
 const KEY = `0x${"ab".repeat(32)}`;
@@ -29,6 +29,18 @@ describe("parseEnv", () => {
     expect(env.HEDERA_MAINNET_OPERATOR_ID).toBeUndefined();
     expect(env.HCS_AGENT_TOPIC_ID).toBeUndefined();
     expect(env.NETWORK).toBe("testnet");
+  });
+
+  it("keeps HCS topics per network: mainnet never falls back to the testnet topic", () => {
+    const testnetOnly = parseEnv({ HCS_AGENT_TOPIC_ID: "0.0.11722570", SKEPTIC_HCS_TOPIC_ID: "0.0.7" });
+    expect(agentTopicFor(testnetOnly, "testnet")).toBe("0.0.11722570");
+    expect(agentTopicFor(testnetOnly, "mainnet")).toBeUndefined();
+    expect(skepticTopicFor(testnetOnly, "mainnet")).toBeUndefined();
+    const both = parseEnv({ HCS_AGENT_TOPIC_ID: "0.0.11722570", HCS_AGENT_TOPIC_ID_MAINNET: "0.0.9001", SKEPTIC_HCS_TOPIC_ID_MAINNET: "0.0.9002" });
+    expect(agentTopicFor(both, "mainnet")).toBe("0.0.9001");
+    expect(skepticTopicFor(both, "mainnet")).toBe("0.0.9002");
+    expect(agentTopicFor(both, "testnet")).toBe("0.0.11722570");
+    expect(parseEnv({ HCS_AGENT_TOPIC_ID_MAINNET: "0.0." }).HCS_AGENT_TOPIC_ID_MAINNET).toBeUndefined();
   });
 
   it("parses flags", () => {

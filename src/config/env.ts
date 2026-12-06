@@ -82,7 +82,10 @@ export const EnvSchema = z.object({
 
   DATABASE_URL: withDefault(z.string().min(1), "postgres://postgres:dev@localhost:5432/postgres"),
 
+  /** Testnet agent topic (npm run setup:hcs). */
   HCS_AGENT_TOPIC_ID: optional(HederaIdSchema),
+  /** Mainnet agent topic (NETWORK=mainnet LIVE_TX=1 npm run setup:hcs); never falls back to the testnet topic. */
+  HCS_AGENT_TOPIC_ID_MAINNET: optional(HederaIdSchema),
 
   SAUCERSWAP_V1_ROUTER_TESTNET: optional(HederaIdSchema),
   SAUCERSWAP_V2_SWAP_ROUTER_TESTNET: optional(HederaIdSchema),
@@ -146,6 +149,7 @@ export const EnvSchema = z.object({
     SKEPTIC_ENABLED: flagOn,
     SKEPTIC_FADE: flag,
     SKEPTIC_HCS_TOPIC_ID: optional(HederaIdSchema),
+    SKEPTIC_HCS_TOPIC_ID_MAINNET: optional(HederaIdSchema),
     /** N6: ERC-8004 agent id the Skeptic's paper fades are attributed to (registered by the identity module, lane X). */
     SKEPTIC_IDENTITY: optional(z.string().min(1)),
     X_BEARER_TOKEN: optional(z.string().min(1)),
@@ -309,6 +313,16 @@ export function requireOperator(env: Env, network: Network): OperatorCredentials
     ]);
   }
   return operator;
+}
+
+/** Agent HCS topic for a network: HCS_AGENT_TOPIC_ID (testnet) or HCS_AGENT_TOPIC_ID_MAINNET. A topic exists on one network only. */
+export function agentTopicFor(env: Env, network: Network): string | undefined {
+  return network === "mainnet" ? env.HCS_AGENT_TOPIC_ID_MAINNET : env.HCS_AGENT_TOPIC_ID;
+}
+
+/** Skeptic HCS topic for a network (SKEPTIC_HCS_TOPIC_ID / SKEPTIC_HCS_TOPIC_ID_MAINNET). */
+export function skepticTopicFor(env: Env, network: Network): string | undefined {
+  return network === "mainnet" ? env.SKEPTIC_HCS_TOPIC_ID_MAINNET : env.SKEPTIC_HCS_TOPIC_ID;
 }
 
 /** Testnet borrower (the M11 liquidation target). */

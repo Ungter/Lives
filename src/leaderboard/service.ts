@@ -1,7 +1,7 @@
 // Leaderboard service (N11): picks the timeline source, prices the receipts from the catalog, and scores. Read-only: no sends.
 import type { Queryable } from "../db/client.js";
 import { getCatalog } from "../catalog/index.js";
-import type { Env } from "../config/env.js";
+import { agentTopicFor, skepticTopicFor, type Env } from "../config/env.js";
 import type { MirrorClient } from "../lib/mirror.js";
 import type { Network } from "../shared/schemas.js";
 import { computeLeaderboard } from "./score.js";
@@ -71,10 +71,12 @@ export function createLeaderboardService(deps: LeaderboardDeps): LeaderboardApi 
         if (!deps.db) throw new LeaderboardConfigError("the local source needs a database");
         timeline = createLocalTimelineSource(deps.db, { network });
       } else {
-        const topics = [
-          ...new Set([
-            ...(deps.env.HCS_AGENT_TOPIC_ID ? [deps.env.HCS_AGENT_TOPIC_ID] : []),
-            ...(deps.env.SKEPTIC_HCS_TOPIC_ID ? [deps.env.SKEPTIC_HCS_TOPIC_ID] : []),
+        const agentTopic = agentTopicFor(deps.env, network);
+          const skepticTopic = skepticTopicFor(deps.env, network);
+          const topics = [
+            ...new Set([
+            ...(agentTopic ? [agentTopic] : []),
+            ...(skepticTopic ? [skepticTopic] : []),
             ...(request.topics ?? []),
             ...(deps.db ? await knownTakeTopics(deps.db, network) : []),
           ]),
@@ -83,7 +85,7 @@ export function createLeaderboardService(deps: LeaderboardDeps): LeaderboardApi 
         timeline = createMirrorTimelineSource({
           mirror: deps.mirrorFor(network),
           topics,
-          required: [...(deps.env.HCS_AGENT_TOPIC_ID ? [deps.env.HCS_AGENT_TOPIC_ID] : []), ...(request.topics ?? [])],
+          required: [...(agentTopic ? [agentTopic] : []), ...(request.topics ?? [])],
           ...(deps.handles ? { handles: deps.handles } : {}),
           verifyTxs: request.verifyTxs === true,
         });

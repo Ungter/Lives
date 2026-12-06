@@ -8,6 +8,8 @@ import { AccountId, PrivateKey } from "@hiero-ledger/sdk";
 import { createPublicClient, http, parseAbi } from "viem";
 import { CHAINLINK_FEEDS, createChainlinkPriceSource } from "../../src/watcher/chainlink.js";
 import { PYTH_FEED_IDS } from "../../src/watcher/feeds.js";
+import { SAUCERSWAP_DEPLOYMENTS } from "../../src/venues/saucerswap/addresses.js";
+import { STADER_MAINNET } from "../../src/venues/stader/abi.js";
 
 type Level = "ok" | "warn" | "fail";
 const results: { level: Level; area: string; msg: string }[] = [];
@@ -109,16 +111,20 @@ assocReport("testnet borrower tokens", tBorrower, tTokens);
 assocReport("mainnet operator tokens", mOp, [["USDC", env("USDC_TOKEN_MAINNET") ?? ""]]);
 
 // ---------------------------------------------------------------- HCS
-{
-  const topic = env("HCS_AGENT_TOPIC_ID");
-  const mirror = (env("HEDERA_TESTNET_MIRROR_URL") ?? "").replace(/\/$/, "");
-  if (!topic) add("fail", "hcs", "HCS_AGENT_TOPIC_ID not set (npm run setup:hcs)");
+// A topic exists on one network: HCS_AGENT_TOPIC_ID is testnet, HCS_AGENT_TOPIC_ID_MAINNET mainnet. The active NETWORK's topic is required.
+const activeNetwork = env("NETWORK") === "mainnet" ? "mainnet" : "testnet";
+for (const network of ["testnet", "mainnet"] as const) {
+  const variable = network === "mainnet" ? "HCS_AGENT_TOPIC_ID_MAINNET" : "HCS_AGENT_TOPIC_ID";
+  const topic = env(variable);
+  const mirror = (env(`HEDERA_${network.toUpperCase()}_MIRROR_URL`) ?? "").replace(/\/$/, "");
+  const lvl: Level = network === activeNetwork ? "fail" : "warn";
+  if (!topic) add(lvl, "hcs", `${variable} not set (${network === "mainnet" ? "NETWORK=mainnet LIVE_TX=1 " : ""}npm run setup:hcs)`);
   else {
     const r = await getJson(`${mirror}/api/v1/topics/${topic}/messages?limit=1&order=asc`);
     const first = r.body?.messages?.[0];
     let type = "";
     try { type = JSON.parse(Buffer.from(first?.message ?? "", "base64").toString()).type; } catch {}
-    add(r.status === 200 && type === "IDENTITY" ? "ok" : "fail", "hcs", r.status === 200 ? `topic ${topic}, first message: ${type || "none"}` : `topic ${topic} not found on testnet`);
+    add(r.status === 200 && type === "IDENTITY" ? "ok" : lvl, "hcs", r.status === 200 ? `${network} topic ${topic}, first message: ${type || "none"}` : `topic ${topic} not found on ${network}`);
   }
 }
 
@@ -178,6 +184,27 @@ assocReport("mainnet operator tokens", mOp, [["USDC", env("USDC_TOKEN_MAINNET") 
   if (id) {
     const r = await getJson(`${mirror}/api/v1/tokens/${id}`);
     add(r.status === 200 ? "ok" : "fail", "tokens", `mainnet USDC ${id}: ${r.status === 200 ? `${r.body.symbol}, ${r.body.decimals} decimals` : `not found (${r.status})`}`);
+  }
+}
+
+// ---------------------------------------------------------------- mainnet venues and vault (NETWORK=mainnet only)
+if (activeNetwork === "mainnet") {
+  const mirror = (env("HEDERA_MAINNET_MIRROR_URL") ?? "").replace(/\/$/, "");
+  const ss = SAUCERSWAP_DEPLOYMENTS.mainnet;
+  for (const [name, id] of [["SaucerSwap V1 router", ss.v1RouterId], ["SaucerSwap V2 router", ss.v2RouterId], ["SaucerSwap V2 quoter", ss.quoterV2Id], ["Stader staking", STADER_MAINNET.stakingContractId]] as const) {
+    const r = await getJson(`${mirror}/api/v1/contracts/${id}`);
+    add(r.status === 200 ? "ok" : "fail", "mainnet contracts", `${name} ${id}: ${r.status === 200 ? "found" : `not found (${r.status})`}`);
+  }
+  // Without a vault the executor sends from the operator; with one, rule modules also need the factory.
+  for (const v of ["TAKE_VAULT_MAINNET", "TAKE_VAULT_ADAPTERS_MAINNET", "RULE_FACTORY_MAINNET"]) {
+    add(env(v) ? "ok" : "warn", "mainnet contracts", `${v} ${env(v) ? "set" : "not set (no vault custody / on-chain rule modules on mainnet)"}`);
+  }
+  const op = env("HEDERA_MAINNET_OPERATOR_ID");
+  const usdc = env("USDC_TOKEN_MAINNET") ?? "0.0.456858";
+  if (op) {
+    const r = await getJson(`${mirror}/api/v1/accounts/${op}/tokens?token.id=${usdc}`);
+    const bal = Number(r.body?.tokens?.[0]?.balance ?? 0) / 1e6;
+    add(bal >= 5 ? "ok" : "warn", "mainnet funding", `operator holds ${bal.toFixed(2)} USDC (mainnet takes are funded in USDC${bal < 5 ? "; live takes need USDC first" : ""})`);
   }
 }
 

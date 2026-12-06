@@ -11,7 +11,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     return 2;
   }
   // Heavy imports stay lazy: `--help` and bad arguments must not need a database or the runtime.
-  const { loadEnv } = await import("../config/env.js");
+  const { agentTopicFor, loadEnv } = await import("../config/env.js");
   const { createPool, isDatabaseReachable } = await import("../db/client.js");
   const { migrate } = await import("../db/migrate.js");
   const { createMockHcsPublisher } = await import("../hcs/mock.js");
@@ -21,7 +21,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   const env = loadEnv();
   const db = createPool(env.DATABASE_URL, { connectionTimeoutMillis: 2_000 });
   const reachable = await isDatabaseReachable(db, 2_000);
-  const rt = await createRuntime({ env, db, pgEvents: false, ...(reachable ? {} : { hcs: createMockHcsPublisher(env.HCS_AGENT_TOPIC_ID) }) });
+  const rt = await createRuntime({ env, db, pgEvents: false, ...(reachable ? {} : { hcs: createMockHcsPublisher(agentTopicFor(env, env.NETWORK)) }) });
   try {
     if (reachable) await migrate(db);
     else process.stderr.write("database unreachable: using an in-memory store; nothing is persisted or published\n");
