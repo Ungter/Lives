@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@floating-ui/dom": "^1.8.0",
+    "@walletconnect/sign-client": "^2.26.1",
     "@xyflow/react": "^13.0.3",
     "clsx": "^2.1.1",
     "lucide-react": "^1.88.0",
