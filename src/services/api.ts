@@ -6,6 +6,7 @@ import { buildConditionalTakes } from "../conditional/runtime.js";
 import { createLogger } from "../lib/log.js";
 import { systemClock } from "../lib/clock.js";
 import { createResearchTools } from "../agent/tools/index.js";
+import { DEFAULT_CHECK_INTERVAL_SEC, FALLBACK_GAS_PRICE_TINYBAR, MIN_RESERVE_HBAR, estimateCheckCost } from "../rules/cost.js";
 import { getProfile, retrieve } from "../memory/index.js";
 import type { ExecutorPort } from "../shared/ports.js";
 import type { CompileThesisInput } from "../shared/schemas.js";
@@ -58,6 +59,17 @@ export function buildMorphs(rt: Runtime, executor: MorphExecutor): MorphPanel {
  * ApiDeps over the runtime. `executor` may be a wrapped executor (see agent.ts: seeds the evidence graph when a take opens).
  * The planner gets the policy engine, so a leg the engine would deny is noted and dropped at proposal time, not at execution time.
  */
+/** What one scheduled on-chain check costs at today's gas price, and the HBAR a module must hold to run one (for /meta). */
+export async function checkCostFor(rt: Pick<Runtime, "rpc" | "prices">): Promise<{ hbarPerCheck: number; reserveHbar: number; usdPerHbar?: number }> {
+  const gasPriceWeibar = await rt.rpc.getGasPrice().catch(() => FALLBACK_GAS_PRICE_TINYBAR * 10_000_000_000n);
+  const cost = estimateCheckCost({ gasPriceWeibar, intervalSec: DEFAULT_CHECK_INTERVAL_SEC, horizonSec: 0 });
+  const usdPerHbar = await rt.prices
+    .latest("HBAR/USD" as Parameters<typeof rt.prices.latest>[0])
+    .then((t) => t.price)
+    .catch(() => undefined);
+  return { hbarPerCheck: cost.hbarPerCheck, reserveHbar: Math.max(MIN_RESERVE_HBAR, cost.upfrontHbar), ...(usdPerHbar ? { usdPerHbar } : {}) };
+}
+
 export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort; agent?: ApiDeps["agent"]; skeptic?: ApiDeps["skeptic"] } = {}): ApiDeps {
   const identity = buildIdentity(rt);
   // Research tools for the thesis compiler and the Skeptic: web search (when a provider is configured), page fetch, oracle prices.
@@ -93,6 +105,7 @@ export function buildApiDeps(rt: Runtime, overrides: { executor?: ExecutorPort; 
         { llm: rt.llm, catalog: rt.catalog, tools },
       ),
     tools,
+    checkCost: () => checkCostFor(rt),
     planBasket: async (input) =>
       planBasket(
         { ...input, fundingAsset: rt.fundingAsset, stocksEligible: await stockGateFromEnv(rt.env, rt.db).eligible(input.profile.userId) },
