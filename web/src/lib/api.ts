@@ -251,6 +251,33 @@ export class ApiClientError extends Error {
   }
 }
 
+// demo data (src/lib/demo.ts) answers when the API cannot be reached; NEXT_PUBLIC_DEMO=0 turns that off
+const DEMO_ALLOWED = process.env.NEXT_PUBLIC_DEMO !== "0";
+let demoOn = false;
+const demoListeners = new Set<(on: boolean) => void>();
+
+/** Calls back with true once the app falls back to demo data; returns an unsubscribe function. */
+export function onDemoChange(cb: (on: boolean) => void): () => void {
+  demoListeners.add(cb);
+  cb(demoOn);
+  return () => demoListeners.delete(cb);
+}
+export const isDemo = () => demoOn;
+
+async function viaDemo<T>(path: string, init: RequestInit): Promise<T> {
+  if (!demoOn) {
+    demoOn = true;
+    demoListeners.forEach((cb) => cb(true));
+  }
+  const { demoRequest } = await import("./demo");
+  try {
+    return await demoRequest<T>(path, init);
+  } catch (err) {
+    const e = err as { status?: number; code?: string; message?: string };
+    throw new ApiClientError(e.status ?? 500, e.code ?? "demo_error", e.message ?? "Demo data error.");
+  }
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let res: Response;
   try {
@@ -260,6 +287,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       cache: "no-store",
     });
   } catch {
+    if (DEMO_ALLOWED) return viaDemo<T>(path, init);
     throw new ApiClientError(0, "network_error", `Cannot reach the API at ${API_URL}. Is it running?`);
   }
   const text = await res.text();
