@@ -357,3 +357,16 @@ Pyth 403 fixed: Chainlink on Hedera now covers the pairs the Pyth key can't read
 - Add the five `*_TESTNET` lines from `docs/blockers.md` (with the NEW rule factories) to `.env`; until then the API runs from a scratch env file.
 - Port 8787 is shared with Empryo's phone-service bridge on 127.0.0.1: browsers reach the API over ::1, but a client resolving localhost to 127.0.0.1 gets the bridge. Consider `API_PORT` + `NEXT_PUBLIC_API_URL` on another port.
 - Polymarket forecasting could use the research tools; the evidence agent's actions (trims/exits) do not record executor steps yet.
+
+## 2026-12-06 10:46 EST (in progress)
+
+### Working on now (mainnet push, approved by the owner)
+- The mainnet operator `0.0.10976106` is funded (about 640 HBAR); every mainnet send below is capped per task and runs with `LIVE_TX=1` only in its own command (`.env` keeps `LIVE_TX` off and `NETWORK=testnet`).
+- Background agents running in parallel:
+  - SODAX wallet gateway: an `IEvmWalletProvider` over viem with the mainnet operator key, `submit` for swap intents, wired for mainnet + `LIVE_TX=1` only; then one live intent HBAR -> USDC (about $2, cap 60 HBAR) to prove submission and answer which hash `getStatus` takes.
+  - Mainnet contracts: TakeVault + SaucerSwap V1/V2 + Stader adapters (no Bonzo: paused on mainnet), RuleModuleFactory, owner setup (feeds, small limits, associations, template approval), Sourcify verification (cap 150 HBAR).
+  - Mainnet readiness: doctor and live-read checks on mainnet, a dry-run mainnet take end to end, a mainnet HCS agent topic (cap 5 HBAR).
+  - Bridges readiness: live mainnet fee quotes per route, destination wallets from the same ECDSA key; no sends.
+  - x402: find a real facilitator and endpoint that support Hedera; wire them; no mainnet spend.
+  - SODAX open questions (research): intents from a contract, third-party recipients, limit-order status hash, solver minimum, stock issuer and eligibility.
+- Next, once these land: a tiny live mainnet take through the mainnet vault, docs and `.env` lines for the mainnet addresses.

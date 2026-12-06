@@ -2,6 +2,10 @@
 
 Everything below needs a human (funding, accounts, credentials, eligibility, signatures, deploy approval). The code for each item is built and tested with mocks, a local anvil fork or dry-run; `LIVE_TX` stays `0` until the relevant step is done. Feature IDs: M11 (flash), S1-S7 (should), N1-N12 (nice), see [PROPOSAL.md](../PROPOSAL.md) section 12 and the [README](../README.md) status table.
 
+## In progress (2026-12-06, mainnet)
+
+Being worked on now (see handoff.md): SODAX submission with the mainnet operator's wallet (gateway + one live test intent), mainnet TakeVault/adapters/rule factory deployment and owner setup, a mainnet dry-run take and HCS agent topic, bridge fee quotes, an x402 facilitator for Hedera, and answers to the SODAX open questions. Rows below change once these land.
+
 ## Testnet deployment (reference)
 
 Owner and operator of every contract below: the testnet operator `0.0.11706336` (`0x1178f263b564927705cCdB1eAB9966f7CA9B8a99`). All are verified on Sourcify (HashScan shows them).
