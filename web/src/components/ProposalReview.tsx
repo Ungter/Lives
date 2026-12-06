@@ -1,130 +1,114 @@
 "use client";
 
+import type { KillCondition, Leg, TakeView } from "@/lib/api";
 import { formatPct, formatUsd } from "@/lib/format";
-import type { Leg, TakeView } from "@/lib/api";
-import { KillConditionPreview } from "./KillConditions";
-import { Badge, Card } from "./ui";
+import s from "./composer.module.css";
+import { Card } from "./ui";
 
-const DIRECTION_TONE = { long: "good", short: "bad", relative: "info" } as const;
+/** Short headline for a kill condition, the way the landing's exit rules show them ("−20%", "Mar 31", "<20%"). */
+export function ruleHeadline(c: KillCondition): { big: string; text: string } {
+  switch (c.kind) {
+    case "drawdownBelow": {
+      const pct = (c.bps / 100).toFixed(c.bps % 100 === 0 ? 0 : 1);
+      return { big: `−${pct}%`, text: `Basket drops ${pct}%` };
+    }
+    case "timeAfter": {
+      const d = new Date(c.unix * 1000);
+      return { big: d.toLocaleDateString("en-US", { month: "short", day: "numeric" }), text: `${d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })} passes` };
+    }
+    case "evidence":
+      return { big: `<${Math.round(c.convictionBelow * 100)}%`, text: `Conviction under ${Math.round(c.convictionBelow * 100)}%` };
+    case "priceCross":
+      return { big: `${c.op}${c.level}`, text: `${c.pair} ${c.op === "<" ? "falls below" : "rises above"} ${c.level}` };
+    case "healthFactorBelow":
+      return { big: `HF<${c.level}`, text: `${c.market} health factor below ${c.level}` };
+  }
+}
 
-function LegCard({ leg }: { leg: Leg }) {
+/** Kill conditions as the landing's vermilion exit-rules rows. `where` says who enforces each one. */
+export function ExitRulesPanel({ conditions, where }: { conditions: KillCondition[]; where?: string[] }) {
   return (
-    <article className="leg">
-      <header className="row between">
-        <div className="row">
-          <strong className="leg-asset">{leg.asset}</strong>
-          <Badge>{leg.venue}</Badge>
-          <Badge>{leg.action}</Badge>
-        </div>
-        <div className="leg-size">
-          <strong>{formatPct(leg.weight, 0)}</strong>
-          {leg.amountUsd !== undefined && <span className="muted"> · {formatUsd(leg.amountUsd)}</span>}
-        </div>
-      </header>
-      <div className="weight-bar" aria-hidden>
-        <span style={{ width: `${Math.min(100, Math.max(0, leg.weight * 100))}%` }} />
-      </div>
-      <p>
-        <span className="label">Why</span> {leg.reason}
+    <section className={s.rules} aria-label="Exit rules">
+      <p className={s.rulesLabel}>
+        <span>[ Sells when ]</span>
+        <span>any one is hit</span>
       </p>
-      <p className="gains">
-        <span className="check" aria-hidden>
-          ✓
-        </span>
-        <span>
-          <span className="label">Gains if right</span> {leg.gainsIfRight}
-        </span>
-      </p>
-      {leg.exitRoute && (
-        <p className="muted small">
-          Exit route: {leg.exitRoute.assets.join(" → ")} via {leg.exitRoute.venue} (max slippage {(leg.exitRoute.maxSlippageBps / 100).toFixed(2)}%)
-        </p>
-      )}
-    </article>
+      {conditions.map((c, i) => {
+        const r = ruleHeadline(c);
+        return (
+          <div key={i} className={s.rule}>
+            <span className={s.ruleBig}>{r.big}</span>
+            <span className={s.ruleText}>{r.text}</span>
+            <span className={s.ruleWhere}>{where?.[i] ?? (c.kind === "evidence" ? "checked by the agent" : "smart contract")}</span>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+/** One row per position: weight, amount, why. The check mark carries the sign check ("gains if right"). */
+export function BasketCard({ legs }: { legs: Leg[] }) {
+  return (
+    <Card title="Buys">
+      <ul className={s.legs}>
+        {legs.map((l) => (
+          <li key={l.id} className={s.leg}>
+            <div className={s.legName}>
+              <strong>{l.asset}</strong>
+              <span className={s.check} title={l.gainsIfRight} aria-label={l.gainsIfRight}>
+                ✓
+              </span>
+              <span>{l.venue.replace(/_/g, " ")}</span>
+            </div>
+            <div className={s.legSize}>
+              {formatPct(l.weight, 0)}
+              {l.amountUsd !== undefined && <span> · {formatUsd(l.amountUsd)}</span>}
+            </div>
+            <div className={s.bar} aria-hidden>
+              <span style={{ width: `${Math.min(100, Math.max(0, l.weight * 100))}%` }} />
+            </div>
+            <p className={s.why}>{l.reason}</p>
+            {l.exitRoute && (
+              <p className={s.route}>
+                {l.action} · exit {l.exitRoute.assets.join(" → ")} · max slip {(l.exitRoute.maxSlippageBps / 100).toFixed(2)}%
+              </p>
+            )}
+          </li>
+        ))}
+      </ul>
+    </Card>
   );
 }
 
 export function ThesisSummary({ take }: { take: TakeView }) {
   const t = take.thesis;
   if (!t) return null;
-  return (
-    <div className="thesis">
-      <div className="row wrap">
-        <Badge tone={DIRECTION_TONE[t.direction]}>{t.direction}</Badge>
-        <span>
-          Horizon <strong>{t.horizonDays} days</strong>
-        </span>
-        <span title="Model-stated, informational only">
-          Stated confidence <strong>{formatPct(t.confidence)}</strong>
-        </span>
-      </div>
-      <h3>Exposures</h3>
-      <ul className="plain-list">
-        {t.exposures.map((e, i) => (
-          <li key={i} className="row wrap">
-            <Badge tone={e.sign > 0 ? "good" : "bad"}>{e.sign > 0 ? "long" : "short"}</Badge>
-            <span>{e.factor}</span>
-            <span className="muted">via</span>
-            {e.assets.map((a) => (
-              <code key={a} className="chip">
-                {a}
-              </code>
-            ))}
-          </li>
-        ))}
-      </ul>
-      {t.events && t.events.length > 0 && (
-        <>
-          <h3>Event exposures</h3>
-          <ul className="plain-list">
-            {t.events.map((e, i) => (
-              <li key={i}>
-                <Badge>{e.side}</Badge> {e.question}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      <h3>Assumptions</h3>
-      {t.assumptions.length === 0 ? (
-        <p className="muted">None stated.</p>
-      ) : (
-        <ul className="bullets">
-          {t.assumptions.map((a, i) => (
-            <li key={i}>{a}</li>
-          ))}
-        </ul>
-      )}
-      <p className="hint">Each assumption becomes a hypothesis in the evidence graph; evidence that disproves one turns it red.</p>
-    </div>
+  return t.assumptions.length === 0 ? (
+    <p className="muted">None stated.</p>
+  ) : (
+    <ol className={s.assumptions}>
+      {t.assumptions.map((a, i) => (
+        <li key={i}>{a}</li>
+      ))}
+    </ol>
   );
 }
 
-/** The proposal a user confirms: thesis, kill conditions and basket legs with their sign check. */
+/** The plan a user confirms: what it buys and what the agent watches, next to when it sells. */
 export function ProposalReview({ take, footer }: { take: TakeView; footer?: React.ReactNode }) {
   return (
-    <div className="stack">
-      <Card title="Thesis" aside={<span className="muted">{formatUsd(take.amountUsd)} on {take.network}</span>}>
-        <p className="quote">“{take.text}”</p>
-        <ThesisSummary take={take} />
-      </Card>
-      <Card title="Kill conditions" aside={<span className="muted">any one of these closes the take</span>}>
-        <KillConditionPreview conditions={take.killConditions.map((k) => k.condition)} />
-        {take.condition && (
-          <p className="hint">
-            Entry condition: this take stays armed until {take.condition.pair} {take.condition.op} {take.condition.level}
-            {take.condition.expiresAt ? ` (expires ${new Date(take.condition.expiresAt).toLocaleString()})` : ""}.
-          </p>
-        )}
-      </Card>
-      <Card title="Basket" aside={<span className="muted">{take.legs.length} leg{take.legs.length === 1 ? "" : "s"}</span>}>
-        <div className="legs">
-          {take.legs.map((l) => (
-            <LegCard key={l.id} leg={l} />
-          ))}
-        </div>
-      </Card>
-      {footer}
+    <div className={s.reviewGrid}>
+      <div className={s.col}>
+        <BasketCard legs={take.legs} />
+        <Card title="The agent keeps checking">
+          <ThesisSummary take={take} />
+        </Card>
+      </div>
+      <div className={s.col}>
+        <ExitRulesPanel conditions={take.killConditions.map((k) => k.condition)} where={take.killConditions.map((k) => (k.enforcement === "onchain" ? "smart contract" : "checked by the agent"))} />
+        {footer}
+      </div>
     </div>
   );
 }

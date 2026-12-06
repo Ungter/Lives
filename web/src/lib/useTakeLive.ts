@@ -1,10 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, GRAPH_EVENT_KINDS, type GraphEvent, type HcsResponse, type TakeView } from "./api";
+import { api, GRAPH_EVENT_KINDS, isDemo, type GraphEvent, type HcsResponse, type TakeView } from "./api";
 import { applyEvent, emptyGraph, fromSnapshot, type GraphState } from "./graphState";
 
-export type Connection = "connecting" | "live" | "reconnecting" | "closed";
+export type Connection = "connecting" | "live" | "reconnecting" | "closed" | "demo";
 
 export interface TakeLive {
   take: TakeView | null;
@@ -68,15 +68,6 @@ export function useTakeLive(id: string): TakeLive {
       } else if (event.kind === "hcs") scheduleHcs();
     };
 
-    api
-      .getTake(id)
-      .then((t) => alive && setTake(t))
-      .catch((err) => alive && setError(err));
-    api
-      .getHcs(id)
-      .then((h) => alive && setHcs(h))
-      .catch(() => undefined);
-
     // Connect first, then snapshot: nothing can fall between them.
     const source = new EventSource(`${api.eventsUrl(id)}?live=1`);
     const onMessage = (msg: MessageEvent<string>) => {
@@ -93,6 +84,23 @@ export function useTakeLive(id: string): TakeLive {
     source.addEventListener("ready", () => alive && setConnection("live"));
     source.onopen = () => alive && setConnection("live");
     source.onerror = () => alive && setConnection(source.readyState === EventSource.CLOSED ? "closed" : "reconnecting");
+
+    api
+      .getTake(id)
+      .then((t) => {
+        if (!alive) return;
+        setTake(t);
+        // demo data has no event stream: stop retrying it
+        if (isDemo()) {
+          source.close();
+          setConnection("demo");
+        }
+      })
+      .catch((err) => alive && setError(err));
+    api
+      .getHcs(id)
+      .then((h) => alive && setHcs(h))
+      .catch(() => undefined);
 
     api
       .getGraph(id)

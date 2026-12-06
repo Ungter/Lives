@@ -62,3 +62,14 @@ export const RISK_DIAL = [
   { value: 2, name: "Lending + events", allows: "Adds lending yield and Polymarket legs (mainnet)." },
   { value: 3, name: "Borrowing", allows: "Adds borrowing: shorts and leverage, capped by your profile's max leverage." },
 ] as const;
+
+/** Hunch id for display: long ids (uuids) shortened to their tail. */
+export function shortId(id: string): string {
+  return id.length > 12 ? id.slice(-6) : id;
+}
+
+/** "Dec 5, 11:40 PM": for dense logs where the year is implied. */
+export function formatShortTime(value: string): string {
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
