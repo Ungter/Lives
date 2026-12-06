@@ -27,6 +27,7 @@
     "xbot:once": "tsx src/xbot/cli.ts once",
     "xbot:parse": "tsx src/xbot/cli.ts parse",
     "xbot:auth": "tsx src/xbot/cli.ts auth",
+    "xbot:sign": "tsx src/xbot/cli.ts sign",
     "memory:consolidate": "tsx src/memory/cli.ts",
     "skills": "tsx src/skills/cli.ts",
     "x402": "tsx src/x402/cli.ts",

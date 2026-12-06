@@ -161,7 +161,7 @@ describe("xbot: intake", () => {
     expect(await t.bot.processMention(stranger("300"))).toEqual({ duplicate: false, status: "unbound" });
     await t.bot.processMention(stranger("301"));
     expect(t.sent).toHaveLength(1);
-    expect(t.sent[0]!.text).toMatch(/bind/i);
+    expect(t.sent[0]!.text).toMatch(/link your X account/i);
     expect(t.sent[0]!.text).not.toMatch(/https?:|www\./);
     expect(t.calls.compile).toHaveLength(0);
     expect(await t.repo.getTake(t.takeIdOf("300"))).toBeUndefined();

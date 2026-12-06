@@ -2,6 +2,7 @@
 //   npm run xbot:parse -- "@bot if HBAR < 0.05, in 50"   parse a mention text with the grammar (no network, no database)
 //   npm run xbot:once                                    poll mentions once and process them; replies are only logged (never posted)
 //   npm run xbot:auth [-- --print | --env-file=<path>]   log in as the bot account; saves X_USER_ACCESS_TOKEN / X_USER_REFRESH_TOKEN to .env
+//   npm run xbot:sign -- <state>                         sign a profile "Trade from X" wallet challenge with the operator key (dev)
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -77,6 +78,42 @@ async function auth(args: readonly string[]): Promise<number> {
   return 0;
 }
 
+
+/** Dev helper for the profile's "Trade from X" wallet step: signs a bind challenge with the operator key from .env. */
+async function sign(args: readonly string[]): Promise<number> {
+  const state = args.find((a) => !a.startsWith("-"));
+  if (!state) {
+    process.stderr.write("usage: npm run xbot:sign -- <state>   (the command is shown on the profile page)\n");
+    return 2;
+  }
+  const { loadEnv, operatorFor } = await import("../config/env.js");
+  const { createPool } = await import("../db/client.js");
+  const { parseEcdsaKey } = await import("../lib/hedera.js");
+  const env = loadEnv();
+  const fail = (message: string): number => {
+    process.stderr.write(`xbot:sign: ${message}\n`);
+    return 1;
+  };
+  const operator = operatorFor(env, env.NETWORK);
+  if (!operator) return fail(`no ${env.NETWORK} operator account and key in .env`);
+  const db = createPool(env.DATABASE_URL);
+  try {
+    const { rows } = await db.query<{ message: string; expires_at: Date; wallet_bound_at: Date | null }>(
+      "SELECT message, expires_at, wallet_bound_at FROM bind_challenges WHERE state = $1",
+      [state],
+    );
+    const row = rows[0];
+    if (!row) return fail("no link request with that state; start again on the profile page");
+    if (row.wallet_bound_at) return fail("that link request already linked a wallet");
+    if (row.expires_at.getTime() <= Date.now()) return fail("that link request expired; start again on the profile page");
+    const signature = Buffer.from(parseEcdsaKey(operator.privateKeyHex).sign(Buffer.from(row.message, "utf8"))).toString("hex");
+    process.stdout.write(`Account ID  ${operator.accountId}\nSignature   ${signature}\n`);
+    return 0;
+  } finally {
+    await db.end();
+  }
+}
+
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
   const [cmd, ...rest] = argv;
   if (cmd === "parse") {
@@ -94,7 +131,8 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     return 0;
   }
   if (cmd === "auth") return auth(rest);
-  process.stderr.write("usage: xbot:once | xbot:auth [-- --print] | xbot:parse -- \"<mention text>\"\n");
+  if (cmd === "sign") return sign(rest);
+  process.stderr.write("usage: xbot:once | xbot:auth [-- --print] | xbot:sign -- <state> | xbot:parse -- \"<mention text>\"\n");
   return 2;
 }
 

@@ -5,7 +5,7 @@ import { USAGE } from "./grammar.js";
 import { shortId, usd } from "./text.js";
 
 export const MSG = {
-  unbound: "I can't trade for this account yet. Bind your X handle and your wallet in the Living Takes app (Settings, Bind X), then mention me again.",
+  unbound: "I can't trade for this account yet. Link your X account and your wallet in the Hunch app (Profile, Trade from X), then mention me again.",
   noReference: "Reply to, or quote, the post you want a view on, then say: in 50",
   emptyReference: "That post has no text I can read. Try another one.",
   selfReference: "I can't build a take from my own post.",

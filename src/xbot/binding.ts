@@ -61,7 +61,7 @@ export function pkcePair(): { verifier: string; challenge: string } {
 }
 
 export function challengeMessage(input: { userId: string; nonce: string; expiresAt: string }): string {
-  return `Living Takes: bind this Hedera account to my X handle\nuser: ${input.userId}\nnonce: ${input.nonce}\nexpires: ${input.expiresAt}`;
+  return `Hunch: link this Hedera account to my X account\nuser: ${input.userId}\nnonce: ${input.nonce}\nexpires: ${input.expiresAt}`;
 }
 
 /** Reads the protobuf-encoded `SignatureMap` wallets return (sigPair field 1; ed25519 = field 3, ECDSA secp256k1 = field 6). */
